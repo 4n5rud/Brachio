@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use brachio_runtime::endpoint::{self, Liveness};
+use brachio_runtime::endpoint;
 use brachio_runtime::protocol;
 use brachio_runtime::transport;
 use brachio_runtime::wire::{
@@ -96,18 +96,14 @@ async fn run(
 pub(crate) async fn own(
     pipe: &str,
 ) -> Result<interprocess::local_socket::tokio::Listener, (i32, io::Error)> {
-    let first = match transport::listen(pipe) {
-        Ok(listener) => return Ok(listener),
-        Err(error) => error,
-    };
-    let probe = transport::connect(pipe).await;
-    match endpoint::classify(&probe) {
-        Liveness::Serving => Err((endpoint::EXIT_OCCUPIED, first)),
-        Liveness::Unknown => Err((endpoint::EXIT_UNCERTAIN, first)),
-        Liveness::Dead => transport::reclaim(pipe)
-            .and_then(|()| transport::listen(pipe))
-            .map_err(|error| (endpoint::EXIT_UNCERTAIN, error)),
-    }
+    transport::listen_recovering(pipe).await.map_err(|error| {
+        let code = if error.kind() == io::ErrorKind::AddrInUse {
+            endpoint::EXIT_OCCUPIED
+        } else {
+            endpoint::EXIT_UNCERTAIN
+        };
+        (code, error)
+    })
 }
 
 pub(crate) async fn respond(mut stream: Stream, runtime: Arc<Runtime>) -> Result<()> {

@@ -30,17 +30,19 @@ fn endpoint() -> String {
     format!("test-{}", &Uuid::new_v4().simple().to_string()[..12])
 }
 
+fn server_command(name: &str) -> Command {
+    let mut command = Command::new(RUNTIME);
+    command
+        .args(["--pipe", name, "--state-dir"])
+        .arg(state_dir(name))
+        .arg("serve")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
 fn server(name: &str) -> Server {
-    Server(
-        Command::new(RUNTIME)
-            .args(["--pipe", name, "--state-dir"])
-            .arg(state_dir(name))
-            .arg("serve")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start runtime"),
-    )
+    Server(server_command(name).spawn().expect("start runtime"))
 }
 
 fn send(name: &str, args: &[&str]) -> Output {
@@ -66,6 +68,45 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
 
 fn ready(name: &str) {
     wait_until(|| !send(name, &["hello"]).stdout.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_relaunched_client_with_a_different_tmpdir_reuses_the_live_shell() {
+    let name = endpoint();
+    let _host = Server(
+        server_command(&name)
+            .env("TMPDIR", "/tmp")
+            .spawn()
+            .expect("start runtime"),
+    );
+    let send_from_tmp = |args: &[&str]| {
+        Command::new(RUNTIME)
+            .env("TMPDIR", "/tmp")
+            .args(["--pipe", &name, "send"])
+            .args(args)
+            .output()
+            .expect("run client")
+    };
+    wait_until(|| send_from_tmp(&["hello"]).status.success());
+    let cwd = std::env::temp_dir();
+    let other_temp = state_dir(&name).join("another-client-temporary-directory");
+    std::fs::create_dir_all(&other_temp).expect("create alternate temporary directory");
+    let first = response(send_from_tmp(&[
+        "ensure",
+        "task",
+        cwd.to_str().expect("directory"),
+    ]));
+    let reattached = response(
+        Command::new(RUNTIME)
+            .env("TMPDIR", &other_temp)
+            .args(["--pipe", &name, "send", "inspect", "task"])
+            .output()
+            .expect("run relaunched client"),
+    );
+    assert_eq!(first["instance"], reattached["instance"]);
+    assert_eq!(first["session"]["pid"], reattached["session"]["pid"]);
+    response(send_from_tmp(&["stop", "task"]));
 }
 
 #[test]
