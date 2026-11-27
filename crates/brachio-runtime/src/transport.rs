@@ -10,7 +10,12 @@ use interprocess::local_socket::tokio::{Listener, Stream};
 /// # Errors
 /// Fails when no runtime accepts the connection.
 pub async fn connect(endpoint: &str) -> io::Result<Stream> {
-    Stream::connect(name(endpoint)?).await
+    let result = Stream::connect(name(endpoint)?).await;
+    #[cfg(target_os = "macos")]
+    if crate::endpoint::classify(&result) == crate::endpoint::Liveness::Dead {
+        return platform::connect_legacy(endpoint, result).await;
+    }
+    result
 }
 
 /// Start listening, failing when another runtime already holds the endpoint.
@@ -19,6 +24,42 @@ pub async fn connect(endpoint: &str) -> io::Result<Stream> {
 /// Fails when the endpoint is taken or cannot be created.
 pub fn listen(endpoint: &str) -> io::Result<Listener> {
     platform::listen(endpoint)
+}
+
+/// Start listening on an endpoint that may have been left behind by an exited process.
+/// # Errors
+/// Fails when the endpoint is live, its liveness is uncertain, or it cannot be reclaimed.
+pub async fn listen_recovering(endpoint: &str) -> io::Result<Listener> {
+    tokio::time::timeout(crate::wire::IO_TIMEOUT, recover_listener(endpoint))
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+}
+
+async fn recover_listener(endpoint: &str) -> io::Result<Listener> {
+    #[cfg(unix)]
+    let _ownership = platform::lock_endpoint(endpoint).await?;
+    // The endpoint may still be live at a pre-upgrade path on macOS.
+    #[cfg(target_os = "macos")]
+    require_unowned(connect(endpoint).await)?;
+    match listen(endpoint) {
+        Err(error) => {
+            require_unowned(connect(endpoint).await)?;
+            if error.kind() != io::ErrorKind::AddrInUse {
+                return Err(error);
+            }
+            reclaim(endpoint)?;
+            listen(endpoint)
+        }
+        result => result,
+    }
+}
+
+fn require_unowned(probe: io::Result<Stream>) -> io::Result<()> {
+    match crate::endpoint::classify(&probe) {
+        crate::endpoint::Liveness::Dead => Ok(()),
+        crate::endpoint::Liveness::Serving => Err(io::ErrorKind::AddrInUse.into()),
+        crate::endpoint::Liveness::Unknown => probe.map(drop),
+    }
 }
 
 /// Remove the leftover of a runtime that has been shown to be dead.
@@ -68,9 +109,11 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
-    use std::fs::{self, DirBuilder, Permissions};
+    use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{
+        DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    };
     use std::path::{Path, PathBuf};
 
     use interprocess::local_socket::tokio::Listener;
@@ -86,9 +129,84 @@ mod platform {
     /// for most endpoint names.
     const SHORT_ROOT: &str = "/tmp";
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn socket_path(endpoint: &str) -> io::Result<PathBuf> {
+        let uid = rustix::process::geteuid().as_raw();
+        short_socket_path(&socket_file(endpoint)?, Path::new(SHORT_ROOT), uid)
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn socket_path(endpoint: &str) -> io::Result<PathBuf> {
         let uid = rustix::process::geteuid().as_raw();
         socket_path_in(endpoint, &std::env::temp_dir(), Path::new(SHORT_ROOT), uid)
+    }
+
+    /// Older macOS builds could bind in TMPDIR when the path fit. Check those paths
+    /// after the shared per-user socket, including the usual shell override of /tmp.
+    #[cfg(target_os = "macos")]
+    pub(super) async fn connect_legacy(
+        endpoint: &str,
+        primary: io::Result<super::Stream>,
+    ) -> io::Result<super::Stream> {
+        use interprocess::local_socket::tokio::prelude::*;
+
+        let canonical = socket_path(endpoint)?;
+        let uid = rustix::process::geteuid().as_raw();
+        let short_root = Path::new(SHORT_ROOT);
+        let system = socket_path_in(endpoint, short_root, short_root, uid);
+        let custom = socket_path_in(endpoint, &std::env::temp_dir(), short_root, uid);
+        let mut uncertain = None;
+        for path in [system, custom] {
+            let path = match path {
+                Ok(path) => path,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::PermissionDenied
+                            | io::ErrorKind::InvalidInput
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    uncertain.get_or_insert(error);
+                    continue;
+                }
+            };
+            if path == canonical {
+                continue;
+            }
+            let result = super::Stream::connect(path.to_fs_name::<GenericFilePath>()?).await;
+            match crate::endpoint::classify(&result) {
+                crate::endpoint::Liveness::Serving => return result,
+                crate::endpoint::Liveness::Dead => {}
+                crate::endpoint::Liveness::Unknown => {
+                    uncertain = uncertain.or_else(|| result.err())
+                }
+            }
+        }
+        uncertain.map_or(primary, Err)
+    }
+
+    pub(super) async fn lock_endpoint(endpoint: &str) -> io::Result<File> {
+        let path = socket_path(endpoint)?.with_extension("lock");
+        // Keep the lock file so competing processes always lock the same inode.
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        loop {
+            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => return Ok(file),
+                Err(rustix::io::Errno::WOULDBLOCK) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// The socket of an endpoint, chosen only from the endpoint, the folders and the user, so the
@@ -102,13 +220,7 @@ mod platform {
         short_root: &Path,
         uid: u32,
     ) -> io::Result<PathBuf> {
-        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "endpoint must be a plain name",
-            ));
-        }
-        let file = format!("{endpoint}.sock");
+        let file = socket_file(endpoint)?;
         let parent = trusted_temp_directory(temp_dir, uid)?;
         let directory = parent.join("brachio-runtime");
         let path = directory.join(&file);
@@ -116,10 +228,24 @@ mod platform {
             ensure_private_directory(&directory, uid)?;
             return Ok(path);
         }
-        // The root is resolved and checked like the temporary folder; `/tmp` is a link on macOS.
+        short_socket_path(&file, short_root, uid)
+    }
+
+    fn socket_file(endpoint: &str) -> io::Result<String> {
+        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "endpoint must be a plain name",
+            ));
+        }
+        Ok(format!("{endpoint}.sock"))
+    }
+
+    /// A stable path on macOS even when Finder and a shell supply different TMPDIR values.
+    fn short_socket_path(file: &str, short_root: &Path, uid: u32) -> io::Result<PathBuf> {
         let root = trusted_temp_directory(short_root, uid)?;
         let directory = root.join(format!("brachio-{uid}"));
-        let path = directory.join(&file);
+        let path = directory.join(file);
         if path.as_os_str().len() > LONGEST_PATH {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -300,6 +426,20 @@ mod platform {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn connects_to_a_socket_in_the_legacy_short_tmpdir() {
+            let [endpoint, _] = endpoints_for_a_long_user_name();
+            let temp = Path::new(SHORT_ROOT);
+            let uid = rustix::process::geteuid().as_raw();
+            let path = socket_path_in(&endpoint, temp, temp, uid).expect("legacy socket path");
+            let listener = UnixListener::bind(&path).expect("listen at legacy path");
+            let client = crate::transport::connect(&endpoint).await;
+            drop(listener);
+            fs::remove_file(path).expect("remove legacy socket");
+            client.expect("connect to legacy socket");
+        }
+
         #[test]
         fn rejects_an_endpoint_too_long_for_both_folders() {
             let fixture = Fixture::new();
@@ -394,7 +534,7 @@ mod tests {
 
     use interprocess::local_socket::traits::tokio::Listener as _;
 
-    use super::{connect, listen, platform, reclaim};
+    use super::{connect, listen, listen_recovering, platform, reclaim};
     use std::io;
 
     #[test]
@@ -422,5 +562,31 @@ mod tests {
         drop(server);
         drop(listener);
         reclaim(&endpoint).expect("reclaim socket");
+    }
+
+    #[tokio::test]
+    async fn a_restarted_listener_recovers_a_stale_socket_but_keeps_a_live_owner() {
+        let endpoint = format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        let previous =
+            std::os::unix::net::UnixListener::bind(path).expect("bind previous listener");
+        drop(previous);
+
+        let (first, second) =
+            tokio::join!(listen_recovering(&endpoint), listen_recovering(&endpoint));
+        let (winner, duplicate) = if first.is_ok() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let listener = winner.expect("one contender recovers stale socket");
+        assert_eq!(
+            duplicate.err().map(|error| error.kind()),
+            Some(io::ErrorKind::AddrInUse)
+        );
+        let _client = connect(&endpoint)
+            .await
+            .expect("original owner still accepts");
+        let _server = listener.accept().await.expect("accept connection");
     }
 }
