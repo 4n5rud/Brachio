@@ -9,6 +9,7 @@ import { sendReviewComments, type PendingReview } from "../lib/review-comments";
 /**
  * Lets the person pick which of a reviewer's comments go to the reviewed task's agent. The
  * comments wait until a button is pressed; unchosen ones are dropped when the choice is sent.
+ * Comments arriving while it is open are neither listed nor decided.
  */
 export function ReviewCommentsDialog(props: {
   reviewerTaskId: string;
@@ -16,7 +17,10 @@ export function ReviewCommentsDialog(props: {
   onDone: () => void;
   onClose: () => void;
 }) {
-  const [chosen, setChosen] = createSignal<ReadonlySet<string>>(new Set(props.review.comments.map((comment) => comment.id)));
+  // A snapshot: a refresh while open must not add comments the person has not read.
+  const shown = props.review.comments;
+  const shownIds = shown.map((comment) => comment.id);
+  const [chosen, setChosen] = createSignal<ReadonlySet<string>>(new Set(shownIds));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const toggle = (id: string, on: boolean) => {
@@ -28,7 +32,7 @@ export function ReviewCommentsDialog(props: {
     setBusy(true);
     setError(undefined);
     try {
-      await sendReviewComments(props.reviewerTaskId, ids);
+      await sendReviewComments(props.reviewerTaskId, shownIds, ids);
       props.onDone();
     } catch (failure) {
       setError(String(failure));
@@ -46,7 +50,7 @@ export function ReviewCommentsDialog(props: {
         </Button>
       </>}>
       <p class="muted">{t("review.note").replace("{title}", () => props.review.sourceTitle)}</p>
-      <For each={props.review.comments}>
+      <For each={shown}>
         {(comment) => (
           <Toggle label={comment.subject} hint={comment.body || undefined}
             checked={chosen().has(comment.id)} onChange={(on) => toggle(comment.id, on)} />
