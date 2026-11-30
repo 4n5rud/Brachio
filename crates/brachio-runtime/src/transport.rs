@@ -669,6 +669,27 @@ mod tests {
         format!("bt-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
     }
 
+    // Run only in a child so the parent knows that every descriptor owned by that process is
+    // closed before testing recovery. Other tests can start subprocesses concurrently.
+    #[test]
+    fn leave_socket_in_child() {
+        if let Some(path) = std::env::var_os("BRACHIO_TEST_DEAD_SOCKET") {
+            let _listener = std::os::unix::net::UnixListener::bind(path).expect("bind socket");
+        }
+    }
+
+    fn leave_dead_socket(path: &std::path::Path) {
+        let module = module_path!().split_once("::").expect("test module").1;
+        let test = format!("{module}::leave_socket_in_child");
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", &test])
+            .env("BRACHIO_TEST_DEAD_SOCKET", path)
+            .status()
+            .expect("start socket owner");
+        assert!(status.success(), "socket owner failed: {status}");
+        assert!(path.exists(), "socket owner did not leave a socket");
+    }
+
     #[tokio::test]
     async fn take_reuses_the_socket_a_dead_process_left() {
         let endpoint = unique_endpoint();
@@ -701,7 +722,7 @@ mod tests {
     async fn take_leaves_one_listener_when_two_processes_start_together() {
         let endpoint = unique_endpoint();
         let path = platform::socket_path(&endpoint).expect("resolve socket path");
-        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+        leave_dead_socket(&path);
         let (first, second) = tokio::join!(take(&endpoint), take(&endpoint));
         let winners = [&first, &second]
             .iter()
@@ -714,6 +735,27 @@ mod tests {
             Some(io::ErrorKind::AddrInUse)
         );
         drop((first, second));
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
+
+    #[tokio::test]
+    async fn duplicated_listener_keeps_the_original_socket_alive() {
+        let endpoint = unique_endpoint();
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        let owner = std::os::unix::net::UnixListener::bind(&path).expect("bind socket");
+        let duplicate = owner.try_clone().expect("duplicate socket descriptor");
+        drop(owner);
+        let (first, second) = tokio::join!(take(&endpoint), take(&endpoint));
+        assert_eq!(
+            first.err().map(|error| error.kind()),
+            Some(io::ErrorKind::AddrInUse)
+        );
+        assert_eq!(
+            second.err().map(|error| error.kind()),
+            Some(io::ErrorKind::AddrInUse)
+        );
+        drop(duplicate);
+        let _ = reclaim(&endpoint);
         let _ = std::fs::remove_file(format!("{}.lock", path.display()));
     }
 
