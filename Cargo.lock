@@ -539,7 +539,6 @@ dependencies = [
  "brachio-pty",
  "clap",
  "interprocess",
- "libc",
  "rustix",
  "serde",
  "serde_json",

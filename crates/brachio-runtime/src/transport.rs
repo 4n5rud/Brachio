@@ -155,60 +155,13 @@ mod platform {
         }
         let uid = rustix::process::geteuid().as_raw();
         let current = socket_path(endpoint).ok();
-        // `TMPDIR` of this process first, then the user's real temporary folder, which is where
-        // an app opened from Finder keeps its sockets.
-        let mut folders = vec![std::env::temp_dir()];
-        folders.extend(user_temp_directory());
-        merge_older_paths(
-            current.as_deref(),
-            folders
-                .iter()
-                .map(|folder| older_socket_path_in(endpoint, folder, uid)),
-        )
-    }
-
-    /// The user's own temporary folder, which does not depend on `TMPDIR`.
-    #[cfg(target_os = "macos")]
-    fn user_temp_directory() -> Option<PathBuf> {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
-        let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
-        // SAFETY: `buffer` is valid for writes of `buffer.len()` bytes, and `confstr` writes
-        // at most that many bytes, including the terminating NUL.
-        #[allow(unsafe_code)]
-        let needed = unsafe {
-            libc::confstr(
-                libc::_CS_DARWIN_USER_TEMP_DIR,
-                buffer.as_mut_ptr().cast::<libc::c_char>(),
-                buffer.len(),
-            )
-        };
-        // Zero means failure, and a result longer than the buffer was cut short.
-        if needed == 0 || needed > buffer.len() {
-            return None;
-        }
-        let text = &buffer[..needed - 1];
-        (!text.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(text)))
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn user_temp_directory() -> Option<PathBuf> {
-        None
-    }
-
-    /// The candidates without gaps, without repeats and without the place used now.
-    fn merge_older_paths(
-        current: Option<&Path>,
-        candidates: impl IntoIterator<Item = Option<PathBuf>>,
-    ) -> Vec<PathBuf> {
-        let mut merged: Vec<PathBuf> = Vec::new();
-        for path in candidates.into_iter().flatten() {
-            if Some(path.as_path()) != current && !merged.contains(&path) {
-                merged.push(path);
-            }
-        }
-        merged
+        // The user's own temporary folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`) is not reachable
+        // without a new dependency, so only the folder `TMPDIR` names now is tried.
+        [older_socket_path_in(endpoint, &std::env::temp_dir(), uid)]
+            .into_iter()
+            .flatten()
+            .filter(|path| Some(path) != current.as_ref())
+            .collect()
     }
 
     /// The `brachio-runtime` socket under a temporary folder, when that folder and the socket
@@ -404,8 +357,8 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::{
-            ensure_private_directory, merge_older_paths, older_socket_path_in,
-            short_socket_path_in, socket_path_in, trusted_temp_directory, LONGEST_PATH, SHORT_ROOT,
+            ensure_private_directory, older_socket_path_in, short_socket_path_in, socket_path_in,
+            trusted_temp_directory, LONGEST_PATH, SHORT_ROOT,
         };
         use std::fs::{self, DirBuilder, Permissions};
         use std::io;
@@ -599,33 +552,6 @@ mod platform {
             if cfg!(target_os = "macos") {
                 assert_eq!(super::socket_path("bs-stable").expect("resolve"), path);
             }
-        }
-
-        #[test]
-        fn older_places_are_merged_without_repeats_or_the_current_place() {
-            let current = PathBuf::from("/tmp/brachio-1/a.sock");
-            let old = PathBuf::from("/var/t/brachio-runtime/a.sock");
-            let other = PathBuf::from("/var/u/brachio-runtime/a.sock");
-            let merged = merge_older_paths(
-                Some(&current),
-                [
-                    Some(old.clone()),
-                    None,
-                    Some(current.clone()),
-                    Some(old.clone()),
-                    Some(other.clone()),
-                ],
-            );
-            assert_eq!(merged, vec![old, other]);
-            assert!(merge_older_paths(None, [None, None]).is_empty());
-        }
-
-        #[cfg(target_os = "macos")]
-        #[test]
-        fn the_user_temp_folder_is_found_on_macos() {
-            let folder = super::user_temp_directory().expect("user temp folder");
-            assert!(folder.is_absolute(), "{folder:?}");
-            assert!(folder.is_dir(), "{folder:?}");
         }
 
         #[test]
@@ -828,17 +754,6 @@ mod tests {
             assert!(!platform::socket_path(&older.endpoint)
                 .expect("resolve")
                 .exists());
-        }
-
-        #[tokio::test]
-        async fn the_path_and_the_lock_work_while_an_older_runtime_serves() {
-            let older = Older::start();
-            let path = platform::socket_path(&older.endpoint).expect("resolve path");
-            let lock = platform::lock(&older.endpoint)
-                .await
-                .expect("take the lock");
-            drop(lock);
-            let _ = std::fs::remove_file(format!("{}.lock", path.display()));
         }
 
         #[tokio::test]

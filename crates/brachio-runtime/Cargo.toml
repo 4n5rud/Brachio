@@ -24,9 +24,6 @@ vte = "0.15"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2.191"
-
 [target.'cfg(windows)'.dependencies]
 widestring = "1"
 
@@ -34,22 +31,5 @@ widestring = "1"
 tokio = { workspace = true, features = ["test-util"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
-# The workspace lints, except that `unsafe_code` is `deny` instead of `forbid`, so the one
-# function that reads the user's temporary folder on macOS can allow it.
-[lints.rust]
-unsafe_code = "deny"
-missing_docs = "warn"
-
-[lints.clippy]
-dbg_macro = "deny"
-unwrap_used = "deny"
-wildcard_imports = "warn"
-enum_glob_use = "warn"
-missing_errors_doc = "warn"
-missing_panics_doc = "warn"
-must_use_candidate = "warn"
-redundant_clone = "warn"
-fn_params_excessive_bools = "warn"
-struct_excessive_bools = "warn"
-manual_assert = "warn"
-uninlined_format_args = "warn"
+[lints]
+workspace = true
