@@ -187,6 +187,34 @@ pub fn latest_fork_point(git: &Git, task_id: &str) -> Result<ForkPoint, GitError
     })
 }
 
+/// The task's changes as a reviewer reads them: what the restore point holds that `target` does
+/// not, counted from where the worktree's branch and `target` meet. Returns the patch and whether it was cut at `max_bytes`.
+///
+/// # Errors
+/// Fails when `target` is unknown, shares no history with the branch, or git fails.
+pub fn review_patch(
+    git: &Git,
+    commit: &str,
+    target: &str,
+    max_bytes: usize,
+) -> Result<(String, bool), GitError> {
+    // A restore point has no parent, so the meeting point comes from the branch.
+    let base = git.run(&["merge-base", target, "HEAD"])?;
+    git.run_text_capped(
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &base,
+            commit,
+        ],
+        max_bytes,
+    )
+}
+
 fn parse_row(line: &str, pattern: &str) -> Option<Checkpoint> {
     let mut parts = line.split('\0');
     let number = parts.next()?.strip_prefix(pattern)?.parse().ok()?;

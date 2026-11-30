@@ -69,3 +69,19 @@ test("the menu has no fork item when the window offers no fork", () => {
   expect([...document.querySelectorAll("[role=menuitem]")].some((item) => item.textContent?.includes(t("taskMenu.fork")))).toBe(false);
   expect(invoke).not.toHaveBeenCalled();
 });
+
+test("Review with another agent starts the review once the task has a restore point", async () => {
+  invoke.mockResolvedValue([point]);
+  setLocale("en");
+  const onReview = vi.fn();
+  const root = document.createElement("div");
+  document.body.append(root);
+  dispose = render(() => <TaskRowItem task={task} child={false} selected={false} now={0} unread={0} pr={null}
+    onSelect={() => {}} onReview={onReview} duplicateAgents={["codex"]} />, root);
+  root.querySelector(".task-item")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const item = () => [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")]
+    .find((entry) => entry.textContent?.includes("Review with"));
+  await vi.waitFor(() => expect(item()?.disabled).toBe(false));
+  item()!.click();
+  await vi.waitFor(() => expect(onReview).toHaveBeenCalledWith("codex"));
+});

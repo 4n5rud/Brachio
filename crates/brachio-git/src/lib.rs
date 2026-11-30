@@ -26,7 +26,7 @@ pub use change_ops::{discard_hunk, discard_tracked, in_head};
 pub use changed_paths::{changed_paths, shared_paths};
 pub use checkpoint::{
     capture_checkpoint, checkpoint_diff, delete_checkpoints, latest_fork_point, list_checkpoints,
-    restore_checkpoint, CaptureKind, Checkpoint, CheckpointDiff, ForkPoint, Restored,
+    restore_checkpoint, review_patch, CaptureKind, Checkpoint, CheckpointDiff, ForkPoint, Restored,
     MAX_CHECKPOINTS,
 };
 pub use commit_log::{commit_patch, list_commits, CommitEntry, CommitPatch, MAX_COMMITS};
