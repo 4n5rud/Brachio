@@ -1,7 +1,7 @@
 import type { ChildView } from "./orchestration";
 
 export const NODE_WIDTH = 168;
-export const NODE_HEIGHT = 64;
+export const NODE_HEIGHT = 84;
 export const COLUMN_GAP = 40;
 export const ROW_GAP = 12;
 
