@@ -10,6 +10,7 @@ import { openExternalLink } from "../lib/pr-status";
 import { prReport, refreshPrStatus } from "../lib/pr-status-store";
 import type { DiffFile } from "../lib/diff";
 import type { GitFailure } from "../lib/git-failure";
+import { editGitDraft, gitDraft, type GitDraft } from "../lib/git-drafts";
 import type { GitRunner } from "../lib/task-git-runner";
 import { FileRow } from "./FileRow";
 import { InspectorNote, OutputLog } from "./InspectorNote";
@@ -48,9 +49,14 @@ export function TaskGitActions(props: {
     pr?: Outcome;
   };
 }) {
-  const [message, setMessage] = createSignal(props.initial?.message ?? "");
-  const [prTitle, setPrTitle] = createSignal(props.initial?.prTitle ?? "");
-  const [prBody, setPrBody] = createSignal(props.initial?.prBody ?? "");
+  // Typed text outlives this component, which is rebuilt on every task or panel switch.
+  const typed = (field: keyof GitDraft) => gitDraft(props.taskId)?.[field] ?? props.initial?.[field] ?? "";
+  const message = () => typed("message");
+  const prTitle = () => typed("prTitle");
+  const prBody = () => typed("prBody");
+  const setMessage = (value: string) => editGitDraft(props.taskId, "message", value);
+  const setPrTitle = (value: string) => editGitDraft(props.taskId, "prTitle", value);
+  const setPrBody = (value: string) => editGitDraft(props.taskId, "prBody", value);
   const [requesting, setRequesting] = createSignal(false);
   const [asked, setAsked] = createSignal<"commit" | "pr" | undefined>(props.initial?.asked);
   const [commitOutcome, setCommitOutcome] = createSignal<Outcome>(props.initial?.commit);
@@ -106,10 +112,12 @@ export function TaskGitActions(props: {
     if (!message().trim() || blocked()) return;
     setAsked(undefined);
     setCommitOutcome(undefined);
-    const result = await props.runner.run({ action: "commit", message: message() });
+    const sent = message();
+    const result = await props.runner.run({ action: "commit", message: sent });
     if (!result) return;
     if (result.ok) {
-      setMessage("");
+      // Text typed since, after switching away and back, is not the committed one.
+      if (message() === sent) setMessage("");
       setCommitOutcome({ ok: t("git.completed") });
     } else setCommitOutcome({ failure: result.failure });
   };
@@ -128,11 +136,12 @@ export function TaskGitActions(props: {
     if (!prTitle().trim()) return;
     setAsked(undefined);
     setPrOutcome(undefined);
-    const result = await props.runner.run({ action: "createPr", title: prTitle(), body: prBody() });
+    const sent = { title: prTitle(), body: prBody() };
+    const result = await props.runner.run({ action: "createPr", ...sent });
     if (!result) return;
     if (result.ok) {
-      setPrTitle("");
-      setPrBody("");
+      if (prTitle() === sent.title) setPrTitle("");
+      if (prBody() === sent.body) setPrBody("");
       void refreshPrStatus(props.taskId, true);
     } else {
       setPrOutcome({ failure: result.failure });
