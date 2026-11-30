@@ -1,5 +1,6 @@
 //! Native CLI authentication and read-only Codex quota reporting.
 
+use std::collections::HashMap;
 use std::env;
 use std::future::Future;
 use std::process::Stdio;
@@ -13,7 +14,7 @@ use serde_json::{json, Value};
 use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
 
 use crate::agent_account_env::{account_environment, config_variable, AccountsFolder};
@@ -22,6 +23,7 @@ use crate::workspace::{new_id, now_ms, Database};
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_AUTH_READS: usize = 2;
 const CACHE_TTL: Duration = Duration::from_secs(60);
 const CODEX_ACCOUNT_TIMEOUT: Duration = Duration::from_millis(500);
 const PROTOCOL_LIMIT: u64 = 512 * 1024;
@@ -106,12 +108,57 @@ impl<T: Clone> Cached<T> {
     }
 }
 
+type AuthKey = (AgentKind, Option<String>);
+type AuthCache = Arc<Cached<AgentAuthStatus>>;
+
 /// Recent sign-in and Codex usage readings, shared by the status bar and the settings tab.
-#[derive(Default)]
 pub struct AgentReadings {
-    codex_auth: Cached<AgentAuthStatus>,
-    claude_auth: Cached<AgentAuthStatus>,
+    auth: Mutex<HashMap<AuthKey, AuthCache>>,
+    auth_slots: Semaphore,
     codex_usage: Cached<CodexQuota>,
+}
+
+impl Default for AgentReadings {
+    fn default() -> Self {
+        Self {
+            auth: Mutex::default(),
+            auth_slots: Semaphore::new(MAX_AUTH_READS),
+            codex_usage: Cached::default(),
+        }
+    }
+}
+
+impl AgentReadings {
+    fn auth_cache(&self, kind: AgentKind, id: Option<&str>) -> Result<AuthCache, String> {
+        let mut caches = self.auth.lock().map_err(|error| error.to_string())?;
+        Ok(Arc::clone(
+            caches.entry((kind, id.map(str::to_owned))).or_default(),
+        ))
+    }
+
+    async fn auth_status(
+        &self,
+        cache: &AuthCache,
+        force: bool,
+        read: impl Future<Output = Result<AgentAuthStatus, String>>,
+    ) -> Result<AgentAuthStatus, String> {
+        cache
+            .get(force, CACHE_TTL, async {
+                let _slot = self
+                    .auth_slots
+                    .acquire()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                read.await
+            })
+            .await
+    }
+
+    fn invalidate_auth(&self, kind: AgentKind, id: Option<&str>) -> Result<(), String> {
+        let mut caches = self.auth.lock().map_err(|error| error.to_string())?;
+        caches.remove(&(kind, id.map(str::to_owned)));
+        Ok(())
+    }
 }
 
 /// One registered login in the account picker.
@@ -213,11 +260,13 @@ pub fn agent_account_rename(
 pub fn agent_account_remove(
     agent: AgentKind,
     account_id: String,
+    readings: State<'_, AgentReadings>,
     database: State<'_, Database>,
 ) -> Result<(), String> {
     let db = database.lock()?;
     get_account(&db, agent, &account_id)?;
-    brachio_store::remove_agent_account(&db, &account_id).map_err(|error| error.to_string())
+    brachio_store::remove_agent_account(&db, &account_id).map_err(|error| error.to_string())?;
+    readings.invalidate_auth(agent, Some(&account_id))
 }
 
 /// Changes which login new tasks use by default.
@@ -311,22 +360,29 @@ pub async fn agent_auth_status(
     database: State<'_, Database>,
     folder: State<'_, AccountsFolder>,
 ) -> Result<AgentAuthStatus, String> {
-    if account_id.is_some() {
-        let environment = selected_environment(&database, &folder, kind, account_id.as_deref())?;
-        return read_auth_status(kind, &environment).await;
-    }
-    let cache = match kind {
-        AgentKind::Codex => &readings.codex_auth,
-        AgentKind::ClaudeCode => &readings.claude_auth,
-        AgentKind::Grok => return Err("Grok signs in from its own terminal.".to_owned()),
-    };
-    cache
-        .get(
-            force.unwrap_or(false),
-            CACHE_TTL,
-            read_auth_status(kind, &[]),
+    account_agent(kind)?;
+    let (environment, cache) = if let Some(id) = account_id.as_deref() {
+        let db = database.lock()?;
+        let account = get_account(&db, kind, id)?;
+        // Validate and register the cache under the same lock used when removing an account.
+        (
+            account_environment(&folder.0, kind, &account)?,
+            readings.auth_cache(kind, Some(id))?,
         )
-        .await
+    } else {
+        (Vec::new(), readings.auth_cache(kind, None)?)
+    };
+    let result = readings
+        .auth_status(
+            &cache,
+            force.unwrap_or(false),
+            read_auth_status(kind, &environment),
+        )
+        .await;
+    if let Some(id) = account_id.as_deref() {
+        get_account(&*database.lock()?, kind, id)?;
+    }
+    result
 }
 
 /// Requires an authenticated isolated login before a new agent process starts.
@@ -450,8 +506,7 @@ pub async fn codex_auth_action(
     account_agent(kind)?;
     let environment = selected_environment(&database, &folder, kind, account_id.as_deref())?;
     let result = codex_auth_change(action, kind, environment, &run).await;
-    readings.codex_auth.clear().await;
-    readings.claude_auth.clear().await;
+    readings.invalidate_auth(kind, account_id.as_deref())?;
     readings.codex_usage.clear().await;
     result
 }
@@ -721,6 +776,96 @@ mod tests {
     async fn counted(reads: &AtomicUsize, answer: Result<u32, String>) -> Result<u32, String> {
         reads.fetch_add(1, Ordering::SeqCst);
         answer
+    }
+
+    #[tokio::test]
+    async fn auth_reads_are_shared_per_account_and_globally_limited() {
+        let readings = AgentReadings::default();
+        let running = AtomicUsize::new(0);
+        let reads = AtomicUsize::new(0);
+        let slow = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            assert!(running.fetch_add(1, Ordering::SeqCst) < 2);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            running.fetch_sub(1, Ordering::SeqCst);
+            Ok(AgentAuthStatus {
+                signed_in: true,
+                account: None,
+            })
+        };
+        let check = |kind, id| {
+            let readings = &readings;
+            async move {
+                let cache = readings.auth_cache(kind, id).expect("account cache");
+                readings
+                    .auth_status(&cache, true, slow())
+                    .await
+                    .expect("successful fake auth read")
+            }
+        };
+        let (a, b, c, d) = tokio::join!(
+            check(AgentKind::Codex, Some("a")),
+            check(AgentKind::Codex, Some("a")),
+            check(AgentKind::Codex, Some("b")),
+            check(AgentKind::ClaudeCode, None),
+        );
+        assert!(a.signed_in && b.signed_in && c.signed_in && d.signed_in);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn invalidating_one_account_drops_its_reading_only() {
+        let readings = AgentReadings::default();
+        let kind = AgentKind::Codex;
+        let first = readings
+            .auth_cache(kind, Some("first"))
+            .expect("account cache");
+        let second = readings
+            .auth_cache(kind, Some("second"))
+            .expect("account cache");
+        let signed_in = || async {
+            Ok(AgentAuthStatus {
+                signed_in: true,
+                account: None,
+            })
+        };
+        readings
+            .auth_status(&first, false, signed_in())
+            .await
+            .expect("successful fake auth read");
+        readings
+            .auth_status(&second, false, signed_in())
+            .await
+            .expect("successful fake auth read");
+        readings
+            .invalidate_auth(kind, Some("first"))
+            .expect("invalidate first account");
+        let first = readings
+            .auth_cache(kind, Some("first"))
+            .expect("account cache");
+        let second = readings
+            .auth_cache(kind, Some("second"))
+            .expect("account cache");
+        let signed_out = || async {
+            Ok(AgentAuthStatus {
+                signed_in: false,
+                account: None,
+            })
+        };
+        assert!(
+            !readings
+                .auth_status(&first, false, signed_out())
+                .await
+                .expect("successful fake auth read")
+                .signed_in
+        );
+        assert!(
+            readings
+                .auth_status(&second, false, signed_out())
+                .await
+                .expect("successful fake auth read")
+                .signed_in
+        );
     }
 
     #[tokio::test]
