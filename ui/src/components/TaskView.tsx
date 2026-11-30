@@ -60,7 +60,7 @@ import { recordTaskActivity } from "../lib/task-activity";
 import { prReport } from "../lib/pr-status-store";
 import { feedbackItemsOf, loadFeedback, type FeedbackItem } from "../lib/pr-feedback";
 import {
-  autoFeedbackBlock, composeFeedback, markFeedbackSeen, newFeedback, prAutoFeedbackOn, prFeedbackBaselined, recordFeedbackSent,
+  autoFeedbackBlock, composeFeedback, conflictItem, markFeedbackSeen, newFeedback, prAutoFeedbackOn, prFeedbackBaselined, recordFeedbackSent,
   sentFeedbackIds, summaryDetail,
 } from "../lib/pr-auto-feedback";
 import type { AgentKind } from "../lib/agent-catalog";
@@ -517,7 +517,7 @@ export function TaskView(props: {
   // With "send PR feedback automatically" on, new failed checks, review comments and a merge conflict go to the
   // task's first agent as one prompt. The pull request is read by the task list's own refresh; this only looks at
   // its latest answer, and tries again on the next tick when the agent is not idle or the input holds text.
-  const feedbackReads = new Map<string, { checkedAt: number | null; items: FeedbackItem[] } | "loading">();
+  const feedbackReads = new Map<string, { checkedAt: number | null; items: FeedbackItem[]; partial: boolean } | "loading">();
   const sendPrFeedback = () => {
     const id = props.task.id;
     if (!prAutoFeedbackOn(id)) return;
@@ -532,12 +532,19 @@ export function TaskView(props: {
     if (read === undefined || read.checkedAt !== report.checkedAtMs) {
       feedbackReads.set(id, "loading");
       void loadFeedback(id).then((feedback) => {
-        feedbackReads.set(id, { checkedAt: report.checkedAtMs, items: feedbackItemsOf(feedback) });
+        feedbackReads.set(id, {
+          checkedAt: report.checkedAtMs, items: feedbackItemsOf(feedback), partial: !!feedback.inlineError,
+        });
       }).catch(() => feedbackReads.delete(id));
       return;
     }
+    const conflict = conflictItem(snapshot);
+    const present = read.partial ? undefined
+      : new Set([...read.items, ...(conflict ? [conflict] : [])].map((item) => item.id));
     // Comments that were there when the setting was turned on are not new.
-    if (!prFeedbackBaselined(id)) markFeedbackSeen(id, read.items.filter((item) => item.kind === "comment").map((item) => item.id));
+    if (!prFeedbackBaselined(id)) {
+      markFeedbackSeen(id, read.items.filter((item) => item.kind === "comment").map((item) => item.id), present);
+    }
     const send = composeFeedback(newFeedback({ enabled: true, items: read.items, snapshot, sent: sentFeedbackIds(id) }));
     if (!send) return;
     const prepared = primaryWriters.get(id)?.(send.text);
@@ -546,7 +553,7 @@ export function TaskView(props: {
     void prepared.insert(true).then((ok) => {
       if (!ok) { queueHolds.delete(key); return; }
       const at = Date.now();
-      recordFeedbackSent(id, at, send.text, send.items.map((item) => item.id));
+      recordFeedbackSent(id, at, send.text, send.items.map((item) => item.id), present);
       if ("__TAURI_INTERNALS__" in window) void recordTaskActivity(id, "prompt_sent", `pr:${summaryDetail(send.summary)}`, at).catch(() => {});
     }).catch(() => queueHolds.delete(key));
   };

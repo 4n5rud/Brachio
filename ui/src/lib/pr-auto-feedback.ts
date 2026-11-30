@@ -152,16 +152,28 @@ export const setPrAutoFeedback = (taskId: string, on: boolean) =>
 export const prFeedbackBaselined = (taskId: string): boolean => states().get(taskId)?.baselined ?? false;
 export const sentFeedbackIds = (taskId: string): ReadonlySet<string> => new Set(states().get(taskId)?.sent);
 
-/** Marks ids as sent, or as seen without sending (the comments there already were when turned on). */
-export const markFeedbackSeen = (taskId: string, ids: readonly string[], baselined = true) =>
-  update(taskId, (state) => ({ ...state, baselined, sent: [...new Set([...state.sent, ...ids])].slice(-MAX_SENT_IDS) }));
+// Only ids the pull request no longer has are dropped: forgetting a present one would send it again.
+const remember = (sent: readonly string[], ids: readonly string[], present: ReadonlySet<string> | undefined) => {
+  const all = [...new Set([...sent, ...ids])];
+  let excess = all.length - MAX_SENT_IDS;
+  return present ? all.filter((id) => present.has(id) || excess-- <= 0) : all;
+};
+
+/**
+ * Marks ids as sent, or as seen without sending (the comments there already were when turned on). `present`
+ * is every id the pull request has now; leave it out after a partial read, so that nothing is dropped.
+ */
+export const markFeedbackSeen = (taskId: string, ids: readonly string[], present?: ReadonlySet<string>) =>
+  update(taskId, (state) => ({ ...state, baselined: true, sent: remember(state.sent, ids, present) }));
 
 /** Keeps the full text of a send, which the activity history shows on request. */
-export const recordFeedbackSent = (taskId: string, at: number, text: string, ids: readonly string[]) =>
+export const recordFeedbackSent = (
+  taskId: string, at: number, text: string, ids: readonly string[], present?: ReadonlySet<string>,
+) =>
   update(taskId, (state) => ({
     ...state,
     baselined: true,
-    sent: [...new Set([...state.sent, ...ids])].slice(-MAX_SENT_IDS),
+    sent: remember(state.sent, ids, present),
     log: [...state.log, { at, text }].slice(-MAX_LOG),
   }));
 
