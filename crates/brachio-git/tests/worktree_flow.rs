@@ -286,6 +286,40 @@ fn a_worktree_folder_that_was_already_deleted_does_not_block_cleanup() {
 }
 
 #[test]
+fn deletion_is_refused_while_flagged_files_hold_content_the_index_does_not() {
+    for (set, unset) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        let repo = temp_dir();
+        let trees = temp_dir();
+        let git = init_repo(repo.path());
+        let tree = trees.path().join("flag");
+        add(&git, "brachio/flag", &tree);
+        let tree_git = Git::new(&tree);
+        run(&tree_git, &["update-index", set, "a.txt"]);
+        let preview = || brachio_git::unsaved_work(&git, &tree, "brachio/flag");
+
+        preview().expect("an unchanged flagged file loses nothing");
+        // A sparse checkout leaves flagged files out of the folder.
+        fs::remove_file(tree.join("a.txt")).expect("remove flagged file");
+        preview().expect("an absent flagged file loses nothing");
+
+        fs::write(
+            tree.join("a.txt"),
+            "local only
+",
+        )
+        .expect("edit flagged file");
+        let error = preview().expect_err("a local edit git does not report");
+        assert!(error.to_string().contains("a.txt"), "{error}");
+
+        run(&tree_git, &["update-index", unset, "a.txt"]);
+        assert_eq!(preview().expect("preview").uncommitted_files, 1);
+    }
+}
+
+#[test]
 fn listing_files_includes_untracked_ones_and_skips_ignored_ones() {
     let repo = temp_dir();
     let git = init_repo(repo.path());
