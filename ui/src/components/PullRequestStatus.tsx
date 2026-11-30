@@ -223,14 +223,14 @@ function Snapshot(props: { snapshot: PullRequestSnapshot; report: PrStatusReport
         <dt>{t("prStatus.review")}</dt>
         <dd>{t(REVIEW_LABEL[props.snapshot.review])}</dd>
         <dt>{t("prStatus.merge")}</dt>
-        <dd>{t(CONFLICT_LABEL[props.snapshot.conflict])} <Icon name="ghBranch" class="icon-xs" /><code>{props.snapshot.baseBranch}</code></dd>
+        <dd>{t(CONFLICT_LABEL[props.snapshot.conflict])} <Icon name="ghBranch" class="icon-xs pr-ref-icon" /><code>{props.snapshot.baseBranch}</code></dd>
       </dl>
       <For each={props.snapshot.failedChecks}>{(check) => (
         <FileRow mark="failed" path={check.name} label={check.name}
           actionLabel={check.url ? t("prStatus.openLog") : undefined}
           onAction={() => check.url && open(check.url)} />
       )}</For>
-      <InspectorNote><Icon name="ghCommit" class="icon-xs" /> {t("prStatus.commit").replace("{sha}", shortSha(props.snapshot.headSha))}</InspectorNote>
+      <InspectorNote><Icon name="ghCommit" class="icon-xs pr-ref-icon" /> {t("prStatus.commit").replace("{sha}", shortSha(props.snapshot.headSha))}</InspectorNote>
       <Show when={props.report.headMatchesLocal === false && props.report.localHead}>
         {(local) => (
           <InspectorNote tone="warn">
