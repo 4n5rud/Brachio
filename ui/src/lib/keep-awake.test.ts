@@ -64,3 +64,12 @@ describe("applying the wish", () => {
     expect(report).not.toHaveBeenCalled();
   });
 });
+
+it("keeps the computer awake when one agent works while another asks for approval", () => {
+  expect(wantsKeepAwake({
+    enabled: true,
+    supported: true,
+    taskStatuses: [blocked],
+    sessionStatuses: [blocked, working],
+  })).toBe(true);
+});
