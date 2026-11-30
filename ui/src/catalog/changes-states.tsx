@@ -79,8 +79,8 @@ const panel = (value?: PrStatusReport, failure?: string) => (
 );
 
 const feedbackItems: FeedbackItem[] = [
-  { kind: "check", label: "ci / test (windows-latest)", url: "https://github.com", text: "" },
-  { kind: "comment", label: "Reviewer login.rs:14", body: "Read the window from config.", url: "https://github.com", text: "" },
+  { kind: "check", id: "check:1", label: "ci / test (windows-latest)", url: "https://github.com", text: "" },
+  { kind: "comment", id: "comment:1", label: "Reviewer login.rs:14", body: "Read the window from config.", url: "https://github.com", text: "" },
 ];
 const feedback = (over: Partial<Parameters<typeof PullRequestFeedbackView>[0]> = {}) => (
   <PullRequestFeedbackView items={feedbackItems} loaded busy={false} error="" inlineError={null} onLoad={() => {}}
