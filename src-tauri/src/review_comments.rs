@@ -46,13 +46,14 @@ pub fn review_comments_list(
     }))
 }
 
-/// The person's decision: the chosen comments go to the reviewed task's mailbox and the others are
-/// dropped. Returns how many were sent.
+/// The person's decision on the comments they were shown: the chosen ones go to the reviewed task's
+/// mailbox and the other shown ones are dropped. Returns how many were sent.
 #[tauri::command]
 pub fn review_comments_send(
     app: AppHandle,
     database: State<'_, Database>,
     reviewer_task_id: String,
+    shown: Vec<String>,
     chosen: Vec<String>,
 ) -> Result<usize, String> {
     let sent = {
@@ -71,7 +72,7 @@ pub fn review_comments_send(
         // trying again does not send one twice.
         for comment in waiting
             .iter()
-            .filter(|comment| chosen.contains(&comment.id))
+            .filter(|comment| shown.contains(&comment.id) && chosen.contains(&comment.id))
         {
             let subject: String = comment.subject.chars().take(SUBJECT_CHARS).collect();
             send_message(
@@ -92,7 +93,7 @@ pub fn review_comments_send(
             )
             .map_err(|error| error.to_string())?;
         }
-        decide_review_comments(&mut connection, &reviewer_task_id, &chosen, now)
+        decide_review_comments(&mut connection, &reviewer_task_id, &shown, &chosen, now)
             .map_err(|error| error.to_string())?
             .len()
     };
