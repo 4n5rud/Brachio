@@ -42,6 +42,11 @@ GitHub writes them from the pull requests merged since the previous release (for
 
 ## Keep-awake smoke check
 
+Automated checks cover the keep-awake decision for mock agent status changes, overlapping tasks,
+the setting being disabled, and acquisition failure. Rust tests exercise the fake hold and its
+release when the last owner is dropped. They do not exercise the real window or prove that the
+operating system removed a native power request; use the platform smoke check below for that.
+
 Use two disposable tasks and test agents that can enter and leave the working state. Enable **Keep awake** in Settings and check the operating system's power requests with `pmset -g assertions` on macOS or `powercfg /requests` on Windows.
 
 1. Start one agent and confirm the operating system lists a Brachio hold.
