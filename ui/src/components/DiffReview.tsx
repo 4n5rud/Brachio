@@ -25,7 +25,7 @@ export function DiffReview(props: {
   patch: string;
   split: boolean;
   onSplit: (split: boolean) => void;
-  onDraft: (text: string) => Promise<boolean>;
+  onDraft?: (text: string) => Promise<boolean>;
   /** Throws away one hunk; given its patch with the file header. */
   onDiscardHunk?: (patch: string) => void;
   /** A line already chosen, for the component catalog. */
@@ -89,7 +89,7 @@ export function DiffReview(props: {
     setError("");
     try {
       const side = t(target.side === "old" ? "diff.oldLine" : "diff.newLine");
-      if (await props.onDraft(`[${target.path}:${target.line} · ${side}] ${text}`)) {
+      if (await props.onDraft?.(`[${target.path}:${target.line} · ${side}] ${text}`)) {
         setComment("");
         setLocation(undefined);
       } else {
@@ -133,7 +133,7 @@ export function DiffReview(props: {
           del: row.location?.side === "old",
           sel: !!target && location() === target,
         }}>
-          <Show when={target} fallback={<span aria-hidden="true" />}>
+          <Show when={props.onDraft && target} fallback={<span class="ln">{target?.line}</span>}>
             {(point) => (
               <button type="button" class="ln" disabled={sending()}
                 aria-label={`${t("diff.comment")} ${point().path}:${point().line} ${t(point().side === "old" ? "diff.oldLine" : "diff.newLine")}`}

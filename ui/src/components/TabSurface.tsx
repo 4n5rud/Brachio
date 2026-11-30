@@ -20,6 +20,7 @@ export interface TabSurfaceProps {
   saveState: (state: unknown) => void;
   /** Tells the host whether the tab holds edits that closing it would lose. */
   setDirty: (dirty: boolean) => void;
+  onClose?: () => void;
   theme?: string;
 }
 
@@ -63,6 +64,7 @@ export function TabContentHost(props: {
   name?: string;
   shown: boolean;
   onDirty: (dirty: boolean) => void;
+  onClose?: () => void;
   theme?: string;
 }) {
   const surface = () => surfaceOf(props.tab.kind) as ContentSurface;
@@ -84,6 +86,7 @@ function LoadedSurface(props: {
   tabKey: string;
   name?: string;
   onDirty: (dirty: boolean) => void;
+  onClose?: () => void;
   theme?: string;
 }) {
   const [view] = createResource(() => props.load, loadOnce);
@@ -95,7 +98,7 @@ function LoadedSurface(props: {
       <Show when={view()} fallback={<div class="tab-surface-placeholder" role="status" aria-busy="true" />}>
         {(component) => (
           <Dynamic component={component()} taskId={props.taskId} root={props.root} tab={props.tab}
-            tabKey={props.tabKey} state={state} theme={props.theme}
+            tabKey={props.tabKey} state={state} theme={props.theme} onClose={props.onClose}
             saveState={(next: unknown) => saveTabState(props.tabKey, next)}
             setDirty={props.onDirty} />
         )}

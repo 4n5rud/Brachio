@@ -43,6 +43,10 @@ export const readEditableFile = (id: string, path: string) => invoke<EditableFil
 export const writeEditableFile = (id: string, path: string, text: string, expected: FileVersion, lineEnding: LineEnding, bom: boolean) =>
   invoke<FileVersion>("task_file_write", { id, path, text, expected, lineEnding, bom });
 
+/** Saves the text to a new task file, failing if the destination already exists. */
+export const saveEditableCopy = (id: string, path: string, text: string, lineEnding: LineEnding, bom: boolean) =>
+  invoke<void>("task_file_save_copy", { id, path, text, lineEnding, bom });
+
 /** The start of a file the editor cannot edit, for a read-only view. */
 export interface FileHead {
   /** Up to the edit limit as UTF-8, line ends as on disk, without a byte order mark. */

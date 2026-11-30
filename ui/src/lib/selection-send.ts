@@ -1,11 +1,13 @@
 import { createSignal } from "solid-js";
 
-/** Where on screen the person asked to send a terminal selection. */
+/** Where on screen the person asked to send a selection. */
 export interface SelectionRequest {
   taskId: string;
-  /** The terminal the text was selected in; it is never offered as the destination. */
+  /** The tab the selection came from; it is never offered as the destination. */
   sourceKey: string;
   text: string;
+  /** File references are pasted as-is; terminal text is quoted. */
+  format?: "reference";
   x: number;
   y: number;
 }

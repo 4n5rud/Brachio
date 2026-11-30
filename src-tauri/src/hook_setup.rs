@@ -213,18 +213,19 @@ fn helper_beside_app() -> Result<Option<PathBuf>> {
 /// so the path is written with forward slashes and quoted.
 fn settings_json(helper: &Path) -> String {
     let helper = helper.to_string_lossy().replace('\\', "/");
-    let mail = serde_json::json!([{
+    let prompt = serde_json::json!([{
         "matcher": "*",
         "hooks": [{
             "type": "command",
-            "command": format!("\"{helper}\" hook mail"),
+            "command": format!("\"{helper}\" hook prompt"),
             "timeout": 10
         }]
     }]);
     serde_json::json!({
         "hooks": {
-            "PostToolUse": mail,
-            "UserPromptSubmit": mail,
+            "SessionStart": prompt,
+            "UserPromptSubmit": prompt,
+            "Stop": prompt,
             "PermissionRequest": [{
                 "matcher": "*",
                 "hooks": [{
@@ -374,10 +375,10 @@ mod tests {
             "\"C:/Program Files/Brachio/brachio.exe\" hook permission-request"
         );
         assert_eq!(hook["hooks"][0]["timeout"], 310);
-        for event in ["PostToolUse", "UserPromptSubmit"] {
+        for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
             assert_eq!(
                 settings["hooks"][event][0]["hooks"][0]["command"],
-                "\"C:/Program Files/Brachio/brachio.exe\" hook mail"
+                "\"C:/Program Files/Brachio/brachio.exe\" hook prompt"
             );
         }
     }

@@ -17,7 +17,6 @@ import { Icon } from "./Icon";
 import { ShellIcon } from "./BrandIcon";
 import { MailboxBadge } from "./MailboxBadge";
 import { ApprovalBar } from "./ApprovalBar";
-import { MailboxInbox } from "./MailboxInbox";
 import { TaskAccountLabel } from "./TaskAccountLabel";
 import { TaskHeader } from "./TaskHeader";
 import { StatusGlyph } from "./ui/StatusBadge";
@@ -52,7 +51,7 @@ import {
   SEND_SETTLE_MS, autoSendOn, clearTabQueue, queueAction, queuedPrompts, removeQueuedPrompt, steerBlock,
 } from "../lib/prompt-queue";
 import { isMac } from "../lib/shortcut";
-import { clearSelectionRequest, fencedSelection, selectionRequest } from "../lib/selection-send";
+import { clearSelectionRequest, fencedSelection, selectionRequest, type SelectionRequest } from "../lib/selection-send";
 import { pushToast } from "../lib/toasts";
 import { recordTaskActivity } from "../lib/task-activity";
 import type { AgentKind } from "../lib/agent-catalog";
@@ -121,13 +120,12 @@ export function TaskView(props: {
   registerDraftTarget: (taskId: string, target: () => DraftTarget | undefined) => () => void;
   unreadForTab?: (key: string | undefined) => number;
   mailboxRevision: number;
-  onMailboxReminder?: (tabKey: string) => void;
+  mailPromptReady?: (id: string, key: string) => boolean;
   /** Files are being dragged over the terminal. */
   filesOver?: boolean;
   /** Opens the problem report with the error text. */
   onReportProblem?: (message: string) => void;
 }) {
-  const [inboxTab, setInboxTab] = createSignal<string>();
   const [handingOver, setHandingOver] = createSignal(false);
   const [workerPreamble] = createResource(
     () => (props.task.parentTaskId ? props.task.id : undefined),
@@ -449,12 +447,13 @@ export function TaskView(props: {
     }
     return targets.filter((target) => target.key !== sourceKey);
   };
-  const sendSelection = async (key: string, text: string) => {
+  const sendSelection = async (key: string, picked: SelectionRequest) => {
     selectKey(key);
     // The destination tab becomes active first; a hidden terminal refuses input.
     await new Promise((resolve) => setTimeout(resolve, 80));
-    const writer = key === terminalKey(props.task.id, "agent") ? primaryWriters.get(props.task.id) : secondaryWriters.get(key);
-    const prepared = writer?.(fencedSelection(text));
+    if (props.task.id !== picked.taskId || activeAgentTab() !== key) return;
+    const writer = key === terminalKey(picked.taskId, "agent") ? primaryWriters.get(picked.taskId) : secondaryWriters.get(key);
+    const prepared = writer?.(picked.format === "reference" ? picked.text : fencedSelection(picked.text));
     if (prepared && await prepared.insert()) pushToast({ tone: "success", message: t("selection.sent") });
     else pushToast({ tone: "error", message: t("selection.notReady") });
   };
@@ -708,14 +707,8 @@ export function TaskView(props: {
             badge={queuedPrompts(key()).length} aria-expanded={queueOpen()}
             onClick={() => setQueueOpen(!queueOpen())} />}
         </Show>
-        <Show when={activeAgentTab() && props.unreadForTab && activeAgentTab()}>
-          {(key) => <IconButton icon="message" size="sm" class="tab-inbox" label={t("mailbox.inbox")} hint={t("mailbox.inboxHint")}
-            badge={props.unreadForTab?.(key()) ?? 0}
-            aria-expanded={inboxTab() === key()}
-            onClick={() => setInboxTab(inboxTab() === key() ? undefined : key())} />}
-        </Show>
         <Show when={activeAgentTab() && props.workspaceTasks.length > 1}>
-          <IconButton icon="mail" size="sm" class="tab-inbox" label={t("handoff.open")} hint={t("handoff.openHint")} onClick={() => setHandingOver(true)} />
+          <IconButton icon="mail" size="sm" class="tab-handoff" label={t("handoff.open")} hint={t("handoff.openHint")} onClick={() => setHandingOver(true)} />
         </Show>
         <Show when={handingOver() ? activeAgentTab() : undefined}>
           {(key) => (
@@ -764,7 +757,11 @@ export function TaskView(props: {
         <Show when={selectionRequest()?.taskId === props.task.id ? selectionRequest() : undefined}>
           {(request) => (
             <SelectionMenu request={request()} targets={selectionTargets(request().sourceKey)}
-              onPick={(key) => { clearSelectionRequest(); void sendSelection(key, request().text); }}
+              onPick={(key) => {
+                const picked = request();
+                clearSelectionRequest();
+                void sendSelection(key, picked).catch((error: unknown) => pushToast({ tone: "error", message: String(error) }));
+              }}
               onClose={clearSelectionRequest} />
           )}
         </Show>
@@ -906,6 +903,9 @@ export function TaskView(props: {
                           : undefined}
                         active={selected() && mode() !== "shell" && !extraSelected()}
                         theme={props.theme}
+                        mailRevision={props.unreadForTab?.(terminalKey(id, "agent")) ? props.mailboxRevision : 0}
+                        mailReady={props.mailPromptReady?.(id, terminalKey(id, "agent"))
+                          && !props.questions?.some((question) => question.key === terminalKey(id, "agent"))}
                         onStatus={(status, message) => props.onStatus?.(id, terminalKey(id, "agent"), status, message)}
                         onPasteImage={props.onAttachPastedImage}
                         registerDraftWriter={(prepare) => {
@@ -943,7 +943,7 @@ export function TaskView(props: {
                             <div class="terminal-cell" hidden={!tabSelected()}>
                               <TabContentHost taskId={id} root={cwd} tab={tab} tabKey={key} name={labels().get(tab.id)}
                                 shown={selected() && mode() !== "shell" && tabSelected()} theme={props.theme}
-                                onDirty={(dirty) => onContentDirty(id, tab, dirty)} />
+                                onDirty={(dirty) => onContentDirty(id, tab, dirty)} onClose={() => void closeTab(tab)} />
                             </div>
                           );
                         }
@@ -970,6 +970,9 @@ export function TaskView(props: {
                                 onReport={props.onReportProblem}
                                 onAgentSettings={props.onAgentSettings}
                                 theme={props.theme}
+                                mailRevision={props.unreadForTab?.(key) ? props.mailboxRevision : 0}
+                                mailReady={props.mailPromptReady?.(id, key)
+                                  && !props.questions?.some((question) => question.key === key)}
                                 onStatus={(status, message) => props.onStatus?.(id, key, status, message)}
                                 onPasteImage={props.onAttachPastedImage}
                         registerDraftWriter={(prepare) => {
@@ -1008,12 +1011,6 @@ export function TaskView(props: {
         </div>
         <Show when={queueOpen() ? activeAgentTab() : undefined} keyed>
           {(key) => <PromptQueue tabKey={key} agent={agentOfKey(key)} tone={tabTone(key)} onSteer={(text) => steerTab(key, text)} />}
-        </Show>
-        <Show when={activeAgentTab() && activeAgentTab() === inboxTab() ? inboxTab() : undefined} keyed>
-          {(key) => <MailboxInbox tabKey={key} revision={props.mailboxRevision}
-            sourceTitle={(fromKey) => props.findTask(taskIdOf(fromKey))?.title ?? fromKey}
-            onReminder={() => props.onMailboxReminder?.(key)}
-            onClose={() => setInboxTab(undefined)} />}
         </Show>
         <Show when={otherApproval()}>
           {(pending) => (

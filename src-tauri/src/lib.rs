@@ -46,6 +46,7 @@ mod task_file_edit;
 mod task_file_media;
 mod task_file_ops;
 mod task_folder;
+mod task_notes;
 mod task_overlaps;
 mod task_pin;
 mod task_ports;
@@ -186,6 +187,34 @@ fn set_taskbar_badge(app: &AppHandle, count: usize) {
 #[tauri::command]
 fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// Opens an explicitly selected Markdown link in the system browser.
+#[tauri::command]
+async fn open_note_link(url: String) -> Result<(), String> {
+    let url = tauri::Url::parse(&url).map_err(|error| error.to_string())?;
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return Err("Unsupported link scheme.".to_owned());
+    }
+    #[cfg(windows)]
+    let program = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let program = "xdg-open";
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = std::process::Command::new(program)
+            .arg(url.as_str())
+            .status()
+            .map_err(|error| error.to_string())?;
+        if cfg!(windows) || status.success() {
+            Ok(())
+        } else {
+            Err(format!("Could not open the default app ({status})."))
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Opens a loopback development URL in the system browser.
@@ -365,8 +394,8 @@ pub fn run() {
             hook_socket::pending_approvals,
             hook_socket::approval_unavailable,
             mailbox::mailbox_unread,
-            mailbox::mailbox_inbox,
-            mailbox::mailbox_dismiss,
+            mailbox::mailbox_next,
+            mailbox::mailbox_ack,
             orchestration::orchestration_view,
             child_escalation::child_agent_stopped,
             decision_gate::decision_gate_answer,
@@ -414,9 +443,12 @@ pub fn run() {
             workspace::task_files,
             task_attachments::task_attach_images,
             task_file_edit::task_file_read,
+            task_notes::task_note_sources,
+            task_file_edit::task_file_editor_changes,
             task_file_edit::task_file_read_head,
             task_file_edit::task_file_check,
             task_file_edit::task_file_write,
+            task_file_edit::task_file_save_copy,
             task_file_media::task_file_media,
             task_attachments::task_attach_pasted_image,
             task_file_ops::task_move_path,
@@ -460,6 +492,7 @@ pub fn run() {
             project_permissions::repo_permissions,
             workspace::task_git_action,
             open_local_port,
+            open_note_link,
             task_folder::task_reveal,
             task_folder::path_reveal,
             task_folder::task_open_folder,

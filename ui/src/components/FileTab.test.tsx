@@ -5,7 +5,10 @@ import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { FileTab } from "./FileTab";
+import { ConfirmHost } from "./ui/ConfirmDialog";
+import { recordTurnBoundary } from "../lib/checkpoints";
 import { isMac } from "../lib/shortcut";
+import { clearSelectionRequest, selectionRequest } from "../lib/selection-send";
 import { openFileWatch } from "../lib/open-file-watch";
 import type { TaskTab } from "../lib/task-tabs";
 
@@ -26,6 +29,8 @@ afterEach(() => {
   dispose = undefined;
   document.body.innerHTML = "";
   invoke.mockReset();
+  vi.unstubAllGlobals();
+  clearSelectionRequest();
 });
 
 const settle = async () => {
@@ -43,15 +48,15 @@ function backend(read: () => Promise<unknown>, extra: Record<string, (args: Reco
   });
 }
 
-function mountTab(state?: unknown) {
+function mountTab(state?: unknown, target = tab.target) {
   const dirty: boolean[] = [];
   let saved: unknown;
   const root = document.createElement("div");
   document.body.append(root);
   const [shown, setShown] = createSignal(true);
   dispose = render(() => (
-    <>{shown() && (
-      <FileTab taskId="t1" root="/w" tab={tab} tabKey="t1:file-f1" state={saved ?? state}
+    <><ConfirmHost />{shown() && (
+      <FileTab taskId="t1" root="/w" tab={{ ...tab, target }} tabKey="t1:file-f1" state={saved ?? state}
         saveState={(next) => { saved = next; }} setDirty={(value) => dirty.push(value)} />
     )}</>
   ), root);
@@ -143,12 +148,19 @@ describe("changes on disk", () => {
     backend(() => Promise.resolve({ text, version: VERSION, lineEnding: "lf", bom: false }));
     const tab = mountTab();
     await settle();
+    tab.view()?.dispatch({ selection: { anchor: 2 } });
     text = "one\ntwo\n";
     invoke.mockImplementationOnce(() => Promise.resolve(changed));
     openFileWatch.recheck("t1");
     await settle();
     expect(tab.view()?.state.doc.toString()).toBe("one\ntwo\n");
+    expect(tab.view()?.state.selection.main.anchor).toBe(2);
+    expect([...tab.root.querySelectorAll(".cm-disk-changed")].map((line) => line.textContent)).toEqual(["two"]);
     expect(tab.root.querySelector(".notice")).toBeNull();
+    tab.hide();
+    tab.show();
+    await settle();
+    expect(tab.root.querySelector(".cm-disk-changed")).toBeNull();
   });
 
   test("leave unsaved edits alone and say the file changed", async () => {
@@ -161,6 +173,87 @@ describe("changes on disk", () => {
     await settle();
     expect(tab.view()?.state.doc.toString()).toBe("my one\n");
     expect(tab.root.querySelector(".notice")?.textContent).toContain("Changed on disk");
+  });
+
+  const click = (root: ParentNode, label: string) => {
+    const button = Array.from(root.querySelectorAll("button")).find((button) => button.textContent?.trim() === label);
+    expect(button).toBeDefined();
+    button?.click();
+  };
+
+  async function openConflict() {
+    const disk = { text: "their text\n", version: changed.version, lineEnding: "lf", bom: false };
+    let file = { ...disk, text: "original\n", version: VERSION };
+    backend(() => Promise.resolve(file));
+    const tab = mountTab();
+    await settle();
+    tab.view()?.dispatch({ changes: { from: 0, to: 8, insert: "my text" } });
+    file = disk;
+    invoke.mockImplementationOnce(() => Promise.resolve(changed));
+    openFileWatch.recheck("t1");
+    await settle();
+    return { ...tab, disk };
+  }
+
+  test("compare shows both versions and take theirs requires confirmation", async () => {
+    const tab = await openConflict();
+    click(tab.root, "Compare with disk");
+    await settle();
+    const diff = document.body.querySelector(".diff");
+    expect(diff?.querySelector(".drow.del")?.textContent).toContain("their text");
+    expect(diff?.querySelector(".drow.add")?.textContent).toContain("my text");
+    expect(writes()).toEqual([]);
+    const comparison = document.body.querySelector('[role="dialog"]');
+    expect(comparison).not.toBeNull();
+    click(comparison!, "Close");
+
+    click(tab.root, "Take theirs");
+    await settle();
+    expect(tab.view()?.state.doc.toString()).toBe("my text\n");
+    click(document.body.querySelector('[role="alertdialog"]')!, "Discard and reload");
+    await settle();
+    expect(tab.view()?.state.doc.toString()).toBe("their text\n");
+    expect(tab.dirty.at(-1)).toBe(false);
+    expect(writes()).toEqual([]);
+  });
+
+  test("keep mine saves only against the disk version fetched before confirmation", async () => {
+    const tab = await openConflict();
+    click(tab.root, "Keep mine");
+    await settle();
+    expect(writes()).toEqual([]);
+    const confirmation = document.body.querySelector('[role="alertdialog"]');
+    expect(confirmation).not.toBeNull();
+    click(confirmation!, "Keep mine");
+    await settle();
+    expect(writes()).toEqual([["task_file_write", {
+      id: "t1", path: "src/a.txt", text: "my text\n", expected: tab.disk.version, lineEnding: "lf", bom: false,
+    }]]);
+  });
+
+  test("when the original disappears, save a new file without changing the draft", async () => {
+    backend(() => Promise.resolve({ text: "a\n", version: VERSION, lineEnding: "crlf", bom: true }), {
+      task_file_save_copy: () => undefined,
+    });
+    const tab = mountTab();
+    await settle();
+    tab.view()?.dispatch({ changes: { from: 1, insert: "b" } });
+    invoke.mockImplementationOnce(() => Promise.resolve({ status: "missing" }));
+    openFileWatch.recheck("t1");
+    await settle();
+    click(tab.root, "Save as new");
+    const dialog = document.body.querySelector('[role="dialog"]');
+    const input = dialog?.querySelector("input");
+    expect(input).not.toBeNull();
+    input!.value = "draft.txt";
+    input!.dispatchEvent(new Event("input", { bubbles: true }));
+    click(dialog!, "Save as new");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("task_file_save_copy", {
+      id: "t1", path: "draft.txt", text: "ab\n", lineEnding: "crlf", bom: true,
+    });
+    expect(tab.view()?.state.doc.toString()).toBe("ab\n");
+    expect(writes()).toEqual([]);
   });
 });
 
@@ -187,4 +280,184 @@ describe("files the editor cannot edit", () => {
     expect(tab.view()).toBeNull();
     expect(tab.root.textContent).toContain("not UTF-8 text");
   });
+});
+
+
+test("opens SVG as an image and releases the media URL when the tab hides", async () => {
+  backend(() => Promise.reject(new Error("not_text: binary")), {
+    task_file_media: () => [1, 2, 3],
+  });
+  const create = vi.fn(() => "blob:preview");
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: create,
+    revokeObjectURL: revoke,
+  }));
+  const opened = mountTab(undefined, "diagram.SVG");
+  await settle();
+  expect(invoke).toHaveBeenCalledWith("task_file_media", { id: "t1", path: "diagram.SVG" });
+  expect(opened.root.querySelector("img")?.getAttribute("src")).toBe("blob:preview");
+  expect(opened.root.querySelector("svg, iframe")).toBeNull();
+  expect(create.mock.calls).toHaveLength(1);
+  opened.hide();
+  expect(revoke).toHaveBeenCalledWith("blob:preview");
+});
+
+test("switches between fitting, actual size and image zoom", async () => {
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: vi.fn(() => "blob:preview"),
+    revokeObjectURL: vi.fn(),
+  }));
+  backend(() => Promise.reject(new Error("not_text: binary")), { task_file_media: () => [1] });
+  const { root } = mountTab(undefined, "picture.webp");
+  await settle();
+  const image = root.querySelector("img")!;
+  Object.defineProperty(image, "naturalWidth", { value: 800 });
+  image.dispatchEvent(new Event("load"));
+
+  const controls = Array.from(root.querySelectorAll<HTMLButtonElement>(".media-zoom button"));
+  const [fit, actual, , zoomIn] = controls;
+  expect(image.classList.contains("media-image-fit")).toBe(true);
+  actual?.click();
+  expect(image.style.width).toBe("800px");
+  zoomIn?.click();
+  expect(image.style.width).toBe("1000px");
+  fit?.click();
+  expect(image.style.width).toBe("");
+  expect(image.classList.contains("media-image-fit")).toBe(true);
+});
+
+test("offers the system viewer when native PDF preview is unavailable", async () => {
+  backend(() => Promise.reject(new Error("not_text: binary")), { task_open_in_editor: () => undefined });
+  const opened = mountTab(undefined, "report.pdf");
+  await settle();
+  expect(invoke).not.toHaveBeenCalledWith("task_file_media", expect.anything());
+  expect(opened.root.querySelector("iframe")).toBeNull();
+  opened.root.querySelector<HTMLButtonElement>("button")?.click();
+  expect(invoke).toHaveBeenCalledWith("task_open_in_editor", {
+    id: "t1", path: "report.pdf", editor: null, line: null,
+  });
+});
+
+test("uses the web view PDF viewer when supported and releases its URL", async () => {
+  vi.stubGlobal("navigator", { pdfViewerEnabled: true });
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: vi.fn(() => "blob:report"),
+    revokeObjectURL: revoke,
+  }));
+  backend(() => Promise.reject(new Error("not_text: binary")), {
+    task_file_media: () => [1, 2, 3],
+  });
+
+  const opened = mountTab(undefined, "document.pdf");
+  await settle();
+  expect(opened.root.querySelector("iframe")?.getAttribute("src")).toBe("blob:report");
+  opened.hide();
+  expect(revoke).toHaveBeenCalledWith("blob:report");
+});
+
+test("releases a preview fetched after the tab was hidden", async () => {
+  let finish!: (value: number[]) => void;
+  const download = new Promise<number[]>((resolve) => { finish = resolve; });
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: vi.fn(() => "blob:late-image"),
+    revokeObjectURL: revoke,
+  }));
+  backend(() => Promise.reject(new Error("not_text: binary")), {
+    task_file_media: () => download,
+  });
+
+  const opened = mountTab(undefined, "image.png");
+  await settle();
+  expect(invoke).toHaveBeenCalledWith("task_file_media", { id: "t1", path: "image.png" });
+  opened.hide();
+  finish([1, 2, 3]);
+  await settle();
+  expect(opened.root.querySelector("img")).toBeNull();
+  expect(revoke).toHaveBeenCalledWith("blob:late-image");
+});
+
+test("offers a file reference for the chosen lines without sending their text", async () => {
+  backend(() => Promise.resolve({ text: "one\ntwo\nthree\n", version: VERSION, lineEnding: "lf", bom: false }));
+  const opened = mountTab(undefined, "src/a b.txt");
+  await settle();
+  expect(opened.root.querySelector(".file-selection-draft")).toBeNull();
+  opened.view()?.dispatch({ selection: { anchor: 4, head: 8 } });
+  const button = opened.root.querySelector<HTMLButtonElement>(".file-selection-draft");
+  expect(button).not.toBeNull();
+  button?.click();
+  expect(selectionRequest()).toMatchObject({
+    taskId: "t1", sourceKey: "t1:file-f1", format: "reference",
+    text: '@"src/a b.txt"\nSelected lines 2\n',
+  });
+  expect(writes()).toEqual([]);
+});
+
+test("shows HEAD changes separately from a newly completed agent turn", async () => {
+  let headPatch = "@@ -1 +1 @@\n-old\n+one";
+  let turn: { id: string; patch: string } | null = null;
+  backend(() => Promise.resolve({ text: "one\ntwo\n", version: VERSION, lineEnding: "lf", bom: false }), {
+    task_file_editor_changes: () => ({ headPatch, untracked: false, turn }),
+    task_checkpoint_turn: () => true,
+  });
+  const opened = mountTab();
+  await settle();
+  expect(opened.root.querySelector(".cm-git-gutter .cm-git-modified")).not.toBeNull();
+  expect(opened.root.querySelector(".cm-agent-turn-changed")).toBeNull();
+
+  headPatch += "\n@@ -2,0 +2 @@\n+two";
+  turn = { id: "latest", patch: "@@ -2,0 +2 @@\n+two" };
+  await recordTurnBoundary("t1", false);
+  await settle();
+  expect(opened.root.querySelector(".cm-git-gutter .cm-git-added")).not.toBeNull();
+  expect(opened.root.querySelector(".cm-agent-turn-changed")?.textContent).toBe("two");
+});
+
+test("Markdown preview follows edits and toggles one task marker without rewriting the note", async () => {
+  const source = "---\ntitle: Test\n---\n\n# Heading\n\n- [ ] Item\n\n<script>alert(1)</script>\n\n![Remote](https://example.invalid/photo.png)\n\n[Other](../other.md)\n";
+  backend(() => Promise.resolve({ text: source, version: VERSION, lineEnding: "lf", bom: false }));
+  const opened = mountTab(undefined, "notes/test.md");
+  await settle();
+  const toggle = Array.from(opened.root.querySelectorAll("button")).find((button) => button.textContent === "Preview");
+  toggle?.click();
+  await settle();
+  const preview = opened.root.querySelector(".markdown-preview");
+  expect(preview?.querySelector("h1")?.textContent).toBe("Heading");
+  expect(preview?.querySelector("script, img")).toBeNull();
+  expect(preview?.textContent).toContain("<script>alert(1)</script>");
+  expect(preview?.querySelector('details[open]')).toBeNull();
+  const checkbox = preview?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  expect(checkbox?.checked).toBe(false);
+  checkbox?.click();
+  expect(opened.view()?.state.doc.toString()).toBe(source.replace("[ ]", "[x]"));
+  const linkHandler = vi.fn();
+  window.addEventListener("brachio-open-content-tab", linkHandler, { once: true });
+  preview?.querySelector<HTMLButtonElement>(".markdown-rendered .markdown-link")?.click();
+  expect(linkHandler.mock.calls[0]?.[0].detail).toEqual({ taskId: "t1", kind: "file", target: "other.md" });
+  expect(writes()).toEqual([]);
+});
+
+test("opens a wiki link from a note and lists inbound links on demand", async () => {
+  backend(() => Promise.resolve({ text: "[[Plan]]\n", version: VERSION, lineEnding: "lf", bom: false }), {
+    task_files: () => ["Note.md", "Docs/Plan.md", "Daily.md"],
+    task_note_sources: () => [{ path: "Daily.md", text: "[[Note]]" }],
+  });
+  const opened = mountTab(undefined, "Note.md");
+  await settle();
+  Array.from(opened.root.querySelectorAll("button")).find((button) => button.textContent === "Preview")?.click();
+  await settle();
+  expect(invoke).not.toHaveBeenCalledWith("task_note_sources", expect.anything());
+  const picker = vi.fn();
+  window.addEventListener("brachio-open-content-tab", picker, { once: true });
+  opened.root.querySelector<HTMLButtonElement>(".markdown-rendered .markdown-link")?.click();
+  await settle();
+  expect(picker.mock.calls[0]?.[0].detail.target).toBe("Docs/Plan.md");
+
+  const backlinks = opened.root.querySelector<HTMLDetailsElement>(".markdown-backlinks");
+  expect(backlinks).not.toBeNull();
+  if (backlinks) backlinks.open = true;
+  await settle();
+  expect(backlinks?.querySelector("button")?.textContent).toBe("Daily.md");
 });

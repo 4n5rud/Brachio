@@ -29,6 +29,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_scratch_then_replace(path, bytes, false, || Ok(()))
 }
 
+/// Installs a fully written file without replacing an existing destination.
+///
+/// # Errors
+/// Fails if the destination exists, or the directory does not support creating the file.
+pub fn write_atomic_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (scratch, file) = create_scratch(directory, &file_name(path)?)?;
+    let result = write_scratch(file, bytes).and_then(|()| fs::hard_link(&scratch, path));
+    let _ = fs::remove_file(scratch);
+    result?;
+    sync_directory(directory);
+    Ok(())
+}
+
 /// Like [`write_atomic`], for a file someone else owns: the new file keeps the permissions of the
 /// one it replaces, and `before_replace` runs right before the rename. When it fails nothing is
 /// replaced, the scratch file is removed and its error is returned.
