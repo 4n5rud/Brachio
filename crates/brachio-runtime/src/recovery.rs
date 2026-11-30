@@ -1,6 +1,7 @@
 //! What the runtime keeps of programs that are gone: their last screen, in memory and on disk.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use brachio_runtime::wire::{LostInfo, ResponseResult, ScreenSnapshot};
@@ -15,6 +16,28 @@ mod prefix_tests;
 mod stop_tests;
 #[cfg(test)]
 mod tests;
+
+/// The longest wait between two attempts to write an ended program's last screen.
+const MAX_RETRY_SECONDS: u64 = 60;
+
+/// When to write the last screen of an ended program; the default is at the next pass.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PendingSave {
+    failures: u32,
+    not_before: Option<Instant>,
+}
+
+impl PendingSave {
+    /// Waits 1, 2, 4... seconds, up to the limit.
+    fn after_failure(self) -> Self {
+        let failures = self.failures.saturating_add(1);
+        let seconds = (1_u64 << (failures - 1).min(6)).min(MAX_RETRY_SECONDS);
+        Self {
+            failures,
+            not_before: Some(Instant::now() + Duration::from_secs(seconds)),
+        }
+    }
+}
 
 impl Journal {
     /// Records left by runtimes that are gone. Corrupt files are reported and set aside.
@@ -77,18 +100,35 @@ impl Runtime {
         }
     }
 
-    /// Write the last screen of every program that ended since the previous pass.
+    /// Write the last screen of every ended program that is not on disk yet and is due.
     fn save_ended(&self, journal: &Journal, saved: &mut HashMap<String, ScreenMark>) {
-        let Ok(ended) = lock(&self.ended).map(|mut ended| std::mem::take(&mut *ended)) else {
+        let now = Instant::now();
+        let Ok(due) = lock(&self.ended).map(|mut ended| {
+            let due: Vec<(String, PendingSave)> = ended
+                .iter()
+                .filter(|(_, pending)| pending.not_before.is_none_or(|at| at <= now))
+                .map(|(key, pending)| (key.clone(), *pending))
+                .collect();
+            for (key, _) in &due {
+                ended.remove(key);
+            }
+            due
+        }) else {
             return;
         };
-        for key in ended {
+        for (key, pending) in due {
             // Gone from `lost` when it was forgotten or its key was started again.
             let Ok(Some(record)) = lock(&self.lost).map(|lost| lost.get(&key).cloned()) else {
                 continue;
             };
             if let Err(error) = journal.save(&record) {
-                eprintln!("cannot keep the last screen of {key}: {error}");
+                eprintln!("cannot write the last screen of {key}, will retry: {error}");
+                if let Ok(mut ended) = lock(&self.ended) {
+                    // A newer end of the same key is already due at once.
+                    ended
+                        .entry(key.clone())
+                        .or_insert_with(|| pending.after_failure());
+                }
             }
             saved.remove(&key);
         }
@@ -138,7 +178,7 @@ impl Runtime {
         record.exited = true;
         lock(&self.lost)?.insert(key.to_owned(), record);
         if self.journal.is_some() {
-            lock(&self.ended)?.push(key.to_owned());
+            lock(&self.ended)?.insert(key.to_owned(), PendingSave::default());
         }
         Ok(())
     }
