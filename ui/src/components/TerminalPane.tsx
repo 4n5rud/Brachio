@@ -23,7 +23,7 @@ import { isMac } from "../lib/shortcut";
 import { findTerminalLinks, joinCells, taskRelativePath, type CellText } from "../lib/terminal-links";
 import { releaseTerminal } from "../lib/terminal-release";
 import { asksToChooseCodexConversation, codexConversations, forgetUncertainLaunch, openTerminal, savedScreen, type AgentKind, type CodexConversation, type TerminalHandle } from "../lib/terminal";
-import { takeDraftProblem, type DraftProblem } from "../lib/draft-problem";
+import { canAcceptDraft, takeDraftProblem, type DraftProblem } from "../lib/draft-problem";
 import { bracketedPaste, isCopyKey, isNativePasteKey, pastedImage, pasteText, terminalClipboardText } from "../lib/terminal-paste";
 import { registerShellDropTarget } from "../lib/terminal-drop";
 import { MAX_TERMINAL_LINES } from "../lib/attachments";
@@ -136,10 +136,10 @@ export interface DraftInsert {
   userTyped: boolean;
 }
 
-/** `steering` also accepts a working agent, for a follow-up the agent folds into its running turn. */
-export type PrepareDraft = ((text: string, options?: { steering?: boolean }) => DraftInsert | undefined) & {
+/** A working agent accepts drafts too: its prompt stays open and the text is queued or folded into the running turn. */
+export type PrepareDraft = ((text: string) => DraftInsert | undefined) & {
   /** Why `prepare` returned nothing, for the message the person sees. */
-  problem?: (steering?: boolean) => DraftProblem;
+  problem?: () => DraftProblem;
 };
 
 export function TerminalPane(props: {
@@ -491,8 +491,9 @@ export function TerminalPane(props: {
       term.focus();
     };
     void prepareOpen(session?.resume === true && session.agent !== null, session?.prompt ?? null);
-    const canPasteDraft = (steering = false) => session?.agent && !exited && !disposed && !blocked
-      && (steering || !working) && props.active && term.modes.bracketedPasteMode;
+    const canPasteDraft = () => canAcceptDraft({
+      agent: Boolean(session?.agent), exited, disposed, blocked, active: props.active === true, bracketedPaste: term.modes.bracketedPasteMode,
+    });
     // Puts the command in the agent's input without pressing Enter. Unlike a draft it is allowed
     // while the agent waits for sign-in, which is what marks the terminal as blocked.
     insertSignIn = async () => {
@@ -505,13 +506,12 @@ export function TerminalPane(props: {
       term.focus();
       return true;
     };
-    const writeDraft: PrepareDraft = (text, options) => {
+    const writeDraft: PrepareDraft = (text) => {
       const destination = handle;
-      const steering = options?.steering === true;
-      if (!destination || !canPasteDraft(steering)) return undefined;
+      if (!destination || !canPasteDraft()) return undefined;
       const revision = inputRevision;
       const insert = async (submit = false) => {
-        if (handle !== destination || inputRevision !== revision || !canPasteDraft(steering)) return false;
+        if (handle !== destination || inputRevision !== revision || !canPasteDraft()) return false;
         inputRevision += 1;
         editedBeforePrompt = true;
         if (submit) {
@@ -524,12 +524,7 @@ export function TerminalPane(props: {
       };
       return { insert, userTyped };
     };
-    writeDraft.problem = (steering = false) => {
-      if (exited) return "exited";
-      if (blocked) return "blocked";
-      if (working && !steering) return "working";
-      return "notReady";
-    };
+    writeDraft.problem = () => (exited ? "exited" : blocked ? "blocked" : "notReady");
     const unregister = props.registerDraftWriter?.(writeDraft);
 
     // Typed like a paste and never submitted, so dropped paths wait for the person to press Enter.

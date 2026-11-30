@@ -575,7 +575,6 @@ export const en = {
   "draft.problem.noAgent": "No agent tab is open to receive this. Select an agent tab first.",
   "draft.problem.approval": "The agent is waiting for your approval. Answer it first.",
   "draft.problem.blocked": "The agent is waiting for sign-in. Finish signing in first.",
-  "draft.problem.working": "The agent is working. Try again when it is idle.",
   "draft.problem.exited": "The agent has ended. Start it again first.",
   "draft.problem.notReady": "The agent input is not ready yet. Wait a moment and try again.",
   "draft.problem.changed": "The selected tab changed. Try again.",
