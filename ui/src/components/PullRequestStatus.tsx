@@ -89,7 +89,10 @@ export function PullRequestPanel(props: {
   onLink?: (reference: string) => Promise<void>;
   onUnlink?: (link: LinkedPrReport) => Promise<void>;
 }) {
-  const age = (at: number) => formatSentenceAge(at, props.now);
+  const aged = (at: number, justNow: "prStatus.checkedNow" | "prStatus.offlineShowingNow", older: "prStatus.checkedAt" | "prStatus.offlineShowing") => {
+    const age = formatSentenceAge(at, props.now);
+    return age === t("time.now") ? t(justNow) : t(older).replace("{age}", age);
+  };
 
   return (
     <InspectorSection title={t("prStatus.title")}
@@ -107,7 +110,7 @@ export function PullRequestPanel(props: {
                 <InspectorNote tone="warn">
                   {t("prStatus.offlineTitle")}{" "}
                   {current().snapshot && current().checkedAtMs !== null
-                    ? t("prStatus.offlineShowing").replace("{age}", age(current().checkedAtMs ?? 0))
+                    ? aged(current().checkedAtMs ?? 0, "prStatus.offlineShowingNow", "prStatus.offlineShowing")
                     : error()}
                   <Show when={current().retryInSeconds}>
                     {(seconds) => <> {t("prStatus.retryIn").replace("{seconds}", String(seconds()))}</>}
@@ -122,7 +125,7 @@ export function PullRequestPanel(props: {
               {(snapshot) => <Snapshot snapshot={snapshot()} report={current()} />}
             </Show>
             <Show when={current().checkedAtMs !== null && !current().error}>
-              <InspectorNote>{t("prStatus.checkedAt").replace("{age}", age(current().checkedAtMs ?? 0))}</InspectorNote>
+              <InspectorNote>{aged(current().checkedAtMs ?? 0, "prStatus.checkedNow", "prStatus.checkedAt")}</InspectorNote>
             </Show>
             <For each={current().linked}>
               {(link) => <LinkedRow link={link} onUnlink={props.onUnlink} />}
