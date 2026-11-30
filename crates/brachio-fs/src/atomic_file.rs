@@ -38,7 +38,8 @@ pub fn write_atomic_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let (scratch, file) = create_scratch(directory, &file_name(path)?)?;
+    file_name(path)?;
+    let (scratch, file) = create_scratch(directory)?;
     let result = write_scratch(file, bytes).and_then(|()| fs::hard_link(&scratch, path));
     let _ = fs::remove_file(scratch);
     result?;
@@ -74,10 +75,10 @@ fn write_scratch_then_replace<E: From<io::Error>>(
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let name = file_name(path)?;
+    file_name(path)?;
     // Only a scratch file this call created is removed on failure; one that already existed
     // under the same name belongs to someone else.
-    let (scratch, file) = create_scratch(directory, &name)?;
+    let (scratch, file) = create_scratch(directory)?;
 
     let result = (|| -> Result<(), E> {
         write_scratch(file, bytes)?;
@@ -105,12 +106,13 @@ fn file_name(path: &Path) -> io::Result<String> {
 }
 
 /// Creates a scratch file next to the target under a name no one else holds. A name that is
-/// already taken, for example by a crashed process whose PID was reused, is skipped.
-fn create_scratch(directory: &Path, name: &str) -> io::Result<(PathBuf, File)> {
+/// already taken, for example by a crashed process whose PID was reused, is skipped. The name does
+/// not include the target's, which may already be as long as the file system allows.
+fn create_scratch(directory: &Path) -> io::Result<(PathBuf, File)> {
     let mut attempt = 1;
     loop {
         let counter = SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let scratch = directory.join(format!(".{name}.{}-{counter}.tmp", std::process::id()));
+        let scratch = directory.join(format!(".brachio.{}-{counter}.tmp", std::process::id()));
         match File::options().write(true).create_new(true).open(&scratch) {
             Ok(file) => return Ok((scratch, file)),
             Err(error)
@@ -284,7 +286,7 @@ mod tests {
             .map(|counter| {
                 let scratch = dir
                     .path()
-                    .join(format!(".taken.json.{}-{counter}.tmp", std::process::id()));
+                    .join(format!(".brachio.{}-{counter}.tmp", std::process::id()));
                 fs::write(&scratch, b"evidence").expect("leftover");
                 scratch
             })
@@ -295,6 +297,17 @@ mod tests {
             assert_eq!(fs::read(scratch).expect("leftover kept"), b"evidence");
         }
         assert_eq!(entries(dir.path()).len(), taken.len() + 1);
+    }
+
+    #[test]
+    fn a_name_at_the_component_limit_can_be_written() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let name = format!("{}.txt", "a".repeat(251));
+        let path = dir.path().join(&name);
+        write_atomic_new(&path, b"copy").expect("create");
+        write_atomic_checked::<io::Error>(&path, b"saved", || Ok(())).expect("replace");
+        assert_eq!(fs::read(&path).expect("read"), b"saved");
+        assert_eq!(entries(dir.path()), [name]);
     }
 
     #[test]
