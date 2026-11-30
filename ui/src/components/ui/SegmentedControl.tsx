@@ -1,4 +1,4 @@
-import { For, Show, createEffect } from "solid-js";
+import { For, Show, createEffect, onCleanup } from "solid-js";
 import { Icon, type IconName } from "../Icon";
 import "./SegmentedControl.css";
 
@@ -20,14 +20,22 @@ export function SegmentedControl<T extends string>(props: {
 }) {
   let group!: HTMLDivElement;
   let indicator!: HTMLSpanElement;
-  createEffect(() => {
-    props.value;
+  const place = () => {
     const selected = group.querySelector<HTMLElement>('[aria-pressed="true"]');
     if (!selected) return;
     // The width follows the selected option at once; only the position slides, after the first placement.
     indicator.style.width = `${selected.offsetWidth}px`;
     indicator.style.transform = `translateX(${selected.offsetLeft}px)`;
     requestAnimationFrame(() => indicator.setAttribute("data-ready", ""));
+  };
+  createEffect(() => {
+    props.value;
+    props.options;
+    place();
+    // Labels and fonts change the button widths without changing the value.
+    const observer = new ResizeObserver(place);
+    for (const button of group.querySelectorAll("button")) observer.observe(button);
+    onCleanup(() => observer.disconnect());
   });
   return (
     <div ref={group} class={props.class ? `segmented ${props.class}` : "segmented"} role="group" aria-label={props.label}>
