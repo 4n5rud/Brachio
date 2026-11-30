@@ -47,8 +47,11 @@ pub fn write_atomic_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Like [`write_atomic`], for a file someone else owns: the new file keeps the permissions of the
-/// one it replaces, and `before_replace` runs right before the rename. When it fails nothing is
-/// replaced, the scratch file is removed and its error is returned.
+/// one it replaces, and `before_replace` runs right before every rename attempt. When it fails
+/// nothing is replaced, the scratch file is removed and its error is returned.
+///
+/// The check and the rename are two steps, not a compare-and-swap: a writer that does not
+/// coordinate and changes the file between them is still overwritten.
 ///
 /// # Errors
 ///
@@ -56,7 +59,7 @@ pub fn write_atomic_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub fn write_atomic_checked<E: From<io::Error>>(
     path: &Path,
     bytes: &[u8],
-    before_replace: impl FnOnce() -> Result<(), E>,
+    before_replace: impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     write_scratch_then_replace(path, bytes, true, before_replace)
 }
@@ -65,7 +68,7 @@ fn write_scratch_then_replace<E: From<io::Error>>(
     path: &Path,
     bytes: &[u8],
     keep_permissions: bool,
-    before_replace: impl FnOnce() -> Result<(), E>,
+    before_replace: impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     let directory = path
         .parent()
@@ -85,8 +88,7 @@ fn write_scratch_then_replace<E: From<io::Error>>(
                 Err(error) => return Err(error.into()),
             }
         }
-        before_replace()?;
-        Ok(replace(&scratch, path)?)
+        replace(&scratch, path, before_replace)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&scratch);
@@ -127,10 +129,15 @@ fn write_scratch(mut file: File, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Renames over an existing file. `std` replaces on every platform; Windows can still refuse
-/// while a reader has the target open, so that case is tried again.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
+/// while a reader has the target open, so that case is tried again, checking before each attempt.
+fn replace<E: From<io::Error>>(
+    from: &Path,
+    to: &Path,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
     let mut attempt = 1;
     loop {
+        check()?;
         match fs::rename(from, to) {
             Err(error)
                 if cfg!(windows)
@@ -140,7 +147,7 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
                 attempt += 1;
                 std::thread::sleep(Duration::from_millis(20));
             }
-            other => return other,
+            other => return Ok(other?),
         }
     }
 }
@@ -338,6 +345,33 @@ mod tests {
         write_atomic_checked::<io::Error>(&path, b"new", || Ok(())).expect("write");
         release.join().expect("release");
         assert_eq!(fs::read(&path).expect("read"), b"new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_retried_replace_checks_again_and_keeps_a_change_made_in_between() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.txt");
+        fs::write(&path, b"old").expect("write");
+        // Readers and writers may share it, a rename over it may not, so the first attempt fails.
+        let held = File::options()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(&path)
+            .expect("hold");
+        let result = write_atomic_checked(&path, b"new", || {
+            if fs::read(&path)? != b"old" {
+                return Err(io::Error::other("changed"));
+            }
+            // Another writer gets in right after this check passed.
+            fs::write(&path, b"external")
+        });
+        drop(held);
+        assert_eq!(result.expect_err("refused").to_string(), "changed");
+        assert_eq!(fs::read(&path).expect("read"), b"external");
+        assert_eq!(entries(dir.path()), ["a.txt"]);
     }
 
     fn parse_number(bytes: &[u8]) -> Option<u32> {
