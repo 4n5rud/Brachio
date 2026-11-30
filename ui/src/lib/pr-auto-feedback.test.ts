@@ -96,6 +96,17 @@ describe("the prompt", () => {
 
   test("an empty list makes no prompt", () => expect(composeFeedback([])).toBeUndefined());
 
+  test("an item longer than the limit says it was cut and where the rest is, without splitting a character", () => {
+    const note = "\n[Truncated: read the full text at https://x/1]";
+    const item = (text: string): FeedbackItem => ({ kind: "comment", id: "a", label: "x", url: "https://x/1", text });
+    expect(composeFeedback([item("x".repeat(6000))])?.text).toBe("x".repeat(6000));
+    expect(composeFeedback([item("x".repeat(6001))])?.text).toBe("x".repeat(6000 - note.length) + note);
+    const head = "x".repeat(6000 - note.length - 1);
+    const send = composeFeedback([item(`${head}\u{1f600}${"y".repeat(100)}`), { ...item("next"), id: "b" }]);
+    expect(send?.text).toBe(head + note);
+    expect(send?.items.map((taken) => taken.id)).toEqual(["a"]);
+  });
+
   test("the history line survives storage and stays short", () => {
     const send = composeFeedback(items);
     const detail = summaryDetail(send!.summary);

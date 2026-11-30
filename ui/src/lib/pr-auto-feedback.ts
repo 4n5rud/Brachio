@@ -68,11 +68,21 @@ export function newFeedback(input: {
 const HISTORY_NAMES = 3;
 const NAME_CHARS = 30;
 
+// An item too long for any prompt is cut where the agent can see it, with the address of the rest.
+function fit(item: FeedbackItem): FeedbackItem {
+  if (item.text.length <= DRAFT_LIMIT) return item;
+  const note = `\n[Truncated: read the full text at ${item.url}]`;
+  let end = DRAFT_LIMIT - note.length;
+  const last = item.text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return { ...item, text: item.text.slice(0, end) + note };
+}
+
 /** Joins items into one prompt of the same lines the feedback panel inserts. Items past the limit wait. */
 export function composeFeedback(items: readonly FeedbackItem[]): FeedbackSend | undefined {
   const taken: FeedbackItem[] = [];
   let length = 0;
-  for (const item of items) {
+  for (const item of items.map(fit)) {
     const next = length + (taken.length ? 1 : 0) + item.text.length;
     if (taken.length && next > DRAFT_LIMIT) break;
     taken.push(item);
@@ -81,7 +91,7 @@ export function composeFeedback(items: readonly FeedbackItem[]): FeedbackSend | 
   if (!taken.length) return undefined;
   const checks = taken.filter((item) => item.kind === "check");
   return {
-    text: taken.map((item) => item.text).join("\n").slice(0, DRAFT_LIMIT),
+    text: taken.map((item) => item.text).join("\n"),
     items: taken,
     summary: {
       checks: checks.slice(0, HISTORY_NAMES).map((item) => item.label.slice(0, NAME_CHARS)),
