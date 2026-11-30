@@ -57,10 +57,25 @@ pub fn handle(
 type Outcome = Result<(MailResponse, bool), String>;
 
 pub(crate) fn agent_owner(connection: &Connection, key: &str) -> Result<TaskRecord, String> {
+    resolve_agent_owner(connection, key, false)
+}
+
+pub(crate) fn orchestration_owner(connection: &Connection, key: &str) -> Result<TaskRecord, String> {
+    resolve_agent_owner(connection, key, true)
+}
+
+fn resolve_agent_owner(
+    connection: &Connection,
+    key: &str,
+    orchestration: bool,
+) -> Result<TaskRecord, String> {
     let owner = terminal_authorization::resolve(connection, key)
         .map_err(|_| "This terminal does not belong to a Brachio task.".to_owned())?;
-    if owner.agent.is_none() {
-        return Err("Only an agent terminal can use messages, not a plain shell.".to_owned());
+    let agent = owner.agent.ok_or_else(|| {
+        "Only an agent terminal can use messages, not a plain shell.".to_owned()
+    })?;
+    if orchestration && agent.observation_only() {
+        return Err(format!("{} uses Brachio mailbox commands only.", agent.spec().name));
     }
     Ok(owner.task)
 }
@@ -232,7 +247,7 @@ fn peers(connection: &Connection, key: &str) -> Outcome {
 }
 
 fn list_tasks(connection: &Connection, key: &str) -> Outcome {
-    let lead = agent_owner(connection, key)?;
+    let lead = orchestration_owner(connection, key)?;
     let children = child_reports(connection, &lead.id)
         .map_err(|error| error.to_string())?
         .into_iter()
@@ -249,7 +264,7 @@ fn list_tasks(connection: &Connection, key: &str) -> Outcome {
 
 /// Which open children of the lead have reported and which have not, right now.
 fn child_status(connection: &Connection, key: &str) -> Outcome {
-    let lead = agent_owner(connection, key)?;
+    let lead = orchestration_owner(connection, key)?;
     let mut reported = Vec::new();
     let mut pending = Vec::new();
     for child in child_reports(connection, &lead.id).map_err(|error| error.to_string())? {
@@ -523,6 +538,31 @@ mod tests {
             reply_to: None,
             request_id: None,
         })
+    }
+
+    #[test]
+    fn an_observation_only_agent_uses_mail_without_running_task_commands() {
+        let mut connection = database();
+        connection.execute(
+            "UPDATE tasks SET agent_kind = 'gemini' WHERE id = 'aaaa1111'",
+            [],
+        ).expect("set agent");
+        let key = "aaaa1111:agent";
+        let (sent, _) = handle(&mut connection, mail(key, "bbbb2222:agent", "hello"), 0, "m1");
+        assert!(matches!(sent, MailResponse::Sent { .. }));
+        let (peers, _) = handle(&mut connection, MailRequest::Peers { key: key.into() }, 1, "m2");
+        assert!(matches!(peers, MailResponse::Peers { .. }));
+        for request in [
+            MailRequest::ListTasks { key: key.into() },
+            MailRequest::WaitTasks { key: key.into(), all: false, timeout_secs: 1 },
+            MailRequest::Handoff { key: key.into(), summary: String::new(), tests: Vec::new() },
+        ] {
+            let (response, _) = handle(&mut connection, request, 2, "m3");
+            assert!(matches!(
+                response,
+                MailResponse::Error { message } if message.contains("mailbox commands only")
+            ));
+        }
     }
 
     #[test]

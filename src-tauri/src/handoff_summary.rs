@@ -100,6 +100,21 @@ pub(crate) fn render(input: &SummaryInput) -> String {
     }
 }
 
+/// First prompt for a fork. Git context describes the committed snapshot, even if the
+/// source worktree has changed since that turn.
+pub(crate) fn fork_prompt(task: &TaskRecord, commit: &str, changed: &[String]) -> String {
+    let title = cut(&task.title, GOAL_MAX_BYTES).0;
+    let files = list(changed, MAX_FILES, "files");
+    format!(
+        "{original}\n\n## Handoff from the last completed turn\n\
+         Source task: {title} (branch {branch})\n\
+         This worktree starts at restore point {commit}. Continue the original task from the files already present.\n\n\
+         ### Files changed since the project base\n{files}\n",
+        original = task.prompt,
+        branch = task.branch,
+    )
+}
+
 /// Questions sent to the task's agent that no later message answers.
 fn open_questions(connection: &Connection, task_id: &str) -> Vec<String> {
     let key = format!("{task_id}:agent");

@@ -7,7 +7,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use brachio_agent::{AgentKind, Installed, PromptDelivery, ResolvedCommand};
+use brachio_agent::{AgentKind, Installed, PromptDelivery, ResolvedCommand, StatusChannel};
 use brachio_core::status::AgentState;
 use brachio_pty::{EventSink, PtyEvent, SessionId, SessionManager, SpawnSpec};
 use serde::{Deserialize, Serialize};
@@ -259,7 +259,7 @@ pub async fn terminal_open(
     request.session_id = owner.conversation;
     if request.agent.is_some() && !request.resume {
         request.prompt =
-            crate::worker_preamble::first_prompt(&*database.lock()?, &owner.task, request.prompt)?;
+            crate::worker_preamble::first_prompt(&*database.lock()?, &owner.task, request.agent, request.prompt)?;
     }
     let shell_id = owner.shell;
     request.project_root = brachio_store::RepoRecord::get(&*database.lock()?, &owner.task.repo_id)
@@ -303,7 +303,7 @@ pub async fn terminal_open(
             key.to_owned(),
             launch,
             on_event.clone(),
-            request.agent.is_some(),
+            request.agent.map(|kind| kind.spec().status),
         )
         .await
         .map_err(|error| to_message(&error))?
@@ -321,7 +321,7 @@ pub async fn terminal_open(
     }
     let (spec, prompt_delivery, resumed) = prepare().await?;
     let manager = Arc::clone(&terminals.0);
-    let sink = sink_for(on_event, request.agent.is_some());
+    let sink = sink_for(on_event, request.agent.map(|kind| kind.spec().status));
     let spawned = tauri::async_runtime::spawn_blocking(move || manager.spawn(&spec, sink))
         .await
         .map_err(|error| error.to_string())?;
@@ -586,7 +586,7 @@ fn earlier_conversation(kind: AgentKind, session_id: Option<&str>) -> Option<Str
     match kind {
         AgentKind::ClaudeCode => session_id.map(str::to_owned),
         // The Codex tab UUID identifies the PTY, not a Codex conversation.
-        AgentKind::Codex | AgentKind::Grok => None,
+        _ => None,
     }
 }
 
@@ -617,8 +617,8 @@ fn shell_command(requested: Option<&str>) -> ResolvedCommand {
     }
 }
 
-fn sink_for(channel: Channel<InvokeResponseBody>, agent: bool) -> EventSink {
-    let status = agent.then(|| TerminalStatus::new(channel.clone()));
+fn sink_for(channel: Channel<InvokeResponseBody>, source: Option<StatusChannel>) -> EventSink {
+    let status = source.and_then(|source| TerminalStatus::new(channel.clone(), source));
     Arc::new(move |event| {
         let message = match event {
             PtyEvent::Output(bytes) => {

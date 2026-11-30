@@ -6,12 +6,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use brachio_git::{CaptureKind, Git};
+use brachio_agent::AgentKind;
+use brachio_git::{latest_completed_checkpoint, CaptureKind, Git};
 use brachio_store::{RepoRecord, TaskRecord};
 use serde::Serialize;
 use tauri::State;
 
-use crate::workspace::{lock_open_git_task, Database, TaskWorktreeLocks};
+use crate::workspace::{
+    create_task_locked, lock_open_git_task, CreateTaskRequest, CreatedTask, Database,
+    TaskCreateReceipts, TaskWorktreeLocks,
+};
 
 fn to_text(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -54,6 +58,14 @@ pub struct CheckpointView {
     files: u32,
     additions: u32,
     deletions: u32,
+}
+
+/// The restore history and the completed snapshot available to fork.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointList {
+    points: Vec<CheckpointView>,
+    fork_commit: Option<String>,
 }
 
 /// The patch between a restore point and the one before it.
@@ -126,23 +138,125 @@ pub async fn task_checkpoint_turn(
 #[tauri::command]
 pub async fn task_checkpoint_list(
     database: State<'_, Database>,
+    locks: State<'_, TaskWorktreeLocks>,
     id: String,
-) -> Result<Vec<CheckpointView>, String> {
+) -> Result<CheckpointList, String> {
+    let _guard = locks.acquire(&format!("checkpoint:{id}")).await?;
     let Some(worktree) = git_worktree(&database, &id)? else {
-        return Ok(Vec::new());
+        return Ok(CheckpointList::default());
     };
-    let points = blocking(move || brachio_git::list_checkpoints(&Git::new(&worktree), &id)).await?;
-    Ok(points
-        .into_iter()
-        .map(|point| CheckpointView {
-            number: point.number,
-            created_at_ms: point.created_at_secs.saturating_mul(1000),
-            kind: point.kind,
-            files: point.files,
-            additions: point.additions,
-            deletions: point.deletions,
+    blocking(move || {
+        let git = Git::new(&worktree);
+        let points = brachio_git::list_checkpoints(&git, &id)?
+            .into_iter()
+            .map(|point| CheckpointView {
+                number: point.number,
+                created_at_ms: point.created_at_secs.saturating_mul(1000),
+                kind: point.kind,
+                files: point.files,
+                additions: point.additions,
+                deletions: point.deletions,
+            })
+            .collect();
+        Ok(CheckpointList {
+            points,
+            fork_commit: latest_completed_checkpoint(&git, &id)?,
         })
-        .collect())
+    })
+    .await
+}
+
+/// Creates a new independent task at the most recent completed snapshot. The window
+/// launches its fresh agent using the normal task creation flow.
+#[tauri::command]
+pub async fn task_checkpoint_fork(
+    database: State<'_, Database>,
+    locks: State<'_, TaskWorktreeLocks>,
+    receipts: State<'_, TaskCreateReceipts>,
+    id: String,
+    expected_commit: String,
+    request_id: String,
+) -> Result<CreatedTask, String> {
+    let receipt_key = format!("fork:{id}:{request_id}");
+    receipts
+        .once(&receipt_key, || async {
+            let _checkpoint_guard = locks.acquire(&format!("checkpoint:{id}")).await?;
+            let (task, _repo_guard) = lock_open_git_task(&database, &locks, &id).await?;
+            let agent = task
+                .agent_kind
+                .as_deref()
+                .and_then(AgentKind::from_id)
+                .ok_or_else(|| "This task has no agent to fork.".to_owned())?;
+            let (repo, profile, account_id) = {
+                let connection = database.lock()?;
+                (
+                    RepoRecord::get(&connection, &task.repo_id).map_err(to_text)?,
+                    brachio_store::task_profile(&connection, &id).map_err(to_text)?,
+                    brachio_store::task_agent_account(&connection, &id)
+                        .map_err(to_text)?
+                        .or_else(|| Some(crate::agent_account_env::BUILT_IN.to_owned())),
+                )
+            };
+            let (commit, changed) = blocking(move || {
+                let git = Git::new(&repo.path);
+                let commit = latest_completed_checkpoint(&git, &id)?.ok_or_else(|| {
+                    brachio_git::GitError::UnexpectedOutput(
+                        "This task has no completed turn to fork.".to_owned(),
+                    )
+                })?;
+                if commit != expected_commit {
+                    return Err(brachio_git::GitError::UnexpectedOutput(
+                        "A newer turn finished. Review the restore points and try again."
+                            .to_owned(),
+                    ));
+                }
+                let changed = git
+                    .run(&["merge-base", &format!("refs/heads/{}", repo.default_branch), &commit])
+                    .ok()
+                    .and_then(|base| {
+                        git.run_text_capped(
+                            &["diff", "--name-only", "-z", &base, &commit, "--"],
+                            crate::handoff_summary::SUMMARY_MAX_BYTES,
+                        )
+                        .ok()
+                    })
+                    .map(|(paths, truncated)| {
+                        let mut changed: Vec<String> = paths
+                            .split_terminator('\0')
+                            .map(str::to_owned)
+                            .collect();
+                        if truncated {
+                            changed.pop();
+                            changed.push("…".to_owned());
+                        }
+                        changed
+                    })
+                    .unwrap_or_default();
+                Ok((commit, changed))
+            })
+            .await?;
+            let prompt = crate::handoff_summary::fork_prompt(&task, &commit, &changed);
+            create_task_locked(
+                &database,
+                CreateTaskRequest {
+                    repo_id: task.repo_id,
+                    parent_task_id: None,
+                    title: format!("{} (fork)", task.title.chars().take(193).collect::<String>()),
+                    prompt,
+                    agent,
+                    account_id,
+                    base: Some(commit),
+                    codex_conversation_id: None,
+                    compare_group: None,
+                    profile,
+                    max_open_children: None,
+                    scheduled: false,
+                    after: Vec::new(),
+                },
+            )
+            .await
+        })
+        .await
 }
 
 /// What one restore point changed compared with the one before it.

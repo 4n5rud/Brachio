@@ -183,3 +183,46 @@ fn deleting_a_task_removes_only_its_restore_points() {
     assert!(list_checkpoints(&git, "task-1").expect("list").is_empty());
     assert_eq!(list_checkpoints(&git, "task-2").expect("list").len(), 1);
 }
+
+#[test]
+fn a_fork_uses_the_last_completed_snapshot_even_during_a_new_turn() {
+    use brachio_git::{add_worktree, latest_completed_checkpoint, AddWorktree};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).expect("create repo dir");
+    let git = init_repo(&root);
+    let source_head = run(&git, &["rev-parse", "HEAD"]);
+    fs::write(root.join("a.txt"), "at start\n").expect("write");
+    let start = capture(&git, CaptureKind::TurnStart).expect("start");
+    assert!(latest_completed_checkpoint(&git, "task-1").expect("lookup").is_none());
+    assert!(capture(&git, CaptureKind::TurnEnd).is_none());
+    assert_eq!(
+        latest_completed_checkpoint(&git, "task-1").expect("lookup"),
+        Some(start.commit.clone())
+    );
+
+    fs::write(root.join("a.txt"), "later edit\n").expect("write");
+    capture(&git, CaptureKind::TurnStart).expect("next start");
+    let completed = latest_completed_checkpoint(&git, "task-1")
+        .expect("lookup")
+        .expect("completed");
+    let path = dir.path().join("fork");
+    add_worktree(&git, &AddWorktree {
+        branch: "fork".to_owned(),
+        path: path.clone(),
+        base: completed.clone(),
+    }).expect("fork worktree");
+
+    let fork = Git::new(&path);
+    assert_eq!(completed, start.commit);
+    assert_eq!(run(&fork, &["rev-parse", "HEAD"]), completed);
+    assert_eq!(run(&fork, &["merge-base", "HEAD", "main"]), source_head);
+    assert_eq!(read(&path, "a.txt"), "at start\n");
+    assert_eq!(read(&root, "a.txt"), "later edit\n");
+    assert_eq!(run(&git, &["rev-parse", "HEAD"]), source_head);
+
+    delete_checkpoints(&git, "task-1").expect("delete");
+    assert!(latest_completed_checkpoint(&git, "task-1").expect("lookup").is_none());
+    assert_eq!(read(&path, "a.txt"), "at start\n");
+}

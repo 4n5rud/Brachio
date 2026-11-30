@@ -430,6 +430,15 @@ pub(crate) async fn create_task(
     worktrees: &TaskWorktreeLocks,
     request: CreateTaskRequest,
 ) -> Result<CreatedTask, String> {
+    let _guard = worktrees.acquire(&request.repo_id).await?;
+    create_task_locked(database, request).await
+}
+
+/// Shared creation path for callers already holding the repository's worktree lock.
+pub(crate) async fn create_task_locked(
+    database: &Database,
+    request: CreateTaskRequest,
+) -> Result<CreatedTask, String> {
     let profile = request.profile.clone();
     if let Some(name) = profile.as_deref() {
         let repo = RepoRecord::get(&*database.lock()?, &request.repo_id).map_err(to_text)?;
@@ -438,7 +447,7 @@ pub(crate) async fn create_task(
             return Err(format!("The profile {name:?} is for another agent."));
         }
     }
-    let created = create_task_unprofiled(database, worktrees, request).await?;
+    let created = create_task_unprofiled(database, request).await?;
     if let Some(name) = profile {
         brachio_store::set_task_profile(&*database.lock()?, &created.task.id, &name)
             .map_err(to_text)?;
@@ -448,10 +457,8 @@ pub(crate) async fn create_task(
 
 async fn create_task_unprofiled(
     database: &Database,
-    worktrees: &TaskWorktreeLocks,
     request: CreateTaskRequest,
 ) -> Result<CreatedTask, String> {
-    let _guard = worktrees.acquire(&request.repo_id).await?;
     let (repo, parent_branch) = {
         let connection = database.lock()?;
         let repo = RepoRecord::get(&connection, &request.repo_id).map_err(to_text)?;

@@ -25,7 +25,7 @@ export function DiffReview(props: {
   patch: string;
   split: boolean;
   onSplit: (split: boolean) => void;
-  onDraft: (text: string) => Promise<boolean>;
+  onDraft?: (text: string) => Promise<boolean>;
   /** Throws away one hunk; given its patch with the file header. */
   onDiscardHunk?: (patch: string) => void;
   /** A line already chosen, for the component catalog. */
@@ -84,7 +84,7 @@ export function DiffReview(props: {
 
   const draft = async (target: DiffLocation) => {
     const text = comment().trim();
-    if (!text || sending()) return;
+    if (!text || sending() || !props.onDraft) return;
     setSending(true);
     setError("");
     try {
@@ -135,12 +135,14 @@ export function DiffReview(props: {
         }}>
           <Show when={target} fallback={<span aria-hidden="true" />}>
             {(point) => (
-              <button type="button" class="ln" disabled={sending()}
+              <Show when={props.onDraft} fallback={<span class="ln">{point().line}</span>}>
+                <button type="button" class="ln" disabled={sending()}
                 aria-label={`${t("diff.comment")} ${point().path}:${point().line} ${t(point().side === "old" ? "diff.oldLine" : "diff.newLine")}`}
                 aria-pressed={location() === point()}
                 onClick={() => { setLocation(point()); setError(""); }}>
                 {point().line}
-              </button>
+                </button>
+              </Show>
             )}
           </Show>
           <span class="sg">{row.text.slice(0, 1)}</span>

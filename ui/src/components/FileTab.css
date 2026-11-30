@@ -10,6 +10,9 @@
   flex: 1;
   min-height: 0;
 }
+.file-editor .cm-line.editor-disk-change {
+  background-color: color-mix(in srgb, var(--color-syntax-keyword) 16%, transparent);
+}
 .file-editor .cm-editor {
   height: 100%;
 }

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { For, Show, createResource, createSignal, type JSX } from "solid-js";
 import { locale, t } from "../../i18n";
+import { AGENT_CATALOG, agentOfCore } from "../../lib/agent-catalog";
 import { cachedAgentReading, invalidateAgentReadings, readAgentReading } from "../../lib/agent-readings";
 import { refreshAgentUsage } from "../../lib/agent-usage";
 import { useAsyncAction } from "../../lib/async-action";
@@ -53,7 +54,7 @@ function AgentAccount(props: { agent: InstalledAgent; savedAccount?: SavedAgentA
     ? { state: "signedIn", account: status.account } : { state: "signedOut" };
   const lastAccount = cachedAgentReading<AuthStatus>("agent_auth_status", accountArgs());
   const [account, { refetch }] = createResource(async (_, info): Promise<AccountState> => {
-    if (kind === "grok") return { state: "ownTerminal" };
+    if (!AGENT_CATALOG[agentOfCore(kind)].managedAccounts) return { state: "ownTerminal" };
     try {
       return asAccount(await readAgentReading<AuthStatus>("agent_auth_status", accountArgs(), info.refetching === true));
     } catch (error) {
@@ -131,7 +132,7 @@ function AgentAccount(props: { agent: InstalledAgent; savedAccount?: SavedAgentA
 function AgentAccounts(props: { agent: InstalledAgent }) {
   const kind = props.agent.kind;
   const [accounts, { refetch }] = createResource(
-    () => kind !== "grok",
+    () => AGENT_CATALOG[agentOfCore(kind)].managedAccounts,
     async () => listAgentAccounts(kind),
   );
   const accountChoices = () => accounts.error ? undefined : accounts();
@@ -166,7 +167,7 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
     }
   };
   return <>
-    <Show when={kind !== "grok"}>
+    <Show when={AGENT_CATALOG[agentOfCore(kind)].managedAccounts}>
       <Select label={t("settings.account")} value={selected()} disabled={busy()}
         onChange={(event) => { setSelected(event.currentTarget.value); setName(""); }}>
         <For each={accountChoices() ?? []}>{(account) =>
@@ -191,7 +192,7 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
       </div>
       <Show when={error()}><p class="form-error" role="alert">{error()}</p></Show>
     </Show>
-    <Show when={kind === "grok" ? { id: null, name: "", isDefault: true } : current()} keyed>{(account) =>
+    <Show when={!AGENT_CATALOG[agentOfCore(kind)].managedAccounts ? { id: null, name: "", isDefault: true } : current()} keyed>{(account) =>
       <AgentAccount agent={props.agent} savedAccount={account} />
     }</Show>
   </>;

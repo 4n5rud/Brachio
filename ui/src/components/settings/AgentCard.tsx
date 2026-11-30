@@ -1,13 +1,11 @@
 import { For, Show } from "solid-js";
 import { t } from "../../i18n";
+import { AGENT_CATALOG, agentOfCore } from "../../lib/agent-catalog";
 import type { AgentKind } from "../../lib/terminal";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/Button";
 import { PathLink } from "../ui/PathLink";
 import { StatusGlyph } from "../ui/StatusBadge";
-
-export const AGENT_NAMES = { claude_code: "Claude Code", codex: "Codex", grok: "Grok" } as const;
-const ICON_OF = { claude_code: "claude", codex: "codex", grok: "grok" } as const;
 
 export type AccountState =
   | { state: "checking" }
@@ -53,6 +51,7 @@ const plainVersion = (version: string) => version.replace(/\s*\((Claude Code|Cod
 
 /** One agent program found on this computer, with its version, account and usage. */
 export function AgentCard(props: AgentCardProps) {
+  const agent = () => agentOfCore(props.kind);
   const checking = () => props.account.state === "checking";
   const accountError = () => (props.account.state === "error" ? props.account.message : undefined);
   const accountName = () => (props.account.state === "signedIn" ? props.account.account : null);
@@ -60,8 +59,8 @@ export function AgentCard(props: AgentCardProps) {
   return (
     <div class="agent-account-card">
       <div class="agent-card-head">
-        <AgentIcon agent={ICON_OF[props.kind]} />
-        <strong>{AGENT_NAMES[props.kind]}</strong>
+        <AgentIcon agent={agent()} />
+        <strong>{AGENT_CATALOG[agent()].name}</strong>
         <Show when={props.version}>{(version) => <span class="agent-card-version">{plainVersion(version())}</span>}</Show>
         <span class="agent-card-spacer" />
         <Show when={!accountError() && props.account.state !== "ownTerminal"}>
@@ -96,14 +95,14 @@ export function AgentCard(props: AgentCardProps) {
         <Show when={props.kind === "claude_code" && props.onClaudeUsage}>
           <Button size="sm" disabled={props.busy} onClick={() => props.onClaudeUsage?.()}>{t("settings.claudeUsage")}</Button>
         </Show>
-        <Show when={props.kind !== "grok" && props.account.state === "signedOut"}>
+        <Show when={AGENT_CATALOG[agent()].managedAccounts && props.account.state === "signedOut"}>
           <Button size="sm" loading={props.signingIn} loadingLabel={t("settings.agentSigningIn")} disabled={props.busy && !props.signingIn}
             onClick={() => props.onSignIn?.()}>{t("settings.agentSignIn")}</Button>
         </Show>
-        <Show when={props.kind !== "grok" && props.signingIn}>
+        <Show when={AGENT_CATALOG[agent()].managedAccounts && props.signingIn}>
           <Button size="sm" onClick={() => props.onCancelSignIn?.()}>{t("settings.agentCancelSignIn")}</Button>
         </Show>
-        <Show when={props.kind !== "grok" && props.account.state === "signedIn"}>
+        <Show when={AGENT_CATALOG[agent()].managedAccounts && props.account.state === "signedIn"}>
           <Button size="sm" disabled={props.busy} onClick={() => props.onSignOut?.()}>{t("settings.agentSignOut")}</Button>
         </Show>
         <Button size="sm" variant="ghost" busy={checking()} disabled={props.busy} onClick={() => props.onRefresh()}>{t("settings.agentRefresh")}</Button>

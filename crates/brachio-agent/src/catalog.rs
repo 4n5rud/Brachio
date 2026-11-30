@@ -7,6 +7,8 @@ pub enum StatusChannel {
     Hooks,
     /// The agent reports itself with OSC 7501 on its terminal stream.
     Osc7501,
+    /// Activity inferred from recent terminal output.
+    TerminalActivity,
     /// Nothing; the terminal is all there is.
     None,
 }
@@ -22,6 +24,17 @@ pub enum ResumeSupport {
     None,
 }
 
+/// How the first prompt reaches an interactive session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptMode {
+    /// A positional argument at the root command.
+    Positional,
+    /// One option argument of the form `--option=prompt`.
+    Option(&'static str),
+    /// A positional argument after an explicit subcommand.
+    Subcommand(&'static str),
+}
+
 /// One supported agent.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AgentSpec {
@@ -31,6 +44,8 @@ pub struct AgentSpec {
     pub name: &'static str,
     /// Executable looked up on `PATH`.
     pub program: &'static str,
+    /// How an interactive launch accepts the first prompt.
+    pub prompt: PromptMode,
     /// How a conversation is continued.
     pub resume: ResumeSupport,
     /// Whether Brachio can choose the conversation id up front.
@@ -48,6 +63,7 @@ pub const CLAUDE_CODE: AgentSpec = AgentSpec {
     id: "claude_code",
     name: "Claude Code",
     program: "claude",
+    prompt: PromptMode::Positional,
     resume: ResumeSupport::Flag("--resume"),
     chooses_session_id: true,
     status: StatusChannel::Hooks,
@@ -59,6 +75,7 @@ pub const CODEX: AgentSpec = AgentSpec {
     id: "codex",
     name: "Codex",
     program: "codex",
+    prompt: PromptMode::Positional,
     resume: ResumeSupport::Subcommand("resume"),
     chooses_session_id: false,
     status: StatusChannel::Osc7501,
@@ -70,9 +87,54 @@ pub const GROK: AgentSpec = AgentSpec {
     id: "grok",
     name: "Grok",
     program: "grok",
+    prompt: PromptMode::Positional,
     resume: ResumeSupport::None,
     chooses_session_id: false,
     status: StatusChannel::Osc7501,
     approval_relay: false,
     brand_icon: "grok",
+};
+
+pub const GEMINI: AgentSpec = AgentSpec {
+    id: "gemini",
+    name: "Gemini CLI",
+    program: "gemini",
+    prompt: PromptMode::Option("--prompt-interactive"),
+    ..OBSERVATION_ONLY
+};
+
+pub const OPENCODE: AgentSpec = AgentSpec {
+    id: "opencode",
+    name: "OpenCode",
+    program: "opencode",
+    prompt: PromptMode::Option("--prompt"),
+    ..OBSERVATION_ONLY
+};
+
+pub const CURSOR: AgentSpec = AgentSpec {
+    id: "cursor",
+    name: "Cursor Agent",
+    program: "agent",
+    prompt: PromptMode::Subcommand("agent"),
+    ..OBSERVATION_ONLY
+};
+
+pub const COPILOT: AgentSpec = AgentSpec {
+    id: "copilot",
+    name: "GitHub Copilot CLI",
+    program: "copilot",
+    prompt: PromptMode::Option("--interactive"),
+    ..OBSERVATION_ONLY
+};
+
+const OBSERVATION_ONLY: AgentSpec = AgentSpec {
+    id: "",
+    name: "",
+    program: "",
+    prompt: PromptMode::Positional,
+    resume: ResumeSupport::None,
+    chooses_session_id: false,
+    status: StatusChannel::TerminalActivity,
+    approval_relay: false,
+    brand_icon: "",
 };

@@ -1,5 +1,5 @@
-import { Transaction, type EditorState, type StateEffect, type Text, type TransactionSpec } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { StateEffect, StateField, Transaction, type EditorState, type Text, type TransactionSpec } from "@codemirror/state";
+import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { Match, Show, Switch, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n";
 import { createEditorState, languageSlot, loadLanguage } from "../lib/code-editor";
@@ -17,10 +17,14 @@ import {
   type LineEnding,
 } from "../lib/file-edit";
 import { openFileWatch } from "../lib/open-file-watch";
+import { createTaskEntry } from "../lib/workspace";
 import { isMac } from "../lib/shortcut";
+import { DiffReview } from "./DiffReview";
+import { FileMediaTab, fileMediaType } from "./FileMediaTab";
+import { NameDialog } from "./NameDialog";
 import type { TabSurfaceProps } from "./TabSurface";
 import { Button } from "./ui/Button";
-import { confirmDialog } from "./ui/ConfirmDialog";
+import { Dialog } from "./ui/Dialog";
 import { Notice } from "./ui/Notice";
 import "./FileTab.css";
 
@@ -30,9 +34,9 @@ type Opened =
   | { kind: "readOnly"; reason: "too_large" | "mixed_endings"; truncated: boolean; size: number };
 
 type DiskNotice =
-  | { kind: "changed" }
-  | { kind: "missing" }
-  | { kind: "conflict" }
+  | { kind: "changed"; version?: FileVersion }
+  | { kind: "missing"; message?: string }
+  | { kind: "conflict"; version?: FileVersion }
   | { kind: "saveFailed"; message: string }
   | { kind: "reloadFailed"; message: string };
 
@@ -59,12 +63,38 @@ type Phase =
 const MIB = 1024 * 1024;
 /** How long "Saved" stays in the tab's status line. */
 const SAVED_SHOWN_MS = 3_000;
+const diskLines = StateEffect.define<{ from: number; to: number } | undefined>();
+const diskHighlights = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(previous, transaction) {
+    for (const effect of transaction.effects) {
+      if (!effect.is(diskLines)) continue;
+      if (!effect.value) return Decoration.none;
+      const from = transaction.newDoc.lineAt(effect.value.from).number;
+      const to = transaction.newDoc.lineAt(effect.value.to).number;
+      const decoration = Decoration.line({ class: "editor-disk-change" });
+      return Decoration.set(Array.from({ length: to - from + 1 }, (_, index) =>
+        decoration.range(transaction.newDoc.line(from + index).from)));
+    }
+    return previous.map(transaction.changes);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 /**
  * A task's file in a code editor. Text is edited as read and written back with the line ending and
  * byte order mark it had; saving is Ctrl+S (Cmd+S on macOS), or a pause in typing with autosave on.
  */
 export function FileTab(props: TabSurfaceProps) {
+  const path = () => props.tab.target ?? "";
+  return (
+    <Show when={fileMediaType(path())} keyed fallback={<TextFileTab {...props} />}>
+      {(mime) => <FileMediaTab taskId={props.taskId} path={path()} mime={mime} />}
+    </Show>
+  );
+}
+
+function TextFileTab(props: TabSurfaceProps) {
   const path = () => props.tab.target ?? "";
   const restored = isSession(props.state) ? props.state : undefined;
   let session = restored;
@@ -78,7 +108,12 @@ export function FileTab(props: TabSurfaceProps) {
   /** How the shown file was opened, for the notices and the status line. */
   const [info, setInfo] = createSignal<Opened | undefined>(restored?.opened);
   const [justSaved, setJustSaved] = createSignal(false);
+  const [comparison, setComparison] = createSignal<string>();
+  const [splitComparison, setSplitComparison] = createSignal(true);
+  const [naming, setNaming] = createSignal(false);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  let reloadRequest = 0;
 
   const showNotice = (next: DiskNotice | undefined) => {
     setNotice(next);
@@ -96,7 +131,8 @@ export function FileTab(props: TabSurfaceProps) {
   };
 
   const sessionFor = (text: string, opened: Omit<Extract<Opened, { kind: "edit" }>, "baseline"> | Extract<Opened, { kind: "readOnly" }>): Session => {
-    const state = createEditorState(text, { readOnly: opened.kind === "readOnly" });
+    const base = createEditorState(text, { readOnly: opened.kind === "readOnly" });
+    const state = base.update({ effects: StateEffect.appendConfig.of(diskHighlights) }).state;
     return {
       marker: SESSION,
       state,
@@ -154,18 +190,22 @@ export function FileTab(props: TabSurfaceProps) {
     const dirty = isDirty();
     props.setDirty(dirty);
     clearTimeout(autosaveTimer);
-    if (dirty && editorAutosaveEnabled()) autosaveTimer = setTimeout(() => void save(), AUTOSAVE_DELAY_MS);
+    if (dirty && !notice() && editorAutosaveEnabled()) autosaveTimer = setTimeout(() => void save(), AUTOSAVE_DELAY_MS);
   };
 
-  const save = async () => {
+  const save = async (keepMine = false) => {
     const owned = session;
     const state = current();
-    if (!owned || !state || owned.opened.kind !== "edit" || saving()) return;
+    if (!owned || !state || owned.opened.kind !== "edit" || saving() || (!keepMine && blockingNotice(notice()))) return;
     const opened = owned.opened;
     if (state.doc.eq(opened.baseline)) return;
+    const pending = notice();
+    const knownDisk = pending?.kind === "changed" || pending?.kind === "conflict" ? pending.version : undefined;
     setSaving(true);
     try {
-      const version = await writeEditableFile(props.taskId, path(), state.doc.toString(), opened.version, opened.lineEnding, opened.bom);
+      const expected = !keepMine ? opened.version
+        : knownDisk ?? (await readEditableFile(props.taskId, path())).version;
+      const version = await writeEditableFile(props.taskId, path(), state.doc.toString(), expected, opened.lineEnding, opened.bom);
       if (owned.opened === opened) owned.opened = { ...opened, version, baseline: state.doc };
       if (session === owned) setInfo(owned.opened);
       openFileWatch.accept(props.taskId, path(), version);
@@ -180,7 +220,11 @@ export function FileTab(props: TabSurfaceProps) {
       reportDirty();
     } catch (failure) {
       const { problem, message } = fileEditProblem(failure);
-      const next: DiskNotice = problem === "conflict" ? { kind: "conflict" } : { kind: "saveFailed", message };
+      const check = problem === "conflict" || keepMine
+        ? await checkEditableFile(props.taskId, path(), opened.version, true).catch(() => undefined)
+        : undefined;
+      const next: DiskNotice = check?.status === "missing" ? { kind: "missing" }
+        : problem === "conflict" || keepMine ? { kind: "conflict", version: check?.version } : { kind: "saveFailed", message };
       if (session === owned) showNotice(next); else owned.notice = next;
     } finally {
       setSaving(false);
@@ -205,19 +249,25 @@ export function FileTab(props: TabSurfaceProps) {
       if (!disposed) await load();
       return;
     }
+    const request = ++reloadRequest;
     try {
       const file = await readEditableFile(props.taskId, path());
-      if (session !== owned) return;
+      if (session !== owned || request !== reloadRequest) return;
       afterComposition(() => {
-        if (session !== owned) return;
+        if (session !== owned || request !== reloadRequest) return;
         if (!discard && isDirty()) {
-          showNotice({ kind: "changed" });
+          showNotice({ kind: "changed", version: file.version });
           return;
         }
         const state = current();
         if (!state) return;
         const change = middleChange(state.doc.toString(), file.text);
-        if (change) apply({ changes: change, annotations: Transaction.addToHistory.of(false) });
+        if (change) {
+          const to = change.from + change.insert.length;
+          apply({ changes: change, effects: diskLines.of({ from: change.from, to }), annotations: Transaction.addToHistory.of(false) });
+          clearTimeout(highlightTimer);
+          highlightTimer = setTimeout(() => apply({ effects: diskLines.of(undefined) }), SAVED_SHOWN_MS);
+        }
         owned.opened = { kind: "edit", version: file.version, lineEnding: file.lineEnding, bom: file.bom, baseline: current()?.doc ?? state.doc };
         setInfo(owned.opened);
         openFileWatch.accept(props.taskId, path(), file.version);
@@ -225,22 +275,55 @@ export function FileTab(props: TabSurfaceProps) {
         reportDirty();
       });
     } catch (failure) {
-      if (session === owned) showNotice({ kind: "reloadFailed", message: fileEditProblem(failure).message });
+      if (session === owned && request === reloadRequest) {
+        const opened = owned.opened;
+        const check = opened.kind === "edit"
+          ? await checkEditableFile(props.taskId, path(), opened.version, true).catch(() => undefined)
+          : undefined;
+        if (session === owned && request === reloadRequest) {
+          showNotice(check?.status === "missing" ? { kind: "missing" }
+            : { kind: "reloadFailed", message: fileEditProblem(failure).message });
+        }
+      }
     }
   };
-  const discardAndReload = async () => {
-    const ok = await confirmDialog({
-      title: t("editor.reloadTitle").replace("{name}", () => fileName(path())),
-      body: t("editor.reloadBody"),
-      confirmLabel: t("editor.reloadConfirm"),
-    });
-    if (ok) await reload(true);
+  const compare = async () => {
+    try {
+      const file = await readEditableFile(props.taskId, path());
+      const state = current();
+      if (!disposed && state) setComparison(editorPatch(file.text, state.doc.toString()));
+    } catch (failure) {
+      showNotice({ kind: "reloadFailed", message: fileEditProblem(failure).message });
+    }
+  };
+  const saveNew = async (name: string) => {
+    const owned = session;
+    const state = current();
+    if (!owned || !state || owned.opened.kind !== "edit" || saving()) return;
+    setNaming(false);
+    setSaving(true);
+    try {
+      const directory = path().replaceAll("\\", "/").split("/").slice(0, -1).join("/");
+      const destination = await createTaskEntry(props.taskId, directory, name, false);
+      const empty = await readEditableFile(props.taskId, destination);
+      if (empty.version.size !== 0) throw new Error(t("editor.copyChanged"));
+      await writeEditableFile(props.taskId, destination, state.doc.toString(), empty.version, owned.opened.lineEnding, owned.opened.bom);
+      if (current()?.doc.eq(state.doc)) {
+        owned.opened = { ...owned.opened, baseline: state.doc };
+        props.setDirty(false);
+        props.onClose?.();
+      }
+    } catch (failure) {
+      showNotice({ kind: "missing", message: fileEditProblem(failure).message });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const onDisk = (check: FileCheck) => {
     if (check.status === "missing") showNotice({ kind: "missing" });
     else if (check.status === "changed") {
-      if (isDirty()) showNotice({ kind: "changed" });
+      if (isDirty()) showNotice({ kind: "changed", version: check.version });
       else void reload();
     }
   };
@@ -282,8 +365,9 @@ export function FileTab(props: TabSurfaceProps) {
     stopWatch?.();
     clearTimeout(autosaveTimer);
     clearTimeout(savedTimer);
+    clearTimeout(highlightTimer);
     if (!view || !session) return;
-    session.state = view.state;
+    session.state = view.state.update({ effects: diskLines.of(undefined) }).state;
     session.scroll = view.scrollSnapshot();
     view.destroy();
     view = undefined;
@@ -356,9 +440,17 @@ export function FileTab(props: TabSurfaceProps) {
                   <Notice tone={current().kind === "changed" || current().kind === "missing" ? "blocked" : "error"}
                     lead={noticeLead(current())}
                     actions={
-                      <Show when={current().kind !== "missing"}>
-                        <Button size="sm" onClick={() => void (isDirty() ? discardAndReload() : reload())}>{t("editor.reload")}</Button>
-                      </Show>
+                      <Switch fallback={<Button size="sm" disabled={saving()} onClick={() => void reload()}>{t("editor.reload")}</Button>}>
+                        <Match when={current().kind === "missing"}>
+                          <Button size="sm" disabled={saving()} onClick={() => setNaming(true)}>{t("editor.saveNew")}</Button>
+                          <Show when={props.onClose}><Button size="sm" disabled={saving()} onClick={props.onClose}>{t("tabMenu.close")}</Button></Show>
+                        </Match>
+                        <Match when={current().kind === "changed" || current().kind === "conflict"}>
+                          <Button size="sm" disabled={saving()} onClick={() => void save(true)}>{t("editor.keepMine")}</Button>
+                          <Button size="sm" disabled={saving()} onClick={() => void reload(true)}>{t("editor.takeTheirs")}</Button>
+                          <Button size="sm" disabled={saving()} onClick={() => void compare()}>{t("editor.compare")}</Button>
+                        </Match>
+                      </Switch>
                     }>
                     {noticeText(current())}
                   </Notice>
@@ -386,6 +478,17 @@ export function FileTab(props: TabSurfaceProps) {
           )}
         </Match>
       </Switch>
+      <Show when={naming()}>
+        <NameDialog title={t("editor.saveNew")} label={t("files.nameLabel")} confirmLabel={t("editor.saveNew")}
+          onSubmit={(name) => void saveNew(name)} onClose={() => setNaming(false)} />
+      </Show>
+      <Show when={comparison() !== undefined}>
+        <Dialog title={t("editor.compareTitle")} size="settings" onClose={() => setComparison(undefined)}>
+          <Show when={comparison()} fallback={t("editor.compareIdentical")}>
+            <DiffReview patch={comparison() ?? ""} split={splitComparison()} onSplit={setSplitComparison} />
+          </Show>
+        </Dialog>
+      </Show>
     </div>
   );
 }
@@ -404,10 +507,39 @@ function noticeLead(notice: DiskNotice): string {
   }
 }
 
+const blockingNotice = (notice: DiskNotice | undefined) =>
+  notice?.kind === "changed" || notice?.kind === "conflict" || notice?.kind === "missing";
+
+/** A unified hunk without unchanged leading or trailing lines, for the shared diff viewer. */
+function editorPatch(disk: string, editor: string): string {
+  if (disk === editor) return "";
+  const lines = (text: string) => text ? text.replace(/\n$/, "").split("\n") : [];
+  const before = lines(disk);
+  const after = lines(editor);
+  let start = 0;
+  while (start < Math.min(before.length, after.length)
+    && before[start] === after[start]
+    && (disk.endsWith("\n") === editor.endsWith("\n") || start < Math.min(before.length, after.length) - 1)) start++;
+  let end = 0;
+  while (end < Math.min(before.length, after.length) - start
+    && before[before.length - end - 1] === after[after.length - end - 1]
+    && disk.endsWith("\n") === editor.endsWith("\n")) end++;
+  const removed = before.slice(start, before.length - end);
+  const added = after.slice(start, after.length - end);
+  return [
+    "diff --git a/editor b/editor",
+    `@@ -${start + 1},${removed.length} +${start + 1},${added.length} @@`,
+    ...removed.map((line) => "-" + line),
+    ...(!disk.endsWith("\n") && end === 0 && removed.length ? ["\\ No newline at end of file"] : []),
+    ...added.map((line) => "+" + line),
+    ...(!editor.endsWith("\n") && end === 0 && added.length ? ["\\ No newline at end of file"] : []),
+  ].join("\n");
+}
+
 function noticeText(notice: DiskNotice): string {
   switch (notice.kind) {
     case "changed": return t("editor.changedBody");
-    case "missing": return t("editor.missingBody");
+    case "missing": return notice.message ?? t("editor.missingBody");
     case "conflict": return t("editor.conflictBody");
     case "saveFailed": return notice.message;
     case "reloadFailed": return notice.message;

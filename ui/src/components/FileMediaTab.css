@@ -1,0 +1,56 @@
+.file-media {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-term-bg);
+}
+
+.file-media-bar,
+.file-media-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.file-media-bar {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-text-2);
+  font: var(--text-meta);
+}
+
+.file-media-stage {
+  display: flex;
+  align-items: safe center;
+  justify-content: safe center;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.file-media-stage img {
+  flex: none;
+  display: block;
+  height: auto;
+  max-width: none;
+}
+
+.file-media-stage-fit {
+  overflow: hidden;
+}
+
+.file-media-stage .file-media-fit {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.file-media-pdf {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}

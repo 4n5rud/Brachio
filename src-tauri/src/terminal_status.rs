@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use brachio_agent::StatusChannel;
 use brachio_core::status::{
     resolve, AgentState, Debouncer, Observation, Observations, ResolveConfig, Source,
 };
@@ -21,15 +22,19 @@ struct Snapshot {
 
 pub(crate) struct TerminalStatus {
     started: Instant,
+    source: StatusChannel,
     state: watch::Sender<Snapshot>,
 }
 
 impl TerminalStatus {
-    pub(crate) fn new(channel: Channel<InvokeResponseBody>) -> Self {
+    pub(crate) fn new(channel: Channel<InvokeResponseBody>, source: StatusChannel) -> Option<Self> {
+        if source == StatusChannel::None {
+            return None;
+        }
         let started = Instant::now();
         let (state, updates) = watch::channel(Snapshot::default());
         tauri::async_runtime::spawn(publish(updates, started, channel));
-        Self { started, state }
+        Some(Self { started, source, state })
     }
 
     pub(crate) fn activity(&self) {
@@ -49,6 +54,9 @@ impl TerminalStatus {
     }
 
     pub(crate) fn osc(&self, status: AgentState, message: Option<String>) {
+        if self.source == StatusChannel::TerminalActivity {
+            return;
+        }
         let now = elapsed_ms(self.started);
         self.state.send_modify(|state| {
             if status == AgentState::Unknown {

@@ -19,8 +19,13 @@ export interface CheckpointPatch {
   baseNumber: number | null;
 }
 
+interface CheckpointList {
+  points: Checkpoint[];
+  forkCommit: string | null;
+}
+
 const [revision, setRevision] = createSignal(0);
-/** Changes when a restore point is stored or removed, so open lists reload. */
+/** Changes when the restore history or the completed-turn snapshot may have changed. */
 export const checkpointRevision = revision;
 
 /** A turn is running, or paused for the person; either way files may still change. */
@@ -30,13 +35,15 @@ export const turnActive = (status: AgentState): boolean => status.state === "wor
 export async function recordTurnBoundary(taskId: string, active: boolean): Promise<void> {
   try {
     const stored = await invoke<boolean>("task_checkpoint_turn", { id: taskId, active });
-    if (stored) setRevision((value) => value + 1);
+    if (stored || !active) setRevision((value) => value + 1);
   } catch (failure) {
     console.warn("restore point not stored", failure);
   }
 }
 
-export const listCheckpoints = (id: string) => invoke<Checkpoint[]>("task_checkpoint_list", { id });
+export const listCheckpoints = (id: string) => invoke<CheckpointList>("task_checkpoint_list", { id });
+export const forkCheckpoint = (id: string, expectedCommit: string, requestId: string) =>
+  invoke<import("./workspace").CreatedTask>("task_checkpoint_fork", { id, expectedCommit, requestId });
 export const readCheckpointDiff = (id: string, number: number) => invoke<CheckpointPatch>("task_checkpoint_diff", { id, number });
 export const restoreCheckpoint = async (id: string, number: number) => {
   try {

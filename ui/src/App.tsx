@@ -86,7 +86,7 @@ import { PanelResizer } from "./components/PanelResizer";
 import { clampPanelWidth, loadInspectorWidth, loadSidebarWidth, saveInspectorWidth, saveSidebarWidth } from "./lib/panel-widths";
 import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen } from "./lib/panel-visibility";
 import { statusTone, type AgentState } from "./lib/status";
-import { recordTurnBoundary, turnActive } from "./lib/checkpoints";
+import { forkCheckpoint, recordTurnBoundary, turnActive } from "./lib/checkpoints";
 import { openFileWatch } from "./lib/open-file-watch";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
 import { CORE_AGENT, shellKind } from "./lib/terminal";
@@ -1029,6 +1029,20 @@ export function App() {
     requestSetup: (task) => void requestSetup(task.id, task.repoId, task.setupCommands),
   }, record, startListed);
 
+  const forkTask = async (id: string, commit: string) => {
+    const source = findTask(id);
+    const project = repos().find((item) => item.id === source?.repoId);
+    if (!project) return;
+    const running = runningInProject(live(), tasks(), project.id);
+    if (exceedsAgentLimit(agentLimit(), running, 1)) {
+      throw t("newTask.agentLimit").replace("{project}", () => project.name)
+        .replace("{running}", String(running)).replace("{limit}", String(agentLimit()));
+    }
+    const record = await forkCheckpoint(id, commit, crypto.randomUUID());
+    await adoptCreated(record);
+    open(record.id);
+  };
+
   const [visibleTaskIds, setVisibleTaskIds] = createSignal<readonly string[]>([]);
   const [renamingTask, setRenamingTask] = createSignal<string>();
   const renameTask = (id: string, title: string) => {
@@ -1686,6 +1700,7 @@ export function App() {
                 onDraft={draftComment}
                 now={now()}
                 onDiffTotals={recordDiffTotals}
+                onFork={inTauri && task().agent ? forkTask : undefined}
                 onWide={setInspectorWide}
               />
             </Show>

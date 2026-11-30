@@ -943,7 +943,7 @@ export function TaskView(props: {
                             <div class="terminal-cell" hidden={!tabSelected()}>
                               <TabContentHost taskId={id} root={cwd} tab={tab} tabKey={key} name={labels().get(tab.id)}
                                 shown={selected() && mode() !== "shell" && tabSelected()} theme={props.theme}
-                                onDirty={(dirty) => onContentDirty(id, tab, dirty)} />
+                                onDirty={(dirty) => onContentDirty(id, tab, dirty)} onClose={() => void closeTab(tab)} />
                             </div>
                           );
                         }

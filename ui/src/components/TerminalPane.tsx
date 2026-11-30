@@ -22,6 +22,7 @@ import { previewIfRegistered } from "../lib/local-preview";
 import { isMac } from "../lib/shortcut";
 import { findTerminalLinks, joinCells, taskRelativePath, type CellText } from "../lib/terminal-links";
 import { releaseTerminal } from "../lib/terminal-release";
+import { AGENT_CATALOG, agentOfCore } from "../lib/agent-catalog";
 import { codexConversations, forgetUncertainLaunch, openTerminal, savedScreen, type AgentKind, type CodexConversation, type TerminalHandle } from "../lib/terminal";
 import { takeDraftProblem, type DraftProblem } from "../lib/draft-problem";
 import { bracketedPaste, isCopyKey, isNativePasteKey, pastedImage, pasteText, terminalClipboardText } from "../lib/terminal-paste";
@@ -113,10 +114,10 @@ const CONTINUITY_TONE: Record<string, NoticeTone> = {
 /** What Claude Code accepts in its own input to start signing in. */
 const SIGN_IN_INPUT = "/login";
 
-const SIGN_IN: Record<AgentKind, { name: string; command: string }> = {
-  claude_code: { name: "Claude Code", command: "claude auth login" },
-  codex: { name: "Codex", command: "codex login" },
-  grok: { name: "Grok", command: "grok" },
+const signInCommand = (kind: AgentKind) => {
+  if (kind === "claude_code") return "claude auth login";
+  if (kind === "codex") return "codex login";
+  return AGENT_CATALOG[agentOfCore(kind)].program;
 };
 
 const cssVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -922,13 +923,13 @@ export function TerminalPane(props: {
       </Show>
       <Show when={authNeeded() && props.session?.agent}>
         {(agent) => (
-          <Notice tone="blocked" lead={t("terminal.signInLead").replace("{agent}", SIGN_IN[agent()].name)}
+          <Notice tone="blocked" lead={t("terminal.signInLead").replace("{agent}", AGENT_CATALOG[agentOfCore(agent())].name)}
             actions={agent() === "claude_code" ? (
               <Button size="sm" onClick={() => void insertSignIn().then((done) => {
                 if (!done) setInputFailure(t("diff.notReady"));
               }, (failure) => setInputFailure(String(failure)))}>{t("terminal.insertSignIn")}</Button>
             ) : undefined}>
-            {t("terminal.signInNote").replace("{command}", SIGN_IN[agent()].command)}
+            {t("terminal.signInNote").replace("{command}", signInCommand(agent()))}
           </Notice>
         )}
       </Show>

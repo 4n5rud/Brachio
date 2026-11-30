@@ -125,7 +125,7 @@ fn check_args(agent: AgentKind, args: &[String]) -> Result<(), ProfileError> {
     let (plain, numeric): (&[&str], &[&str]) = match agent {
         AgentKind::ClaudeCode => (&["--verbose"], &["--max-turns"]),
         AgentKind::Codex => (&["--search"], &[]),
-        AgentKind::Grok => (&[], &[]),
+        _ => (&[], &[]),
     };
     if args.len() > MAX_ARGS {
         return Err(ProfileError::Refused(format!(
@@ -216,6 +216,12 @@ fn check(name: &str, raw: RawProfile) -> Result<AgentProfile, ProfileError> {
             raw.agent
         ))
     })?;
+    if agent.observation_only() {
+        return Err(ProfileError::Refused(format!(
+            "{} does not support Brachio launch profiles.",
+            agent.spec().name
+        )));
+    }
     if agent == AgentKind::Grok && raw.model.is_some() {
         return Err(ProfileError::Refused(
             "a Grok profile cannot set a model yet".to_owned(),

@@ -43,6 +43,7 @@ export function Inspector(props: {
   /** False for a plain folder project, which has no changes, branch or pull request to show. */
   isGit?: boolean;
   onDraft: (taskId: string, text: string) => Promise<boolean>;
+  onFork?: (taskId: string, commit: string) => Promise<void>;
   now: number;
   onDiffTotals: (taskId: string, totals: DiffTotals | undefined) => void;
   /** True while a diff is open side by side, so the inspector can widen. */
@@ -165,6 +166,7 @@ export function Inspector(props: {
                       onDraft={(text) => props.onDraft(id, text)} />
                     <TaskOverlaps taskId={id} changesRevision={currentChanges()?.data} />
                     <TaskCheckpoints taskId={id} working={turnActive(props.task.status)} now={props.now}
+                      onFork={props.onFork ? (commit) => props.onFork!(id, commit) : undefined}
                       split={split()} onSplit={setSplit} onDraft={(text) => props.onDraft(id, text)} />
                     <TaskCommits taskId={id} now={props.now} split={split()} onSplit={setSplit}
                       onDraft={(text) => props.onDraft(id, text)} />

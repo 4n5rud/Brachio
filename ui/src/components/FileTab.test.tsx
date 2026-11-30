@@ -149,6 +149,7 @@ describe("changes on disk", () => {
     await settle();
     expect(tab.view()?.state.doc.toString()).toBe("one\ntwo\n");
     expect(tab.root.querySelector(".notice")).toBeNull();
+    expect(tab.root.querySelector(".editor-disk-change")?.textContent).toContain("two");
   });
 
   test("leave unsaved edits alone and say the file changed", async () => {
@@ -161,6 +162,47 @@ describe("changes on disk", () => {
     await settle();
     expect(tab.view()?.state.doc.toString()).toBe("my one\n");
     expect(tab.root.querySelector(".notice")?.textContent).toContain("Changed on disk");
+  });
+
+  test("keeping my edits saves against the version currently on disk", async () => {
+    let file = { text: "one\n", version: VERSION, lineEnding: "lf", bom: false };
+    backend(() => Promise.resolve(file));
+    const tab = mountTab();
+    await settle();
+    tab.view()?.dispatch({ changes: { from: 0, insert: "my " } });
+    file = { ...file, text: "their one\n", version: changed.version };
+    invoke.mockImplementationOnce(() => Promise.resolve(changed));
+    openFileWatch.recheck("t1");
+    await settle();
+    const keep = [...tab.root.querySelectorAll("button")].find((button) => button.textContent === "Keep mine");
+    expect(keep).toBeDefined();
+    keep?.click();
+    await settle();
+    expect(writes()[0]?.[1]).toMatchObject({ expected: changed.version, text: "my one\n" });
+  });
+
+  test("compare shows both sides and taking theirs leaves the disk alone", async () => {
+    let file = { text: "one\n", version: VERSION, lineEnding: "lf", bom: false };
+    backend(() => Promise.resolve(file));
+    const tab = mountTab();
+    await settle();
+    tab.view()?.dispatch({ changes: { from: 0, insert: "my " } });
+    file = { ...file, text: "their one\n", version: changed.version };
+    invoke.mockImplementationOnce(() => Promise.resolve(changed));
+    openFileWatch.recheck("t1");
+    await settle();
+    const button = (text: string) => [...tab.root.querySelectorAll("button")].find((item) => item.textContent === text);
+    button("Compare")?.click();
+    await settle();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("their one");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("my one");
+    expect(tab.view()?.state.doc.toString()).toBe("my one\n");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    button("Take theirs")?.click();
+    await settle();
+    expect(tab.view()?.state.doc.toString()).toBe("their one\n");
+    expect(writes()).toEqual([]);
+    expect(tab.dirty.at(-1)).toBe(false);
   });
 });
 

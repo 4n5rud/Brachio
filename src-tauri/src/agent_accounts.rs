@@ -123,10 +123,14 @@ pub struct AccountChoice {
     is_default: bool,
 }
 
+fn own_terminal(kind: AgentKind) -> String {
+    format!("{} signs in from its own terminal.", kind.spec().name)
+}
+
 fn account_agent(kind: AgentKind) -> Result<&'static str, String> {
     config_variable(kind)
         .map(|_| kind.spec().id)
-        .ok_or_else(|| "Grok signs in from its own terminal.".to_owned())
+        .ok_or_else(|| own_terminal(kind))
 }
 
 fn get_account(
@@ -318,7 +322,7 @@ pub async fn agent_auth_status(
     let cache = match kind {
         AgentKind::Codex => &readings.codex_auth,
         AgentKind::ClaudeCode => &readings.claude_auth,
-        AgentKind::Grok => return Err("Grok signs in from its own terminal.".to_owned()),
+        _ => return Err(own_terminal(kind)),
     };
     cache
         .get(
@@ -350,7 +354,7 @@ async fn read_auth_status(
     let args: &[&str] = match kind {
         AgentKind::Codex => &["login", "status"],
         AgentKind::ClaudeCode => &["auth", "status", "--json"],
-        AgentKind::Grok => return Err("Grok signs in from its own terminal.".to_owned()),
+        _ => return Err(own_terminal(kind)),
     };
     let output = timeout(
         STATUS_TIMEOUT,
@@ -370,7 +374,6 @@ async fn read_auth_status(
             })
         }
         AgentKind::Codex => Err("Codex did not report its sign-in status.".to_owned()),
-        AgentKind::Grok => Err("Grok signs in from its own terminal.".to_owned()),
         AgentKind::ClaudeCode => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -385,6 +388,7 @@ async fn read_auth_status(
                 account: info.email.filter(|_| info.logged_in),
             })
         }
+        _ => Err(own_terminal(kind)),
     }
 }
 

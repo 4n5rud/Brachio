@@ -3,8 +3,12 @@ export interface AgentEntry {
   /** The id the core stores and sends. */
   coreId: string;
   name: string;
+  /** CLI command shown when authentication happens in the terminal. */
+  program: string;
+  /** Whether Brachio manages isolated sign-ins for this CLI. */
+  managedAccounts: boolean;
   /** Where the agent's status comes from. */
-  status: "hooks" | "osc7501" | "none";
+  status: "hooks" | "osc7501" | "terminalActivity" | "none";
   /** Whether the app answers the agent's permission questions; otherwise the user answers in its terminal. */
   approvalRelay: boolean;
   /** Whether a closed conversation can be continued. */
@@ -19,9 +23,13 @@ export interface AgentEntry {
 }
 
 export const AGENT_CATALOG = {
-  claude: { coreId: "claude_code", name: "Claude Code", status: "hooks", approvalRelay: true, resume: true, steer: "enter", icon: "claude" },
-  codex: { coreId: "codex", name: "Codex", status: "osc7501", approvalRelay: false, resume: true, steer: "enter", icon: "codex" },
-  grok: { coreId: "grok", name: "Grok", status: "osc7501", approvalRelay: false, resume: false, steer: null, icon: null },
+  claude: { coreId: "claude_code", name: "Claude Code", program: "claude", managedAccounts: true, status: "hooks", approvalRelay: true, resume: true, steer: "enter", icon: "claude" },
+  codex: { coreId: "codex", name: "Codex", program: "codex", managedAccounts: true, status: "osc7501", approvalRelay: false, resume: true, steer: "enter", icon: "codex" },
+  grok: { coreId: "grok", name: "Grok", program: "grok", managedAccounts: false, status: "osc7501", approvalRelay: false, resume: false, steer: null, icon: null },
+  gemini: { coreId: "gemini", name: "Gemini CLI", program: "gemini", managedAccounts: false, status: "terminalActivity", approvalRelay: false, resume: false, steer: null, icon: null },
+  opencode: { coreId: "opencode", name: "OpenCode", program: "opencode", managedAccounts: false, status: "terminalActivity", approvalRelay: false, resume: false, steer: null, icon: null },
+  cursor: { coreId: "cursor", name: "Cursor Agent", program: "agent", managedAccounts: false, status: "terminalActivity", approvalRelay: false, resume: false, steer: null, icon: null },
+  copilot: { coreId: "copilot", name: "GitHub Copilot CLI", program: "copilot", managedAccounts: false, status: "terminalActivity", approvalRelay: false, resume: false, steer: null, icon: null },
 } as const satisfies Record<string, AgentEntry>;
 
 /** The short agent names the window uses. */

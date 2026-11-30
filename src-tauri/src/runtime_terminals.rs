@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
+use brachio_agent::StatusChannel;
 use brachio_core::status::AgentState;
 use brachio_pty::SessionId;
 use brachio_runtime::client::{Client, ClientError, Following};
@@ -208,7 +209,7 @@ impl RuntimeTerminals {
         key: String,
         launch: impl Future<Output = Result<Launch>>,
         channel: Channel<InvokeResponseBody>,
-        agent: bool,
+        agent: Option<StatusChannel>,
     ) -> Result<Option<(SessionId, bool)>> {
         let Some(current) = self.client().await? else {
             return Ok(None);
@@ -304,7 +305,7 @@ impl RuntimeTerminals {
         client: Client,
         reply: Reply,
         channel: Channel<InvokeResponseBody>,
-        agent: bool,
+        agent: Option<StatusChannel>,
         attached: bool,
     ) -> Result<Option<(SessionId, bool)>> {
         let ResponseResult::Success { session, .. } = reply.result else {
@@ -762,11 +763,11 @@ async fn pump(
     first: Reply,
     mut following: Following,
     channel: Channel<InvokeResponseBody>,
-    agent: bool,
+    agent: Option<StatusChannel>,
     forwarding: Arc<AtomicBool>,
 ) {
     let mut last_status = None;
-    let status = agent.then(|| TerminalStatus::new(channel.clone()));
+    let status = agent.and_then(|source| TerminalStatus::new(channel.clone(), source));
     let mut live = false;
     let mut next = Some(first);
     loop {

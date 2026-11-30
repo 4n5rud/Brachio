@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{AgentSpec, ResumeSupport};
+use crate::catalog::{AgentSpec, PromptMode, ResumeSupport, StatusChannel};
 
 /// A supported agent CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -14,6 +14,14 @@ pub enum AgentKind {
     Codex,
     /// xAI's Grok CLI (`grok`).
     Grok,
+    /// Google's Gemini CLI (`gemini`).
+    Gemini,
+    /// OpenCode (`opencode`).
+    Opencode,
+    /// Cursor Agent (`agent`).
+    Cursor,
+    /// GitHub Copilot CLI (`copilot`).
+    Copilot,
 }
 
 /// A program name and its argument vector. Never joined into a shell string.
@@ -33,6 +41,10 @@ impl AgentKind {
             Self::ClaudeCode => &crate::catalog::CLAUDE_CODE,
             Self::Codex => &crate::catalog::CODEX,
             Self::Grok => &crate::catalog::GROK,
+            Self::Gemini => &crate::catalog::GEMINI,
+            Self::Opencode => &crate::catalog::OPENCODE,
+            Self::Cursor => &crate::catalog::CURSOR,
+            Self::Copilot => &crate::catalog::COPILOT,
         }
     }
 
@@ -43,7 +55,16 @@ impl AgentKind {
     }
 
     /// Every supported agent, in display order.
-    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Grok];
+    pub const ALL: [Self; 7] = [
+        Self::ClaudeCode, Self::Codex, Self::Grok, Self::Gemini, Self::Opencode, Self::Cursor,
+        Self::Copilot,
+    ];
+
+    /// Uses the terminal for approvals and Brachio for activity and mail only.
+    #[must_use]
+    pub const fn observation_only(self) -> bool {
+        matches!(self.spec().status, StatusChannel::TerminalActivity)
+    }
 
     /// The executable name on `PATH`.
     #[must_use]
@@ -63,11 +84,20 @@ impl AgentKind {
     /// Interactive TUI that starts working on `prompt` right away.
     #[must_use]
     pub fn interactive_with_prompt(self, prompt: &str) -> Launch {
+        let mode = self.spec().prompt;
         let mut args = Vec::new();
-        if prompt.starts_with('-') {
-            args.push("--".to_owned());
+        match mode {
+            PromptMode::Option(flag) => args.push(format!("{flag}={prompt}")),
+            PromptMode::Positional | PromptMode::Subcommand(_) => {
+                if let PromptMode::Subcommand(name) = mode {
+                    args.push(name.to_owned());
+                }
+                if prompt.starts_with('-') {
+                    args.push("--".to_owned());
+                }
+                args.push(prompt.to_owned());
+            }
         }
-        args.push(prompt.to_owned());
         Launch {
             program: self.program(),
             args,
@@ -87,7 +117,7 @@ impl AgentKind {
     pub fn session_id_args(self, session_id: &str) -> Vec<String> {
         match self {
             Self::ClaudeCode => vec!["--session-id".to_owned(), session_id.to_owned()],
-            Self::Codex | Self::Grok => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
@@ -105,14 +135,14 @@ impl AgentKind {
         }
     }
 
-    /// Headless worker that emits one JSON event per line. Grok has no such mode in Brachio, so
-    /// it gets its interactive launch.
+    /// Headless worker that emits one JSON event per line, when supported.
+    /// Other agents use their interactive launch.
     #[must_use]
     pub fn structured(self, prompt: &str) -> Launch {
         let args: Vec<&str> = match self {
             Self::ClaudeCode => vec!["-p", prompt, "--output-format", "stream-json", "--verbose"],
             Self::Codex => vec!["exec", "--json", prompt],
-            Self::Grok => return self.interactive_with_prompt(prompt),
+            _ => return self.interactive_with_prompt(prompt),
         };
         Launch {
             program: self.program(),
@@ -127,7 +157,7 @@ mod tests {
 
     #[test]
     fn leading_dash_remains_part_of_the_positional_prompt() {
-        for kind in AgentKind::ALL {
+        for kind in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Grok] {
             assert_eq!(
                 kind.interactive_with_prompt("- summarize this").args,
                 ["--", "- summarize this"]
@@ -177,8 +207,8 @@ mod tests {
             assert_eq!(AgentKind::from_id(kind.spec().id), Some(kind));
         }
         let ids: Vec<_> = AgentKind::ALL.iter().map(|kind| kind.spec().id).collect();
-        assert_eq!(ids, ["claude_code", "codex", "grok"]);
-        assert_eq!(AgentKind::from_id("gemini"), None);
+        assert_eq!(ids, ["claude_code", "codex", "grok", "gemini", "opencode", "cursor", "copilot"]);
+        assert_eq!(AgentKind::from_id("unknown"), None);
     }
 
     #[test]
@@ -188,6 +218,24 @@ mod tests {
                 serde_json::to_string(&kind).expect("json"),
                 format!("\"{}\"", kind.spec().id)
             );
+        }
+    }
+
+    #[test]
+    fn observation_only_agents_use_interactive_prompt_arguments() {
+        for (id, program, args) in [
+            ("gemini", "gemini", vec!["--prompt-interactive=--help"]),
+            ("opencode", "opencode", vec!["--prompt=--help"]),
+            ("cursor", "agent", vec!["agent", "--", "--help"]),
+            ("copilot", "copilot", vec!["--interactive=--help"]),
+        ] {
+            let kind = AgentKind::from_id(id).expect("catalog entry");
+            let launch = kind.interactive_with_prompt("--help");
+            assert_eq!(launch.program, program);
+            assert_eq!(launch.args, args);
+            assert_eq!(kind.structured("--help"), launch);
+            assert!(!kind.spec().approval_relay);
+            assert!(kind.observation_only());
         }
     }
 

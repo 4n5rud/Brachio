@@ -9,6 +9,7 @@ import { FileRow } from "./FileRow";
 import { InspectorNote } from "./InspectorNote";
 import { InspectorSection } from "./InspectorSection";
 import { confirmDialog } from "./ui/ConfirmDialog";
+import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 
 const KIND_LABEL = {
@@ -28,17 +29,37 @@ export function TaskCheckpoints(props: {
   split: boolean;
   onSplit: (split: boolean) => void;
   onDraft: (text: string) => Promise<boolean>;
+  onFork?: (commit: string) => Promise<void>;
 }) {
-  const [points, { refetch, error: pointsError }] = createGuardedResource(
+  const [history, { refetch, error: pointsError }] = createGuardedResource(
     () => [props.taskId, checkpointRevision()] as const,
     ([id]) => listCheckpoints(id),
   );
+  const points = () => history()?.points;
+  const [forking, setForking] = createSignal(false);
   const [selected, setSelected] = createSignal<number>();
   const [diff, { error: diffError }] = createGuardedResource(
     () => { const number = selected(); return number === undefined ? undefined : ([props.taskId, number, checkpointRevision()] as const); },
     ([id, number]) => readCheckpointDiff(id, number),
   );
   const newestFirst = () => [...(points() ?? [])].reverse();
+
+  const fork = async (commit: string) => {
+    if (forking() || !props.onFork) return;
+    setForking(true);
+    try {
+      if (await confirmDialog({
+        title: t("checkpoints.fork"),
+        body: t("checkpoints.forkBody"),
+        confirmLabel: t("checkpoints.fork"),
+      })) await props.onFork(commit);
+    } catch (failure) {
+      pushToast({ tone: "error", title: t("checkpoints.forkFailed"), message: String(failure) });
+      await refetch();
+    } finally {
+      setForking(false);
+    }
+  };
 
   const restore = async (point: Checkpoint) => {
     const ok = await confirmDialog({
@@ -59,9 +80,15 @@ export function TaskCheckpoints(props: {
 
   return (
     <InspectorSection title={t("checkpoints.title")}
-      end={<IconButton size="sm" icon="refresh" label={t("inspector.refresh")} busy={points.loading} onClick={() => void refetch()} />}>
+      end={<>
+        <Show when={props.onFork && history()?.forkCommit}>
+          {(commit) => <Button size="sm" busy={forking()} disabled={history.loading}
+            onClick={() => void fork(commit())}>{t("checkpoints.fork")}</Button>}
+        </Show>
+        <IconButton size="sm" icon="refresh" label={t("inspector.refresh")} busy={history.loading} onClick={() => void refetch()} />
+      </>}>
       <Show when={pointsError()}><InspectorNote tone="error">{pointsError()}</InspectorNote></Show>
-      <Show when={!points.loading && !pointsError() && newestFirst().length === 0}>
+      <Show when={!history.loading && !pointsError() && newestFirst().length === 0}>
         <InspectorNote>{t("checkpoints.empty")}</InspectorNote>
       </Show>
       <For each={newestFirst()}>{(point) => (

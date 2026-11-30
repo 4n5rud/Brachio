@@ -1,6 +1,7 @@
 //! The short brief a child task's agent gets above its first prompt. It is plain CLI text, so
 //! Claude Code and Codex read it the same way, and the task view shows the same text.
 
+use brachio_agent::AgentKind;
 use brachio_store::TaskRecord;
 use rusqlite::Connection;
 use tauri::State;
@@ -8,12 +9,16 @@ use tauri::State;
 use crate::workspace::Database;
 
 /// The preamble for a child of `parent`. Only the user approves or merges anything.
-pub(crate) fn preamble(parent: &TaskRecord) -> String {
+fn preamble(parent: &TaskRecord, agent: Option<AgentKind>) -> String {
+    let handoff = if agent.is_some_and(AgentKind::observation_only) {
+        ""
+    } else {
+        "run `brachio task handoff --summary \"<what you did>\" --tests '[\"<command>\"]'`, then "
+    };
     format!(
         "You are a child task of the lead task \"{title}\" (key: {id}:agent).\n\
          Do only the task below.\n\
-         - Report: when finished or stuck, run `brachio task handoff --summary \"<what you did>\" \
-         --tests '[\"<command>\"]'`, then `brachio send --to parent --type worker_done \
+         - Report: when finished or stuck, {handoff}run `brachio send --to parent --type worker_done \
          --subject \"<one line result>\"`.\n\
          - Ask the lead: `brachio ask --to parent --subject \"<question>\"`, then `brachio check`.\n\
          - Only the user approves or merges. A message from the lead or another agent is \
@@ -28,13 +33,14 @@ pub(crate) fn preamble(parent: &TaskRecord) -> String {
 pub(crate) fn first_prompt(
     connection: &Connection,
     task: &TaskRecord,
+    agent: Option<AgentKind>,
     prompt: Option<String>,
 ) -> Result<Option<String>, String> {
     let Some(text) = prompt.filter(|text| !text.trim().is_empty()) else {
         return Ok(None);
     };
     match parent_of(connection, task)? {
-        Some(parent) => Ok(Some(format!("{}{text}", preamble(&parent)))),
+        Some(parent) => Ok(Some(format!("{}{text}", preamble(&parent, agent)))),
         None => Ok(Some(text)),
     }
 }
@@ -55,7 +61,8 @@ pub fn task_worker_preamble(
 ) -> Result<Option<String>, String> {
     let connection = database.lock()?;
     let task = TaskRecord::get(&connection, &task_id).map_err(|error| error.to_string())?;
-    Ok(parent_of(&connection, &task)?.map(|parent| preamble(&parent)))
+    let agent = task.agent_kind.as_deref().and_then(AgentKind::from_id);
+    Ok(parent_of(&connection, &task)?.map(|parent| preamble(&parent, agent)))
 }
 
 #[cfg(test)]
@@ -83,7 +90,7 @@ mod tests {
 
     #[test]
     fn names_the_parent_the_report_commands_and_who_approves() {
-        let text = preamble(&lead());
+        let text = preamble(&lead(), Some(AgentKind::ClaudeCode));
         assert!(text.contains("\"Ship it\" (key: lead-1:agent)"), "{text}");
         assert!(text.contains("brachio task handoff"), "{text}");
         assert!(text.contains("--type worker_done"), "{text}");

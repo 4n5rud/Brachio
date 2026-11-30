@@ -12,7 +12,7 @@ mod session_tokens;
 mod usage_scan;
 
 pub use agent_kind::{AgentKind, Launch};
-pub use catalog::{AgentSpec, ResumeSupport, StatusChannel};
+pub use catalog::{AgentSpec, PromptMode, ResumeSupport, StatusChannel};
 pub use codex_sessions::{
     codex_conversations, codex_conversations_in, codex_rollout_path, latest_codex_session,
     latest_session_in, rollout_in, CodexConversation,

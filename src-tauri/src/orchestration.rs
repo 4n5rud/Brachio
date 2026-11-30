@@ -20,7 +20,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::child_task_request::is_hidden_or_control;
-use crate::mailbox::agent_owner;
+use crate::mailbox::orchestration_owner;
 use crate::runtime_terminals::RuntimeTerminals;
 use crate::terminal::Terminals;
 use crate::workspace::{live_task_terminals, CreatedTask, Database};
@@ -267,7 +267,7 @@ pub fn prepare_handoff(
     summary: &str,
     tests: &[String],
 ) -> Result<PreparedHandoff, String> {
-    let child = agent_owner(connection, key)?;
+    let child = orchestration_owner(connection, key)?;
     let lead_id = child
         .parent_task_id
         .clone()

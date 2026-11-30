@@ -82,9 +82,10 @@ export function NewTaskDialog(props: {
   const [prompt, setPrompt] = createSignal("");
   const [title, setTitle] = createSignal("");
   const [agent, setAgent] = createSignal<AgentKind>("claude");
+  const managedAccounts = () => AGENT_CATALOG[agent()].managedAccounts;
   const [accountId, setAccountId] = createSignal("builtin");
   const [accounts, { refetch: refetchAccounts }] = createResource(
-    () => agent() === "grok" ? false : CORE_AGENT[agent()],
+    () => !managedAccounts() ? false : CORE_AGENT[agent()],
     (kind) => listAgentAccounts(kind),
   );
   const accountChoices = () => accounts.error ? undefined : accounts();
@@ -182,7 +183,7 @@ export function NewTaskDialog(props: {
 
   const finalTitle = () => title().trim() || titleFromPrompt(prompt());
   const canCreate = () => !busy() && !confirmingClose() && finalTitle() !== "" &&
-    (agent() === "grok" || (!accounts.loading && !accounts.error));
+    (!managedAccounts() || (!accounts.loading && !accounts.error));
   const requestClose = async () => {
     if (busy() || confirmingClose()) return;
     if (!prompt().trim() && !title().trim() && !base().trim() && agent() === "claude" && !conversationId() && !compare()) {
@@ -220,7 +221,7 @@ export function NewTaskDialog(props: {
         codexConversationId: agent() === "codex" && conversationId() && !comparing() ? conversationId() : undefined,
         compare: comparing() || undefined, requestId,
         background: background || undefined,
-        accountId: agent() === "grok" ? undefined : accountId(),
+        accountId: !managedAccounts() ? undefined : accountId(),
         profile: profileChoices().some((item) => item.name === profile()) ? profile() : undefined });
     } catch (failure) {
       setError(String(failure));
@@ -354,7 +355,7 @@ export function NewTaskDialog(props: {
           <For each={accountChoices() ?? []}>{(account) => <option value={accountSelection(account)}>{accountLabel(account)}</option>}</For>
         </Select>
       </Show>
-      <Show when={agent() !== "grok" && accountChoices()}>
+      <Show when={managedAccounts() && accountChoices()}>
         <p class="form-hint">{accountLabel(accountChoices()?.find((account) => accountSelection(account) === accountId()) ?? { id: null, name: "" })}</p>
         <p class="form-hint">{t("settings.accountQuotaHint")}</p>
       </Show>

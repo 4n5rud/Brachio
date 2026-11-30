@@ -10,7 +10,6 @@ use brachio_store::{RepoRecord, TaskRecord};
 use rusqlite::Connection;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use crate::mailbox::agent_owner;
 use crate::workspace::{self, CreateTaskRequest, Database, TaskWorktreeLocks};
 
 /// Tells the interface a task was created at an agent's request. The payload is a
@@ -58,12 +57,8 @@ pub trait ChildTasks: Send + Sync {
 }
 
 fn agent_kind(name: &str) -> Result<AgentKind, String> {
-    match name {
-        "claude" => Ok(AgentKind::ClaudeCode),
-        "codex" => Ok(AgentKind::Codex),
-        "grok" => Ok(AgentKind::Grok),
-        _ => Err("The agent must be claude, codex or grok.".to_owned()),
-    }
+    let id = if name == "claude" { "claude_code" } else { name };
+    AgentKind::from_id(id).ok_or_else(|| format!("Unknown agent: {name}"))
 }
 
 pub(crate) fn is_hidden_or_control(character: char) -> bool {
@@ -84,7 +79,7 @@ pub fn check_request(
     connection: &Connection,
     request: &ChildRequest,
 ) -> Result<TaskRecord, String> {
-    let lead = agent_owner(connection, &request.key)?;
+    let lead = crate::mailbox::orchestration_owner(connection, &request.key)?;
     if lead.parent_task_id.is_some() {
         return Err("A task that was created from another task cannot create tasks.".to_owned());
     }

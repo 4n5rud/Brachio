@@ -1,6 +1,6 @@
 //! Restore points: file-only snapshots of a task's worktree, kept as hidden commits under
-//! `refs/brachio/checkpoints/<task>/<n>`. A snapshot is built in a throwaway index, so the
-//! user's branch, index and HEAD are never touched.
+//! `refs/brachio/checkpoints/<task>/<n>`. The `completed` ref pins the most recent finished
+//! turn's snapshot. A throwaway index leaves the user's branch, index and HEAD untouched.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -182,6 +182,7 @@ fn parse_row(line: &str, pattern: &str) -> Option<Checkpoint> {
 
 struct Taken {
     number: u32,
+    commit: String,
     tree: String,
     created: Option<Checkpoint>,
 }
@@ -197,8 +198,30 @@ pub fn capture_checkpoint(
     kind: CaptureKind,
 ) -> Result<Option<Checkpoint>, GitError> {
     let taken = take(git, task_id, kind)?;
+    if kind == CaptureKind::TurnEnd {
+        let reference = format!("{}/completed", ref_prefix(task_id)?);
+        git.run(&["update-ref", &reference, &taken.commit])?;
+    }
     prune_to(git, task_id, MAX_CHECKPOINTS)?;
     Ok(taken.created)
+}
+
+/// Gets the exact snapshot commit of the last completed turn, even if that turn left files
+/// unchanged. Older tasks fall back to the newest recorded turn-end snapshot.
+///
+/// # Errors
+/// Fails when the task id is invalid or git fails.
+pub fn latest_completed_checkpoint(git: &Git, task_id: &str) -> Result<Option<String>, GitError> {
+    let reference = format!("{}/completed", ref_prefix(task_id)?);
+    let pinned = git.run(&["for-each-ref", "--format=%(objectname)", &reference])?;
+    if !pinned.is_empty() {
+        return Ok(Some(pinned));
+    }
+    Ok(list_checkpoints(git, task_id)?
+        .into_iter()
+        .rev()
+        .find(|point| point.kind == CaptureKind::TurnEnd.code())
+        .map(|point| point.commit))
 }
 
 fn take(git: &Git, task_id: &str, kind: CaptureKind) -> Result<Taken, GitError> {
@@ -208,15 +231,23 @@ fn take(git: &Git, task_id: &str, kind: CaptureKind) -> Result<Taken, GitError> 
     let indexed = index.git(git);
     indexed.run(&["add", "-A", "--", "."])?;
     let tree = indexed.run(&["write-tree"])?;
+    let head = git.run(&["rev-parse", "HEAD"])?;
 
     let latest = existing.last();
     let latest_tree = latest
         .map(|checkpoint| git.run(&["rev-parse", &format!("{}^{{tree}}", checkpoint.commit)]))
         .transpose()?;
     if let (Some(latest), Some(latest_tree)) = (latest, &latest_tree) {
-        if *latest_tree == tree {
+        // A turn can commit files already present in the previous snapshot. Keep the new
+        // history in this case so a fork also inherits those commits.
+        let same_files = *latest_tree == tree;
+        let same_history = !same_files
+            || kind != CaptureKind::TurnEnd
+            || git.run(&["show", "-s", "--format=%P", &latest.commit])? == head;
+        if same_files && same_history {
             return Ok(Taken {
                 number: latest.number,
+                commit: latest.commit.clone(),
                 tree,
                 created: None,
             });
@@ -236,6 +267,8 @@ fn take(git: &Git, task_id: &str, kind: CaptureKind) -> Result<Taken, GitError> 
         "commit.gpgsign=false",
         "commit-tree",
         &tree,
+        "-p",
+        &head,
         "-m",
         &subject,
     ])?;
@@ -248,6 +281,7 @@ fn take(git: &Git, task_id: &str, kind: CaptureKind) -> Result<Taken, GitError> 
         .unwrap_or(0);
     Ok(Taken {
         number,
+        commit: commit.clone(),
         tree,
         created: Some(Checkpoint {
             number,
@@ -306,7 +340,9 @@ fn delete_refs(
 pub fn delete_checkpoints(git: &Git, task_id: &str) -> Result<(), GitError> {
     let prefix = ref_prefix(task_id)?;
     let all = list_checkpoints(git, task_id)?;
-    delete_refs(git, &prefix, all.iter().map(|c| c.number))
+    delete_refs(git, &prefix, all.iter().map(|c| c.number))?;
+    git.run(&["update-ref", "-d", &format!("{prefix}/completed")])
+        .map(drop)
 }
 
 /// The change one restore point made over the one before it.
