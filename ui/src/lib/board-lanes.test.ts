@@ -18,6 +18,12 @@ describe("laneOf", () => {
     expect(laneOf(working, report({}))).toBe("ready");
   });
 
+  it("does not call a stale answer, or one for another commit than the local one, ready to merge", () => {
+    expect(laneOf(working, { ...report({}), error: "offline" })).toBe("review");
+    expect(laneOf(working, { ...report({}), headMatchesLocal: false })).toBe("review");
+    expect(laneOf(working, { ...report({}), headMatchesLocal: true })).toBe("ready");
+  });
+
   it("keeps a pull request with running checks in review", () => {
     expect(laneOf(working, report({ checks: { overall: "pending", passing: 0, failing: 0, pending: 1, skipped: 0 } }))).toBe("review");
   });
