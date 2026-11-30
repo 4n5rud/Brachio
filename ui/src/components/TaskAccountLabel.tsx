@@ -15,7 +15,7 @@ export function TaskAccountLabel(props: { taskId: string; onSettings?: () => voi
   return <Show when={account()}>{(info) =>
     <button type="button" class="task-header-branch" onClick={() => props.onSettings?.()}
       title={info().source === "removed" ? t("settings.accountRemovedHint") : t("settings.accountManage")}>
-      {label(info())}
+      <span class="task-header-branch-name">{label(info())}</span>
     </button>
   }</Show>;
 }

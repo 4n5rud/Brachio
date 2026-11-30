@@ -159,3 +159,7 @@
 .task-header-branch:hover {
   color: var(--color-text-2);
 }
+.task-header-branch-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
