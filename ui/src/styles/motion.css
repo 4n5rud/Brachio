@@ -83,9 +83,7 @@
   animation: bar-in var(--duration-slow) var(--ease-out);
 }
 
-/* #691 New task rows, status glyph changes and finished button actions.
-   Panel collapse is not animated: the sidebar and inspector are unmounted when closed and the grid
-   changes its column count, so the width has nothing to move between. */
+/* #691 New task rows, status glyph changes and finished button actions. */
 @keyframes row-in {
   from {
     opacity: 0;
@@ -142,6 +140,23 @@
 /* #691 The icon swap has no animation to switch off, only a transition. */
 @media (prefers-reduced-motion: reduce) {
   .icon-swap > * {
+    transition: none;
+  }
+}
+
+/* #696 Panel collapse. The sidebar and inspector columns shrink to zero width and back; the open factors
+   behind their widths are registered in app.css so they can be interpolated. Nothing moves while a resizer is
+   dragged, and the terminal waits for the last transitionend before it fits. */
+.layout {
+  transition:
+    --sidebar-open var(--duration-slow) var(--ease-out),
+    --inspector-open var(--duration-slow) var(--ease-out);
+}
+.layout-resizing {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .layout {
     transition: none;
   }
 }

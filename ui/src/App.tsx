@@ -87,6 +87,8 @@ import { RecentTasksSwitcher } from "./components/RecentTasksSwitcher";
 import { firstSwitchIndex, recentTasks, stepSwitchIndex, touchRecent } from "./lib/recent-tasks";
 import { isNewTabShortcut, isNewTaskShortcut, isSettingsShortcut, isShortcutListShortcut, isQuickOpenShortcut, panelToggleShortcut, recentTasksShortcut, taskNumberShortcut, isNextAttentionShortcut, RECENT_TASKS_KEYS, RECENT_TASKS_TERMINAL_KEYS, NEW_TASK_KEYS, SETTINGS_KEYS, SHORTCUT_LIST_KEYS } from "./lib/shortcut";
 import { PanelResizer } from "./components/PanelResizer";
+import { CollapsiblePanel } from "./components/CollapsiblePanel";
+import { trackPanelMotion } from "./lib/panel-motion";
 import { clampPanelWidth, loadInspectorWidth, loadSidebarWidth, saveInspectorWidth, saveSidebarWidth } from "./lib/panel-widths";
 import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen } from "./lib/panel-visibility";
 import { statusTone, type AgentState } from "./lib/status";
@@ -143,6 +145,8 @@ export function App() {
   onCleanup(() => narrowQuery.removeEventListener("change", closeWhenNarrow));
   const toggleSidebar = () => setSidebarOpen((open) => { saveSidebarOpen(!open); return !open; });
   const [inspectorWide, setInspectorWide] = createSignal(false);
+  // True while a resizer is dragged; the columns then follow the pointer without the collapse transition.
+  const [resizing, setResizing] = createSignal(false);
   const [windowWidth, setWindowWidth] = createSignal(window.innerWidth);
   const trackWindowWidth = () => setWindowWidth(window.innerWidth);
   window.addEventListener("resize", trackWindowWidth);
@@ -1593,19 +1597,20 @@ export function App() {
           <Board tasks={rows()} repos={repos()} now={now()} onOpen={open} />
         </main>
       </Show>
-      <main class="layout" style={panelWidthStyle()} classList={{
+      <main class="layout" ref={(layout) => onCleanup(trackPanelMotion(layout))} style={panelWidthStyle()} classList={{
         "layout-no-inspector": !selected() || !inspectorOpen(),
         "layout-inspector-wide": inspectorWide() && inspectorWidth() === undefined && !!selected() && inspectorOpen(),
         "layout-no-sidebar": !sidebarOpen(),
+        "layout-resizing": resizing(),
         "view-hidden": view() !== "tasks",
       }}>
         <Show when={sidebarOpen() && view() === "tasks"}>
-          <PanelResizer panel="sidebar" onResize={(width) => resizePanel("sidebar", width)} onCommit={commitPanelWidths} />
+          <PanelResizer panel="sidebar" onResize={(width) => resizePanel("sidebar", width)} onCommit={commitPanelWidths} onDragChange={setResizing} />
         </Show>
         <Show when={!!selected() && inspectorOpen() && view() === "tasks"}>
-          <PanelResizer panel="inspector" onResize={(width) => resizePanel("inspector", width)} onCommit={commitPanelWidths} />
+          <PanelResizer panel="inspector" onResize={(width) => resizePanel("inspector", width)} onCommit={commitPanelWidths} onDragChange={setResizing} />
         </Show>
-        <Show when={sidebarOpen()}>
+        <CollapsiblePanel side="sidebar" open={sidebarOpen()}>
         <TaskList
           tasks={rows()}
           repos={repos()}
@@ -1637,7 +1642,7 @@ export function App() {
           finishedUnread={(id) => unreadFinish().has(id)}
           now={now()}
         />
-        </Show>
+        </CollapsiblePanel>
         <Show when={heldHere() ? selected() : undefined}>
           {(task) => (
             <main class="task-view task-held">
@@ -1693,9 +1698,10 @@ export function App() {
             />
           )}
         </Show>
-        <Show when={selected()} fallback={noTask()}>
-          {(task) => (
-            <Show when={inspectorOpen()}>
+        <Show when={!selected()}>{noTask()}</Show>
+        <CollapsiblePanel side="inspector" open={!!selected() && inspectorOpen()}>
+          <Show when={selected()}>
+            {(task) => (
               <Inspector
                 task={task()}
                 isGit={repos().find((item) => item.id === task().repoId)?.isGit !== false}
@@ -1704,9 +1710,9 @@ export function App() {
                 onDiffTotals={recordDiffTotals}
                 onWide={setInspectorWide}
               />
-            </Show>
-          )}
-        </Show>
+            )}
+          </Show>
+        </CollapsiblePanel>
       </main>
       <Show when={folderOverWindow()}><DropVeil /></Show>
       <StatusBar tokenRows={tokenRows()} sessions={inTauri ? openIds().length : tasks().length} onAgentSettings={() => openSettings("agents")}

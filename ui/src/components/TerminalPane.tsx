@@ -36,6 +36,7 @@ import { createEarlyOutput, EARLY_OUTPUT_MAX_BYTES } from "../lib/early-output";
 import { silenceDeviceAttributes } from "../lib/terminal-queries";
 import { keepHangulSyllables } from "../lib/hangul-input";
 import { requestSelectionSend } from "../lib/selection-send";
+import { panelsMoving } from "../lib/panel-motion";
 
 /** What to run. Without it the pane stays an empty terminal. */
 export interface TerminalSession {
@@ -808,7 +809,17 @@ export function TerminalPane(props: {
       ));
     });
 
-    const observer = new ResizeObserver(fitVisible);
+    // While a side panel slides the host changes size on every frame; it is fitted once, after the slide.
+    let fitAfterMotion = false;
+    const observer = new ResizeObserver(() => {
+      if (panelsMoving()) fitAfterMotion = true;
+      else fitVisible();
+    });
+    createEffect(() => {
+      if (panelsMoving() || !fitAfterMotion) return;
+      fitAfterMotion = false;
+      fitVisible();
+    });
     observer.observe(host);
     onCleanup(() => {
       disposed = true;
