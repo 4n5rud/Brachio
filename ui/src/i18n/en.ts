@@ -448,6 +448,7 @@ export const en = {
   "handoff.text": "Summary",
   "handoff.send": "Send to mailbox",
   "handoff.draft": "Insert as draft",
+  "handoff.retry": "Try again",
   "rename.save": "Save",
   "rename.tabHint": "Leave empty to use the automatic name.",
   "tabMenu.label": "Tab actions",

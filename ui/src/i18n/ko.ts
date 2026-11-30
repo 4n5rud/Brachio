@@ -450,6 +450,7 @@ export const ko: Messages = {
   "handoff.text": "요약",
   "handoff.send": "메일함으로 보내기",
   "handoff.draft": "초안으로 넣기",
+  "handoff.retry": "다시 시도",
   "rename.save": "저장",
   "rename.tabHint": "비워 두면 자동 이름을 씁니다.",
   "tabMenu.label": "탭 작업",

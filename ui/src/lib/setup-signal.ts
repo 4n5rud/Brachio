@@ -38,6 +38,14 @@ export function wrapSetupCommand(kind: ShellKind, command: string, nonce: string
   if (marker === "") return command;
   const trimmed = command.trimEnd();
   if (kind === "cmd") return `${trimmed} & ${marker}`;
+  // A comment would swallow a same-line marker. Closing a block on the next line avoids parsing quotes,
+  // and the shell still reads the whole block before the command can consume typed input.
+  if (trimmed.includes("#")) {
+    if (kind === "powershell") return `if ($true) { ${trimmed}\r}; ${marker}`;
+    // A block holding only a comment is a syntax error.
+    const empty = trimmed.trimStart().startsWith("#") ? ":; " : "";
+    return `{ ${empty}${trimmed}\r}; ${marker}`;
+  }
   // A trailing `&` or `;` already ends the command; adding another `;` would be a syntax error.
   const separator = /[&;]$/.test(trimmed) ? " " : "; ";
   return `${trimmed}${separator}${marker}`;
