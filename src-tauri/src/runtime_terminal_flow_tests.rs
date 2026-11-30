@@ -163,6 +163,11 @@ fn runtime_executable() -> PathBuf {
     if let Some(path) = std::env::var_os(OLD_RUNTIME_VARIABLE) {
         return PathBuf::from(path);
     }
+    built_runtime_executable()
+}
+
+/// The runtime built from this tree, whatever older one the tests are pointed at.
+fn built_runtime_executable() -> PathBuf {
     let name = format!("brachio-runtime{}", std::env::consts::EXE_SUFFIX);
     let beside = std::env::current_exe()
         .expect("test executable")
@@ -715,4 +720,110 @@ async fn a_launch_the_runtime_finished_before_the_app_noticed_is_adopted_not_rep
         pending_launch(key).expect("read").is_none(),
         "the record is settled"
     );
+}
+
+/// Ends the old runtime a test started by hand, also when the test fails.
+#[cfg(unix)]
+struct PreviousGeneration(Child);
+
+#[cfg(unix)]
+impl Drop for PreviousGeneration {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The update as a person meets it: the agent keeps running in the runtime of the previous
+/// generation, which listens under its own name. The app finds it by that name, starts the runtime
+/// of the current generation beside it, and a click on the task attaches to the old one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_full_screen_in_the_previous_generations_runtime_is_redrawn_after_the_update() {
+    redraw_from_previous_generation("generation1:agent", false).await;
+}
+
+/// The same while the program keeps redrawing, as an agent in the middle of a turn does.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_busy_full_screen_in_the_previous_generations_runtime_is_redrawn_after_the_update() {
+    redraw_from_previous_generation("generation2:agent", true).await;
+}
+
+#[cfg(unix)]
+async fn redraw_from_previous_generation(key: &str, busy: bool) {
+    let world = World::start().await;
+    std::env::remove_var("BRACHIO_RUNTIME_ENDPOINT");
+    std::env::set_var("BRACHIO_RUNTIME_EXECUTABLE", built_runtime_executable());
+    let endpoints = crate::runtime_client::own_endpoints();
+    let (current, previous) = (endpoints[0].clone(), endpoints[1].clone());
+
+    let _old = PreviousGeneration(
+        Command::new(&world.executable)
+            .args(["--pipe", &previous, "--state-dir"])
+            .arg(world.folder.path().join("previous-state"))
+            .arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the previous generation's runtime"),
+    );
+    let old_client = Client::new(&previous);
+    eventually("the previous runtime to answer", || async {
+        old_client.call(Action::Hello).await.is_ok()
+    })
+    .await;
+    let mut program = full_screen_launch(&world, Ending::Settled);
+    if busy {
+        program.args = vec![
+            "-c".to_owned(),
+            "printf '\\033[?1049h\\033[H\\033[2Jbrachio-full-screen-ready'; \
+             while :; do printf '\\033[2;1H%01000d' 1; done & exec cat"
+                .to_owned(),
+        ];
+    }
+    old_client
+        .call(Action::Launch {
+            key: key.to_owned(),
+            cwd: program.cwd,
+            program: program.program,
+            args: program.args,
+            env: program.env,
+            rows: 50,
+            cols: 179,
+        })
+        .await
+        .expect("the previous runtime launches the program");
+
+    let terminals = RuntimeTerminals::default();
+    let window = Window::default();
+    let (id, attached) = terminals
+        .open(
+            key.to_owned(),
+            std::future::ready(Err(anyhow::anyhow!("a live program is not started again"))),
+            window.channel(),
+            true,
+        )
+        .await
+        .expect("attach to the previous runtime")
+        .expect("the runtime is used");
+    assert!(attached);
+    window.shows_eventually("brachio-full-screen-ready").await;
+    if busy {
+        // The program's own redrawing keeps arriving after the frame.
+        let drawn = window.entries().len();
+        eventually("output after the frame", || async {
+            window.entries().len() > drawn + 2
+        })
+        .await;
+    } else {
+        terminals
+            .write(id, "brachio-typed-after\n".to_owned())
+            .await
+            .expect("hosted")
+            .expect("write");
+        window.shows_eventually("brachio-typed-after").await;
+    }
+    let _ = Client::new(&current).call(Action::Drain).await;
 }
