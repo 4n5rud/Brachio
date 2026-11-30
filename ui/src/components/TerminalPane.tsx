@@ -118,6 +118,10 @@ const SIGN_IN: Record<AgentKind, { name: string; command: string }> = {
   claude_code: { name: "Claude Code", command: "claude auth login" },
   codex: { name: "Codex", command: "codex login" },
   grok: { name: "Grok", command: "grok" },
+  gemini: { name: "Gemini", command: "gemini" },
+  opencode: { name: "OpenCode", command: "opencode" },
+  cursor: { name: "Cursor", command: "agent login" },
+  copilot: { name: "Copilot", command: "copilot" },
 };
 
 const cssVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

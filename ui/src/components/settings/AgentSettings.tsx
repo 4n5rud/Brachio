@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { For, Show, createEffect, createResource, createSignal, untrack, type JSX } from "solid-js";
 import { locale, t, type MessageKey } from "../../i18n";
+import { hasAccounts } from "../../lib/agent-catalog";
 import { cachedAgentReading, invalidateAgentReadings, readAgentReading } from "../../lib/agent-readings";
 import { refreshAgentUsage } from "../../lib/agent-usage";
 import { useAsyncAction } from "../../lib/async-action";
@@ -72,7 +73,7 @@ function claudeRows(quota: ClaudeQuota): UsageRow[] {
 function AgentAccounts(props: { agent: InstalledAgent }) {
   const kind = props.agent.kind;
   const [accounts, { refetch: refetchAccounts }] = createResource(
-    () => kind !== "grok",
+    () => hasAccounts(kind),
     async () => listAgentAccounts(kind),
   );
   const list = (): readonly SavedAgentAccount[] | undefined => accounts.error ? undefined : accounts();
@@ -157,7 +158,7 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
     return { id: account.id, name: accountName(account), system: account.id === null, isDefault: account === defaultAccount(), state, signingIn: signingIn() === key };
   });
   const headerState = (): AccountState => {
-    if (kind === "grok") return { state: "ownTerminal" };
+    if (!hasAccounts(kind)) return { state: "ownTerminal" };
     if (accounts.error) return { state: "error", message: String(accounts.error) };
     return rows()?.find((row) => row.isDefault)?.state ?? { state: "checking" };
   };
@@ -215,7 +216,7 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
   return (
     <AgentCard kind={kind} version={props.agent.version} path={props.agent.path}
       account={headerState()}
-      accounts={kind === "grok" ? undefined : rows()} accountsError={accounts.error ? String(accounts.error) : undefined}
+      accounts={!hasAccounts(kind) ? undefined : rows()} accountsError={accounts.error ? String(accounts.error) : undefined}
       busy={busy()} error={error()}
       usageChoice={usageKey()} onUsageChoice={setUsagePick}
       usage={usageKey() && !usage.loading ? usage()?.rows : undefined}

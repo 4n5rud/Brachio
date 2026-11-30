@@ -125,7 +125,11 @@ fn check_args(agent: AgentKind, args: &[String]) -> Result<(), ProfileError> {
     let (plain, numeric): (&[&str], &[&str]) = match agent {
         AgentKind::ClaudeCode => (&["--verbose"], &["--max-turns"]),
         AgentKind::Codex => (&["--search"], &[]),
-        AgentKind::Grok => (&[], &[]),
+        AgentKind::Grok
+        | AgentKind::Gemini
+        | AgentKind::OpenCode
+        | AgentKind::Cursor
+        | AgentKind::Copilot => (&[], &[]),
     };
     if args.len() > MAX_ARGS {
         return Err(ProfileError::Refused(format!(
@@ -212,14 +216,15 @@ fn check(name: &str, raw: RawProfile) -> Result<AgentProfile, ProfileError> {
     }
     let agent = AgentKind::from_id(&raw.agent).ok_or_else(|| {
         ProfileError::Refused(format!(
-            "unknown agent {:?}; use claude_code, codex or grok",
+            "unknown agent {:?}; use claude_code, codex, grok, gemini, opencode, cursor or copilot",
             raw.agent
         ))
     })?;
-    if agent == AgentKind::Grok && raw.model.is_some() {
-        return Err(ProfileError::Refused(
-            "a Grok profile cannot set a model yet".to_owned(),
-        ));
+    if !matches!(agent, AgentKind::ClaudeCode | AgentKind::Codex) && raw.model.is_some() {
+        return Err(ProfileError::Refused(format!(
+            "a {} profile cannot set a model yet",
+            agent.spec().name
+        )));
     }
     if let Some(model) = &raw.model {
         let valid = !model.is_empty()
@@ -334,7 +339,7 @@ mod tests {
         assert!(one("[profiles.p]\nagent = \"codex\"\nenv = { PATH = \"/x\" }\n").is_err());
         assert!(one("[profiles.p]\nagent = \"codex\"\nenv = { BRACHIO_PORT = \"1\" }\n").is_err());
         assert!(one("[profiles.p]\nagent = \"codex\"\nenv = { A = \"--yolo\" }\n").is_err());
-        assert!(one("[profiles.p]\nagent = \"gemini\"\n").is_err());
+        assert!(one("[profiles.p]\nagent = \"unknown\"\n").is_err());
         assert!(one("[profiles.p]\nagent = \"codex\"\nsandbox = \"off\"\n").is_err());
     }
 

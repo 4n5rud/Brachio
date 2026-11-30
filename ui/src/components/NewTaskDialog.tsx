@@ -10,7 +10,7 @@ import { AddProjectItems } from "./AddProjectItems";
 import { Icon } from "./Icon";
 import { filterProjects, projectSubline, type AddProjectKind, type ProjectChoice } from "../lib/project-choices";
 import { t } from "../i18n";
-import { AGENT_CATALOG, AGENT_KINDS } from "../lib/agent-catalog";
+import { AGENT_CATALOG, AGENT_KINDS, hasAccounts } from "../lib/agent-catalog";
 import { AGENT_NAME, type AgentKind, type TaskRow } from "../lib/tasks";
 import { profileLabel, profilesFor, repoProfiles } from "../lib/agent-profiles";
 import { CORE_AGENT, detectAgents } from "../lib/terminal";
@@ -84,7 +84,7 @@ export function NewTaskDialog(props: {
   const [agent, setAgent] = createSignal<AgentKind>("claude");
   const [accountId, setAccountId] = createSignal("builtin");
   const [accounts, { refetch: refetchAccounts }] = createResource(
-    () => agent() === "grok" ? false : CORE_AGENT[agent()],
+    () => hasAccounts(CORE_AGENT[agent()]) ? CORE_AGENT[agent()] : false,
     (kind) => listAgentAccounts(kind),
   );
   const accountChoices = () => accounts.error ? undefined : accounts();
@@ -182,7 +182,7 @@ export function NewTaskDialog(props: {
 
   const finalTitle = () => title().trim() || titleFromPrompt(prompt());
   const canCreate = () => !busy() && !confirmingClose() && finalTitle() !== "" &&
-    (agent() === "grok" || (!accounts.loading && !accounts.error));
+    (!hasAccounts(CORE_AGENT[agent()]) || (!accounts.loading && !accounts.error));
   const requestClose = async () => {
     if (busy() || confirmingClose()) return;
     if (!prompt().trim() && !title().trim() && !base().trim() && agent() === "claude" && !conversationId() && !compare()) {
@@ -220,7 +220,7 @@ export function NewTaskDialog(props: {
         codexConversationId: agent() === "codex" && conversationId() && !comparing() ? conversationId() : undefined,
         compare: comparing() || undefined, requestId,
         background: background || undefined,
-        accountId: agent() === "grok" ? undefined : accountId(),
+        accountId: !hasAccounts(CORE_AGENT[agent()]) ? undefined : accountId(),
         profile: profileChoices().some((item) => item.name === profile()) ? profile() : undefined });
     } catch (failure) {
       setError(String(failure));
@@ -354,7 +354,7 @@ export function NewTaskDialog(props: {
           <For each={accountChoices() ?? []}>{(account) => <option value={accountSelection(account)}>{accountLabel(account)}</option>}</For>
         </Select>
       </Show>
-      <Show when={agent() !== "grok" && accountChoices()}>
+      <Show when={hasAccounts(CORE_AGENT[agent()]) && accountChoices()}>
         <p class="form-hint">{accountLabel(accountChoices()?.find((account) => accountSelection(account) === accountId()) ?? { id: null, name: "" })}</p>
         <p class="form-hint">{t("settings.accountQuotaHint")}</p>
       </Show>

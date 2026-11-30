@@ -22,7 +22,11 @@ pub const fn config_variable(kind: AgentKind) -> Option<&'static str> {
     match kind {
         AgentKind::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
         AgentKind::Codex => Some("CODEX_HOME"),
-        AgentKind::Grok => None,
+        AgentKind::Grok
+        | AgentKind::Gemini
+        | AgentKind::OpenCode
+        | AgentKind::Cursor
+        | AgentKind::Copilot => None,
     }
 }
 
@@ -90,7 +94,11 @@ pub fn account_environment(
             "CODEX_ACCESS_TOKEN",
             "OPENAI_IDENTITY_TOKEN_FILE",
         ],
-        AgentKind::Grok => &[],
+        AgentKind::Grok
+        | AgentKind::Gemini
+        | AgentKind::OpenCode
+        | AgentKind::Cursor
+        | AgentKind::Copilot => &[],
     };
     let mut environment = vec![(variable.to_owned(), folder.to_string_lossy().into_owned())];
     environment.extend(
