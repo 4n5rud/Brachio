@@ -45,19 +45,21 @@ impl Runtime {
     /// Write the screen of every shell that changed since the last write.
     pub(crate) fn persist(&self) {
         let Some(journal) = &self.journal else { return };
-        // Only a session that changed since its last save has its screen formatted, and the
-        // sessions lock is not held while writing to disk.
-        let (records, mut saved) = {
+        // `saved` orders journal writes and is held across them, so it is only ever taken without
+        // the sessions lock: no request holding that lock waits for the disk.
+        let Ok(mut saved) = lock(&self.saved) else {
+            return;
+        };
+        self.save_ended(journal, &mut saved);
+        // Only a session that changed since its last save has its screen formatted.
+        let records: Vec<(SessionRecord, ScreenMark)> = {
             let Ok(sessions) = lock(&self.sessions) else {
-                return;
-            };
-            let Ok(saved) = lock(&self.saved) else {
                 return;
             };
             let Ok(stopped) = lock(&self.stopped) else {
                 return;
             };
-            let records: Vec<(SessionRecord, ScreenMark)> = sessions
+            sessions
                 .iter()
                 .filter(|(key, _)| !stopped.contains(key.as_str()))
                 .filter(|(key, session)| {
@@ -66,15 +68,29 @@ impl Runtime {
                         .is_ok_and(|mark| saved.get(key.as_str()) != Some(&mark))
                 })
                 .filter_map(|(key, session)| session.record(key, &self.instance).ok())
-                .collect();
-            // Retain save ordering across the unlocked disk write. A stop or exit may take
-            // the sessions lock now, but it must update the journal after this snapshot.
-            (records, saved)
+                .collect()
         };
         for (record, mark) in records {
             if saved.get(&record.key) != Some(&mark) && journal.save(&record).is_ok() {
                 saved.insert(record.key, mark);
             }
+        }
+    }
+
+    /// Write the last screen of every program that ended since the previous pass.
+    fn save_ended(&self, journal: &Journal, saved: &mut HashMap<String, ScreenMark>) {
+        let Ok(ended) = lock(&self.ended).map(|mut ended| std::mem::take(&mut *ended)) else {
+            return;
+        };
+        for key in ended {
+            // Gone from `lost` when it was forgotten or its key was started again.
+            let Ok(Some(record)) = lock(&self.lost).map(|lost| lost.get(&key).cloned()) else {
+                continue;
+            };
+            if let Err(error) = journal.save(&record) {
+                eprintln!("cannot keep the last screen of {key}: {error}");
+            }
+            saved.remove(&key);
         }
     }
 
@@ -112,21 +128,18 @@ impl Runtime {
         Ok(())
     }
 
-    /// A shell that ended by itself keeps its last screen, unless the user stopped it.
+    /// A shell that ended by itself keeps its last screen, unless the user stopped it. Runs under
+    /// the sessions lock, so the next [`Runtime::persist`] writes it to disk.
     fn keep_ended(&self, key: &str, session: &Session) -> Result<()> {
         if lock(&self.stopped)?.remove(key) {
             return Ok(());
         }
         let (mut record, _) = session.record(key, &self.instance)?;
         record.exited = true;
-        {
-            let mut saved = lock(&self.saved)?;
-            if let Some(journal) = &self.journal {
-                journal.save(&record)?;
-            }
-            saved.remove(key);
-        }
         lock(&self.lost)?.insert(key.to_owned(), record);
+        if self.journal.is_some() {
+            lock(&self.ended)?.push(key.to_owned());
+        }
         Ok(())
     }
 
@@ -154,6 +167,7 @@ impl Runtime {
         first_error.map_or(Ok(forgotten), Err)
     }
 
+    /// Waits for the disk, so it must not be called with the sessions lock held.
     pub(crate) fn forget(&self, key: &str) -> Result<()> {
         lock(&self.lost)?.remove(key);
         let mut saved = lock(&self.saved)?;

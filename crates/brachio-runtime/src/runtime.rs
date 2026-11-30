@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use anyhow::{bail, Context, Result};
 use brachio_pty::{SessionManager, SpawnSpec};
@@ -30,6 +30,8 @@ pub(crate) struct Runtime {
     pub(crate) lost: Mutex<HashMap<String, SessionRecord>>,
     /// Keys the user stopped on purpose; their records are deleted, not kept.
     pub(crate) stopped: Mutex<HashSet<String>>,
+    /// Keys in `lost` whose last screen is not on disk yet.
+    pub(crate) ended: Mutex<Vec<String>>,
     /// Which screen revision the journal already holds for each key.
     pub(crate) saved: Mutex<HashMap<String, ScreenMark>>,
 }
@@ -49,6 +51,7 @@ impl Runtime {
             journal,
             lost: Mutex::new(lost),
             stopped: Mutex::default(),
+            ended: Mutex::default(),
             saved: Mutex::default(),
         }
     }
@@ -59,6 +62,7 @@ impl Runtime {
             && self.pending_launches.lock().is_ok_and(|launches| {
                 launches.is_empty() && self.manager.ids().is_ok_and(|ids| ids.is_empty())
             })
+            && self.ended.lock().is_ok_and(|ended| ended.is_empty())
     }
 
     pub(crate) fn hello(&self) -> ResponseResult {
@@ -200,16 +204,33 @@ impl Runtime {
             action => {
                 let mut sessions = lock(&self.sessions)?;
                 self.keep_ended_programs(&mut sessions)?;
+                // Forgetting and stopping wait for the disk, which nothing else should wait for.
                 match action {
                     Action::Lost => self.list_lost(),
                     Action::Recover { key } => self.recover(&key),
                     Action::ForgetTask { prefix } => {
+                        drop(sessions);
                         self.forget_lost_with_prefix(&prefix)?;
                         Ok(self.hello())
                     }
                     Action::Forget { key } => {
+                        drop(sessions);
                         self.forget(&key)?;
                         Ok(self.hello())
+                    }
+                    Action::Stop { key } => self.stop(sessions, &key),
+                    Action::StopGuarded {
+                        key,
+                        instance,
+                        session_id,
+                    } => {
+                        let session = get(&sessions, &key)?;
+                        if instance != self.instance
+                            || session.id != brachio_pty::SessionId::from_raw(session_id)
+                        {
+                            bail!("terminal session changed before stop");
+                        }
+                        self.stop(sessions, &key)
                     }
                     action => self.act_on_session(&sessions, action),
                 }
@@ -233,36 +254,31 @@ impl Runtime {
                 self.manager.write(session.id, text.as_bytes())?;
                 session.describe(None)
             }
-            Action::StopGuarded {
-                key,
-                instance,
-                session_id,
-            } => {
-                let session = get(sessions, &key)?;
-                if instance != self.instance
-                    || session.id != brachio_pty::SessionId::from_raw(session_id)
-                {
-                    bail!("terminal session changed before stop");
-                }
-                self.act_on_session(sessions, Action::Stop { key })
-            }
-            Action::Stop { key } => {
-                let session = get(sessions, &key)?;
-                lock(&self.stopped)?.insert(key.clone());
-                if let Err(error) = self
-                    .forget(&key)
-                    .and_then(|()| self.manager.kill(session.id))
-                {
-                    lock(&self.stopped)?.remove(&key);
-                    return Err(error);
-                }
-                session.describe(None)
-            }
             Action::Follow { .. } | Action::FollowFrame { .. } => {
                 bail!("follow requires a streaming response")
             }
             _ => bail!("this request does not address a running program"),
         }
+    }
+
+    /// Drops the saved screen, then ends the program. Marking the key first keeps a save that
+    /// runs in between from writing it again.
+    fn stop(
+        &self,
+        sessions: MutexGuard<'_, HashMap<String, Session>>,
+        key: &str,
+    ) -> Result<ResponseResult> {
+        let session = get(&sessions, key)?.clone();
+        lock(&self.stopped)?.insert(key.to_owned());
+        drop(sessions);
+        if let Err(error) = self
+            .forget(key)
+            .and_then(|()| self.manager.kill(session.id))
+        {
+            lock(&self.stopped)?.remove(key);
+            return Err(error);
+        }
+        session.describe(None)
     }
 
     fn resize(&self, session: &Session, rows: u16, cols: u16) -> Result<ResponseResult> {
