@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { t } from "../../i18n";
 import type { TaskRow } from "../../lib/tasks";
-import { formatAge } from "../../lib/time";
+import { formatSentenceAge } from "../../lib/time";
 
 /** Restoring or deleting one archived task at a time, with the failure kept for the list to show. */
 export function createArchiveActions(
@@ -36,6 +36,6 @@ export function createArchiveActions(
 
 export function archivedAgo(task: TaskRow, now: number): string {
   if (task.archivedAt === undefined) return "";
-  const age = formatAge(task.archivedAt, now);
+  const age = formatSentenceAge(task.archivedAt, now);
   return age === t("time.now") ? t("task.archivedNow") : t("task.archivedAgo").replace("{age}", age);
 }
