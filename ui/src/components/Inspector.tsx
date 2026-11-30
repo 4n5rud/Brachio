@@ -6,7 +6,7 @@ import { useAsyncAction } from "../lib/async-action";
 import type { TaskRow } from "../lib/tasks";
 import { readTaskChanges } from "../lib/workspace";
 import { diffFiles, diffTotals, type DiffTotals } from "../lib/diff";
-import { createGitRunner } from "../lib/task-git-runner";
+import { createGitRunner, type GitActionResult } from "../lib/task-git-runner";
 import { pushToast } from "../lib/toasts";
 import { ChangedFiles } from "./ChangedFiles";
 import { TaskGitActions } from "./TaskGitActions";
@@ -131,16 +131,17 @@ export function Inspector(props: {
               {(id) => {
                 const runner = createGitRunner(id, async () => { if (props.task.id === id) await refetch(); });
                 const files = () => diffFiles(currentChanges()?.data?.patch ?? "");
+                const reportStageFailure = (result: GitActionResult | undefined) => {
+                  if (result && !result.ok) pushToast({ tone: "error", title: t("error.title"), message: result.failure.output });
+                };
                 return (
                   <>
                     <ChangedFiles additions={props.task.additions} deletions={props.task.deletions}
                       loading={changes.loading || reload.pending()} error={currentChanges()?.error} data={currentChanges()?.data}
                       files={files()} busy={runner.busy()} split={split()} onSplit={setSplit}
                       onRefresh={() => void reload.run()}
-                      onStage={(path) => void runner.run({ action: "stageFile", path }).then((result) => {
-                        if (result && !result.ok) pushToast({ tone: "error", title: t("error.title"), message: result.failure.output });
-                      })}
-                      onUnstage={(path) => void runner.run({ action: "unstageFile", path })}
+                      onStage={(path) => void runner.run({ action: "stageFile", path }).then(reportStageFailure)}
+                      onUnstage={(path) => void runner.run({ action: "unstageFile", path }).then(reportStageFailure)}
                       onOpenInEditor={(path) => void openInEditor(id, path)}
                       onDiscardFile={async (path) => {
                         const ok = await confirmDialog({
