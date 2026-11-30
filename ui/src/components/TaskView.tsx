@@ -161,7 +161,11 @@ export function TaskView(props: {
     const outcome = props.setupOutcome;
     return outcome?.state === "failed" ? outcome : undefined;
   };
-  const [tabError, setTabError] = createSignal("");
+  // Tab failures are kept per task; a failure to read the stored tabs concerns every task.
+  const [tabErrors, setTabErrors] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const setTabError = (id: string, message: string) => setTabErrors((current) => new Map(current).set(id, message));
+  const [loadError, setLoadError] = createSignal("");
+  const tabError = () => loadError() || tabErrors().get(props.task.id);
   let disposed = false;
   onCleanup(() => { disposed = true; });
   onMount(() => {
@@ -175,7 +179,7 @@ export function TaskView(props: {
       for (const list of Object.values(tabs)) for (const tab of list) restoredTabs.add(tab.id);
       setTabsByTask(new Map(Object.entries(tabs)));
       setTabsReady(true);
-    }).catch((failure) => { if (!disposed) setTabError(String(failure)); });
+    }).catch((failure) => { if (!disposed) setLoadError(String(failure)); });
   });
   const [selectedSecondary, setSelectedSecondary] =
     createSignal<ReadonlyMap<string, string>>(loadSelectedSecondaryAgents());
@@ -258,7 +262,7 @@ export function TaskView(props: {
     if (!tabsReady() || tabsSaving()) return undefined;
     const tabId = crypto.randomUUID();
     setTabsSaving(true);
-    setTabError("");
+    setTabError(id, "");
     try {
       // The target is kept as the backend stored it, so a later lookup and a restart agree.
       const stored = await invoke<string | null>("task_add_tab",
@@ -274,7 +278,7 @@ export function TaskView(props: {
       selectTab(id, tab);
       return tab;
     } catch (failure) {
-      setTabError(String(failure));
+      setTabError(id, String(failure));
       return undefined;
     } finally {
       setTabsSaving(false);
@@ -288,7 +292,7 @@ export function TaskView(props: {
     if (!asked && queued > 0 && !(await confirmQueued(tab, queued))) return;
     if (tabsOf(id).length === 1 && props.confirmCloseLastTab && !(await props.confirmCloseLastTab(id))) return;
     setTabsSaving(true);
-    setTabError("");
+    setTabError(id, "");
     try {
       await invoke("task_close_tab", { taskId: id, tabId: tab.id });
       if (disposed) return;
@@ -304,7 +308,7 @@ export function TaskView(props: {
       props.onSecondaryClosed?.(id, tabKey(id, tab));
       if (wasSelected) selectTab(id, undefined);
     } catch (failure) {
-      setTabError(String(failure));
+      setTabError(id, String(failure));
     } finally {
       setTabsSaving(false);
     }
@@ -321,7 +325,7 @@ export function TaskView(props: {
     setTabsByTask((current) => new Map(current).set(id, placeInOrder(before, ids)));
     invoke("task_reorder_tabs", { taskId: id, tabIds: ids }).catch((failure) => {
       setTabsByTask((current) => new Map(current).set(id, before));
-      setTabError(String(failure));
+      setTabError(id, String(failure));
     });
   };
   const confirmQueued = (tab: TaskTab, count: number) => confirmDialog({
@@ -343,7 +347,7 @@ export function TaskView(props: {
     try {
       target = await invoke<string>("task_tab_target", { kind: request.kind, target: request.target });
     } catch (failure) {
-      setTabError(String(failure));
+      setTabError(id, String(failure));
       return;
     }
     if (!stillHere()) return;
@@ -412,7 +416,7 @@ export function TaskView(props: {
     update(stored);
     invoke("task_rename_tab", { taskId: id, tabId: tab.id, name: stored }).catch((failure) => {
       update(before);
-      setTabError(String(failure));
+      setTabError(id, String(failure));
     });
   };
   const closeTabs = async (tabs: readonly TaskTab[]) => {
