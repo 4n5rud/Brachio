@@ -5,6 +5,7 @@
 mod agent_kind;
 mod catalog;
 mod codex_sessions;
+mod dangerous;
 mod installed;
 mod permissions;
 mod profile;
@@ -20,6 +21,7 @@ pub use codex_sessions::{
     latest_session_in, rollout_in, CodexConversation, WorktreeConversations, MAX_INSTRUCTIONS,
     MAX_WINDOWS_INSTRUCTIONS,
 };
+pub use dangerous::check as dangerous_call;
 pub use installed::{
     detect, detect_all, find_on_path, is_safe_for_cmd, locate, Installed, PromptDelivery,
     ResolvedCommand,

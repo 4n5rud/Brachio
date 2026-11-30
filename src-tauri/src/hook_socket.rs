@@ -411,6 +411,18 @@ impl Approvals {
                         _ = reader.fill_buf() => return Ok(()),
                     }
                 }
+                MailRequest::ToolBlocked { key, tool, reason } => {
+                    // Already refused by the hook; this only leaves a record in Activity.
+                    if (self.knows)(&key) {
+                        (self.notify)(Notice::PolicyDecided {
+                            summary: format!("{tool}: {reason}"),
+                            key,
+                            allowed: false,
+                            rule: "blocked credential access".to_owned(),
+                        });
+                    }
+                    MailResponse::ToolBlocked
+                }
                 other => {
                     // Mail handling takes the database lock and may run Git.
                     let mail = Arc::clone(&self.mail);
@@ -1053,6 +1065,37 @@ mod tests {
                 MailResponse::Error {
                     message: "asked by t:agent".to_owned()
                 }
+            );
+        });
+    }
+
+    #[test]
+    fn a_blocked_call_is_logged_as_refused_without_a_question() {
+        tauri::async_runtime::block_on(async {
+            use brachio_runtime::mailbox::{self, MailRequest, MailResponse};
+
+            let (name, _approvals, notices) = start("task1:agent");
+            let blocked = |key: &str| MailRequest::ToolBlocked {
+                key: key.to_owned(),
+                tool: "Read".to_owned(),
+                reason: "touches an SSH private key".to_owned(),
+            };
+            // A terminal the app does not know leaves no record.
+            let answer = mailbox::call(&name, &blocked("other:agent")).await;
+            assert_eq!(answer.expect("answer"), MailResponse::ToolBlocked);
+            assert!(notices.lock().expect("lock").is_empty());
+
+            let answer = mailbox::call(&name, &blocked("task1:agent")).await;
+            assert_eq!(answer.expect("answer"), MailResponse::ToolBlocked);
+            let seen = notices.lock().expect("lock").clone();
+            assert_eq!(
+                seen,
+                vec![Notice::PolicyDecided {
+                    key: "task1:agent".to_owned(),
+                    summary: "Read: touches an SSH private key".to_owned(),
+                    allowed: false,
+                    rule: "blocked credential access".to_owned(),
+                }]
             );
         });
     }

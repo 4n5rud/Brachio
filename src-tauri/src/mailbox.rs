@@ -36,6 +36,9 @@ pub fn handle(
         MailRequest::PromptReady { key, .. } => {
             agent_owner(connection, &key).map(|_| (MailResponse::PromptReady, false))
         }
+        MailRequest::ToolBlocked { .. } => {
+            Err("A blocked call is recorded by the hook socket.".to_owned())
+        }
         MailRequest::Send(mail) => send(connection, &mail, now_ms, new_id),
         MailRequest::Check { key, limit, .. } => check(connection, &key, limit),
         MailRequest::Ack { .. } => Err("An acknowledgement answers a check.".to_owned()),

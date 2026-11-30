@@ -439,6 +439,7 @@ name = "brachio-cli"
 version = "0.2.0-rc.5"
 dependencies = [
  "anyhow",
+ "brachio-agent",
  "brachio-fs",
  "brachio-mcp",
  "brachio-runtime",
