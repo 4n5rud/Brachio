@@ -1004,12 +1004,9 @@ export function App() {
     if (!current) return;
     const running = runningInProject(live(), tasks(), current.id);
     if (exceedsAgentLimit(agentLimit(), running, input.compare ? 2 : 1)) {
-      pushToast({
-        tone: "error",
-        message: t("newTask.agentLimit").replace("{project}", () => current.name)
-          .replace("{running}", String(running)).replace("{limit}", String(agentLimit())),
-      });
-      return;
+      // Thrown so the dialog leaves its busy state and shows the reason.
+      throw t("newTask.agentLimit").replace("{project}", () => current.name)
+        .replace("{running}", String(running)).replace("{limit}", String(agentLimit()));
     }
     // A background task starts its terminal and gets the "new" mark, but selection and focus stay put.
     const settle = (record: CreatedTask) => {
