@@ -1223,4 +1223,7 @@ export const ko: Messages = {
   "project.addFailedNote": "아무것도 추가되지 않았어요. 문제를 고친 뒤 다시 해 주세요.",
 
   "time.now": "방금",
+  "time.minutes": "{count}분",
+  "time.hours": "{count}시간",
+  "time.days": "{count}일",
 };

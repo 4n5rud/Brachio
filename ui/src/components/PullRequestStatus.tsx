@@ -14,7 +14,7 @@ import {
   type PullRequestSnapshot,
 } from "../lib/pr-status";
 import { prFailure, prRefreshing, prReport, refreshPrStatus } from "../lib/pr-status-store";
-import { formatAge } from "../lib/time";
+import { formatSentenceAge } from "../lib/time";
 import { PrChip } from "./ui/PrChip";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
@@ -89,7 +89,7 @@ export function PullRequestPanel(props: {
   onLink?: (reference: string) => Promise<void>;
   onUnlink?: (link: LinkedPrReport) => Promise<void>;
 }) {
-  const age = (at: number) => formatAge(at, props.now);
+  const age = (at: number) => formatSentenceAge(at, props.now);
 
   return (
     <InspectorSection title={t("prStatus.title")}

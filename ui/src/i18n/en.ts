@@ -1205,6 +1205,9 @@ export const en = {
   "project.addFailedNote": "Nothing was added. Fix the problem and try again.",
 
   "time.now": "now",
+  "time.minutes": "{count}m",
+  "time.hours": "{count}h",
+  "time.days": "{count}d",
   "checkpoints.title": "Restore points",
   "commits.title": "Commits",
   "commits.empty": "No commits on this branch yet.",
