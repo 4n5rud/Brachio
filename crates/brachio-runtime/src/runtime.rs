@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use brachio_pty::{SessionManager, SpawnSpec};
@@ -17,6 +18,35 @@ use crate::recovery::PendingSave;
 use crate::screen::{COLS, ROWS};
 use crate::session::{get, lock, ScreenMark, Session};
 
+const HISTORY_ENTRIES: usize = 4096;
+const HISTORY_BYTES: usize = 1024 * 1024;
+
+/// One idempotent launch. Its outcome is shared so a waiting retry keeps it even if forgotten.
+struct Operation {
+    arguments: String,
+    outcome: Arc<OnceLock<(Instant, ResponseResult)>>,
+}
+
+/// Forgets the longest finished launches until one of `size` bytes fits. A running one stays.
+fn make_room(operations: &mut HashMap<String, Operation>, size: usize) -> Result<()> {
+    let mut stored: usize = operations
+        .iter()
+        .map(|(id, operation)| id.len() + operation.arguments.len())
+        .sum();
+    while operations.len() >= HISTORY_ENTRIES || stored + size > HISTORY_BYTES {
+        let oldest = operations
+            .iter()
+            .filter_map(|(id, operation)| operation.outcome.get().map(|(at, _)| (*at, id)))
+            .min()
+            .map(|(_, id)| id.clone())
+            .context("launch operation history is full")?;
+        if let Some(operation) = operations.remove(&oldest) {
+            stored -= oldest.len() + operation.arguments.len();
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct Runtime {
     pub(crate) instance: String,
     pub(crate) manager: Arc<SessionManager>,
@@ -24,7 +54,7 @@ pub(crate) struct Runtime {
     pub(crate) pending_launches: Mutex<HashSet<String>>,
     pub(crate) launch_finished: Condvar,
     pub(crate) draining: AtomicBool,
-    operations: Mutex<HashMap<String, (String, Option<ResponseResult>)>>,
+    operations: Mutex<HashMap<String, Operation>>,
     operations_finished: Condvar,
     pub(crate) journal: Option<Journal>,
     /// Shells that are gone but whose last screen can still be read.
@@ -105,11 +135,13 @@ impl Runtime {
                 }
                 let operations = lock(&self.operations)?;
                 match operations.get(&operation_id) {
-                    Some((_, Some(result))) => Ok(ResponseResult::LaunchCompleted {
-                        launch_outcome: Box::new(result.clone()),
-                    }),
-                    Some((_, None)) => Ok(ResponseResult::LaunchPending {
-                        launch_pending: true,
+                    Some(operation) => Ok(match operation.outcome.get() {
+                        Some((_, result)) => ResponseResult::LaunchCompleted {
+                            launch_outcome: Box::new(result.clone()),
+                        },
+                        None => ResponseResult::LaunchPending {
+                            launch_pending: true,
+                        },
                     }),
                     None => bail!("launch operation was not observed by this runtime"),
                 }
@@ -134,33 +166,30 @@ impl Runtime {
                 let arguments =
                     serde_json::to_string(&(&key, &cwd, &program, &args, &env, rows, cols))?;
                 let mut operations = lock(&self.operations)?;
-                loop {
-                    match operations.get(&operation_id) {
-                        Some((saved, _)) if saved != &arguments => {
-                            bail!("launch operation ID already used with different arguments")
+                if let Some(operation) = operations.get(&operation_id) {
+                    if operation.arguments != arguments {
+                        bail!("launch operation ID already used with different arguments");
+                    }
+                    let outcome = Arc::clone(&operation.outcome);
+                    loop {
+                        if let Some((_, result)) = outcome.get() {
+                            return Ok(result.clone());
                         }
-                        Some((_, Some(result))) => return Ok(result.clone()),
-                        Some((_, None)) => {
-                            operations = self
-                                .operations_finished
-                                .wait(operations)
-                                .map_err(|_| anyhow::anyhow!("launch operations lock poisoned"))?;
-                        }
-                        None => {
-                            let stored_bytes: usize = operations
-                                .iter()
-                                .map(|(id, (saved, _))| id.len() + saved.len())
-                                .sum();
-                            if operations.len() >= 4096
-                                || stored_bytes + operation_id.len() + arguments.len() > 1024 * 1024
-                            {
-                                bail!("launch operation history is full");
-                            }
-                            operations.insert(operation_id.clone(), (arguments, None));
-                            break;
-                        }
+                        operations = self
+                            .operations_finished
+                            .wait(operations)
+                            .map_err(|_| anyhow::anyhow!("launch operations lock poisoned"))?;
                     }
                 }
+                make_room(&mut operations, operation_id.len() + arguments.len())?;
+                let outcome = Arc::new(OnceLock::new());
+                operations.insert(
+                    operation_id,
+                    Operation {
+                        arguments,
+                        outcome: Arc::clone(&outcome),
+                    },
+                );
                 drop(operations);
                 let result = (|| {
                     let spec = SpawnSpec {
@@ -176,10 +205,9 @@ impl Runtime {
                 .unwrap_or_else(|error| ResponseResult::Error {
                     error: format!("{error:#}"),
                 });
-                let mut operations = lock(&self.operations)?;
-                if let Some((_, saved)) = operations.get_mut(&operation_id) {
-                    *saved = Some(result.clone());
-                }
+                // Set under the lock so a waiting retry cannot miss the wake-up.
+                let _operations = lock(&self.operations)?;
+                let result = outcome.get_or_init(|| (Instant::now(), result)).1.clone();
                 self.operations_finished.notify_all();
                 Ok(result)
             }
@@ -350,26 +378,44 @@ mod operation_tests {
         assert_eq!(session.session_id, again.session_id);
     }
 
-    #[test]
-    fn a_full_history_refuses_a_new_id_before_starting_a_process() {
+    fn full_history(outcome: Option<&ResponseResult>) -> Runtime {
         let runtime = Runtime::new(None);
-        {
-            let mut history = runtime.operations.lock().expect("history");
-            for n in 0..4096 {
-                history.insert(
-                    n.to_string(),
-                    (
-                        String::new(),
-                        Some(ResponseResult::Error {
-                            error: "done".into(),
-                        }),
-                    ),
-                );
+        let mut history = runtime.operations.lock().expect("history");
+        for n in 0..HISTORY_ENTRIES {
+            let cell = OnceLock::new();
+            if let Some(result) = outcome {
+                cell.get_or_init(|| (Instant::now(), result.clone()));
             }
+            let operation = Operation {
+                arguments: String::new(),
+                outcome: Arc::new(cell),
+            };
+            history.insert(n.to_string(), operation);
         }
+        drop(history);
+        runtime
+    }
+
+    #[test]
+    fn a_full_history_forgets_a_finished_launch_and_keeps_the_new_one() {
+        let runtime = full_history(Some(&ResponseResult::Error {
+            error: "done".into(),
+        }));
+        let request = launch(runtime.instance.clone(), "new", "");
+        runtime.execute(request.clone()).expect("admitted");
+        runtime.execute(request).expect("replayed");
+        let history = runtime.operations.lock().expect("history");
+        assert_eq!(history.len(), 4096);
+        assert!(history.contains_key("new"));
+    }
+
+    #[test]
+    fn a_history_full_of_running_launches_refuses_a_new_id_before_starting_a_process() {
+        let runtime = full_history(None);
         assert!(runtime
             .execute(launch(runtime.instance.clone(), "new", "anything"))
             .is_err());
+        assert_eq!(runtime.operations.lock().expect("history").len(), 4096);
         assert!(runtime.manager.ids().expect("sessions").is_empty());
     }
     #[test]
@@ -408,7 +454,11 @@ mod operation_tests {
         assert!(runtime.execute(query("absent")).is_err());
         {
             let mut operations = runtime.operations.lock().expect("operations");
-            operations.insert("pending".into(), (String::new(), None));
+            let operation = Operation {
+                arguments: String::new(),
+                outcome: Arc::default(),
+            };
+            operations.insert("pending".into(), operation);
         }
         assert!(matches!(
             runtime.execute(query("pending")).expect("pending"),

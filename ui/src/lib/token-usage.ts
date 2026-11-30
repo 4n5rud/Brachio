@@ -12,6 +12,8 @@ export interface TokenUsage {
 }
 
 const POLL_MS = 15_000;
+/** The most tasks the backend reads in one request. */
+const BATCH = 64;
 
 const [usages, setUsages] = createSignal<ReadonlyMap<string, TokenUsage>>(new Map());
 
@@ -39,15 +41,32 @@ export const tokenDetail = (usage: TokenUsage): string => t("tokens.detail")
 export function watchTokenUsage(ids: () => readonly string[]): () => void {
   if (!("__TAURI_INTERNALS__" in window)) return () => {};
   let stopped = false;
+  let reading = false;
+  // Keeps the tracked tasks' entries, except those of `answered`, which `found` replaces.
+  const store = (answered: readonly string[], found: Record<string, TokenUsage>) => setUsages((current) => {
+    const tracked = new Set(ids());
+    const next = new Map(current);
+    for (const id of answered) next.delete(id);
+    for (const [id, usage] of Object.entries(found)) next.set(id, usage);
+    for (const id of next.keys()) if (!tracked.has(id)) next.delete(id);
+    return next;
+  });
   const read = async () => {
-    const wanted = ids();
-    if (wanted.length === 0) return;
-    try {
-      const found = await invoke<Record<string, TokenUsage>>("tasks_token_usage", { ids: wanted });
-      if (!stopped) setUsages(new Map(Object.entries(found)));
-    } catch {
-      // The totals are a convenience; without a readable log nothing is shown.
+    // A poll that outlasts the interval is left to finish, so answers never overtake each other.
+    if (reading) return;
+    reading = true;
+    const wanted = [...ids()];
+    store([], {});
+    for (let start = 0; start < wanted.length && !stopped; start += BATCH) {
+      const batch = wanted.slice(start, start + BATCH);
+      try {
+        const found = await invoke<Record<string, TokenUsage>>("tasks_token_usage", { ids: batch });
+        if (!stopped) store(batch, found);
+      } catch {
+        // The totals are a convenience; the earlier ones stay until a read succeeds.
+      }
     }
+    reading = false;
   };
   const first = window.setTimeout(() => void read(), 0);
   const stopPolling = visibleInterval(() => void read(), POLL_MS);
