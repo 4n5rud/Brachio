@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::journal::{Journal, SessionRecord};
 use crate::launcher::{parse_env, shell_command};
+use crate::recovery::PendingSave;
 use crate::screen::{COLS, ROWS};
 use crate::session::{get, lock, ScreenMark, Session};
 
@@ -31,7 +32,7 @@ pub(crate) struct Runtime {
     /// Keys the user stopped on purpose; their records are deleted, not kept.
     pub(crate) stopped: Mutex<HashSet<String>>,
     /// Keys in `lost` whose last screen is not on disk yet.
-    pub(crate) ended: Mutex<Vec<String>>,
+    pub(crate) ended: Mutex<HashMap<String, PendingSave>>,
     /// Which screen revision the journal already holds for each key.
     pub(crate) saved: Mutex<HashMap<String, ScreenMark>>,
 }
