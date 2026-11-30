@@ -10,10 +10,16 @@ use interprocess::local_socket::tokio::{Listener, Stream};
 /// # Errors
 /// Fails when no runtime accepts the connection.
 pub async fn connect(endpoint: &str) -> io::Result<Stream> {
-    Stream::connect(name(endpoint)?).await
+    let primary = Stream::connect(name(endpoint)?).await;
+    match primary {
+        Ok(stream) => Ok(stream),
+        // A runtime started by an earlier version may still hold a socket at an older place.
+        Err(error) => platform::connect_older(endpoint).await.ok_or(error),
+    }
 }
 
-/// Start listening, failing when another runtime already holds the endpoint.
+/// Start listening, failing when another runtime already holds the endpoint, including one that
+/// an earlier version started at an older socket place.
 ///
 /// # Errors
 /// Fails when the endpoint is taken or cannot be created.
@@ -60,6 +66,11 @@ mod platform {
             .create_tokio()
     }
 
+    /// Pipe names never moved, so there is no older place to look at.
+    pub(super) async fn connect_older(_endpoint: &str) -> Option<super::Stream> {
+        None
+    }
+
     /// A pipe name vanishes with its process, so nothing is left to clean up.
     pub(super) fn reclaim(_endpoint: &str) -> io::Result<()> {
         Ok(())
@@ -74,6 +85,7 @@ mod platform {
     use std::path::{Path, PathBuf};
 
     use interprocess::local_socket::tokio::Listener;
+    use interprocess::local_socket::traits::tokio::Stream as StreamTrait;
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
     #[cfg(target_os = "linux")]
     use interprocess::os::unix::local_socket::ListenerOptionsExt;
@@ -86,9 +98,68 @@ mod platform {
     /// for most endpoint names.
     const SHORT_ROOT: &str = "/tmp";
 
+    /// On macOS the socket never depends on `TMPDIR`: an app opened from Finder and one opened
+    /// from a terminal get different temporary folders, and would otherwise look for the same
+    /// runtime at different files.
     pub(super) fn socket_path(endpoint: &str) -> io::Result<PathBuf> {
         let uid = rustix::process::geteuid().as_raw();
+        if cfg!(target_os = "macos") {
+            return short_socket_path_in(endpoint, Path::new(SHORT_ROOT), uid);
+        }
         socket_path_in(endpoint, &std::env::temp_dir(), Path::new(SHORT_ROOT), uid)
+    }
+
+    /// Where earlier versions put the socket on macOS, other than the place used now. Only
+    /// places that pass the same owner checks are returned, and nothing is created.
+    fn older_socket_paths(endpoint: &str) -> Vec<PathBuf> {
+        if !cfg!(target_os = "macos") {
+            return Vec::new();
+        }
+        let uid = rustix::process::geteuid().as_raw();
+        let current = socket_path(endpoint).ok();
+        // The user's own temporary folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`) is not reachable
+        // without a new dependency, so only the folder `TMPDIR` names now is tried.
+        [older_socket_path_in(endpoint, &std::env::temp_dir(), uid)]
+            .into_iter()
+            .flatten()
+            .filter(|path| Some(path) != current.as_ref())
+            .collect()
+    }
+
+    /// The `brachio-runtime` socket under a temporary folder, when that folder and the socket
+    /// folder inside it are the user's own and closed to others.
+    fn older_socket_path_in(endpoint: &str, temp_dir: &Path, uid: u32) -> Option<PathBuf> {
+        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
+            return None;
+        }
+        let directory = trusted_temp_directory(temp_dir, uid)
+            .ok()?
+            .join("brachio-runtime");
+        let metadata = fs::symlink_metadata(&directory).ok()?;
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+            return None;
+        }
+        let path = directory.join(format!("{endpoint}.sock"));
+        (path.as_os_str().len() <= LONGEST_PATH).then_some(path)
+    }
+
+    pub(super) async fn connect_older(endpoint: &str) -> Option<super::Stream> {
+        for path in older_socket_paths(endpoint) {
+            let Ok(name) = path.to_fs_name::<GenericFilePath>() else {
+                continue;
+            };
+            if let Ok(stream) = <super::Stream as StreamTrait>::connect(name).await {
+                return Some(stream);
+            }
+        }
+        None
+    }
+
+    /// Whether a runtime answers at an older place. Only a connection counts.
+    fn older_runtime_answers(endpoint: &str) -> bool {
+        older_socket_paths(endpoint)
+            .iter()
+            .any(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
     }
 
     /// The socket of an endpoint, chosen only from the endpoint, the folders and the user, so the
@@ -102,13 +173,7 @@ mod platform {
         short_root: &Path,
         uid: u32,
     ) -> io::Result<PathBuf> {
-        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "endpoint must be a plain name",
-            ));
-        }
-        let file = format!("{endpoint}.sock");
+        let file = socket_file(endpoint)?;
         let parent = trusted_temp_directory(temp_dir, uid)?;
         let directory = parent.join("brachio-runtime");
         let path = directory.join(&file);
@@ -116,6 +181,23 @@ mod platform {
             ensure_private_directory(&directory, uid)?;
             return Ok(path);
         }
+        short_socket_path_in(endpoint, short_root, uid)
+    }
+
+    fn socket_file(endpoint: &str) -> io::Result<String> {
+        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "endpoint must be a plain name",
+            ));
+        }
+        Ok(format!("{endpoint}.sock"))
+    }
+
+    /// The socket in the private `brachio-<uid>` folder under the short root, whatever the
+    /// temporary folder is.
+    fn short_socket_path_in(endpoint: &str, short_root: &Path, uid: u32) -> io::Result<PathBuf> {
+        let file = socket_file(endpoint)?;
         // The root is resolved and checked like the temporary folder; `/tmp` is a link on macOS.
         let root = trusted_temp_directory(short_root, uid)?;
         let directory = root.join(format!("brachio-{uid}"));
@@ -168,6 +250,12 @@ mod platform {
 
     pub(super) fn listen(endpoint: &str) -> io::Result<Listener> {
         let path = socket_path(endpoint)?;
+        if older_runtime_answers(endpoint) {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "a runtime started by an earlier version already serves this endpoint",
+            ));
+        }
         let options = ListenerOptions::new().name(path.clone().to_fs_name::<GenericFilePath>()?);
         // Linux supports setting the socket mode before binding. On other Unix targets the
         // private directory already prevents access during the interval before chmod.
@@ -202,8 +290,8 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::{
-            ensure_private_directory, socket_path_in, trusted_temp_directory, LONGEST_PATH,
-            SHORT_ROOT,
+            ensure_private_directory, older_socket_path_in, short_socket_path_in, socket_path_in,
+            trusted_temp_directory, LONGEST_PATH, SHORT_ROOT,
         };
         use std::fs::{self, DirBuilder, Permissions};
         use std::io;
@@ -376,6 +464,59 @@ mod platform {
         }
 
         #[test]
+        fn the_stable_path_ignores_the_temporary_folder() {
+            let uid = rustix::process::geteuid().as_raw();
+            let root = fs::canonicalize(SHORT_ROOT).expect("resolve short root");
+            let path = short_socket_path_in("bs-stable", Path::new(SHORT_ROOT), uid)
+                .expect("resolve stable path");
+            assert_eq!(
+                path,
+                root.join(format!("brachio-{uid}")).join("bs-stable.sock")
+            );
+            // The folder a client was started with decides the older place, never the new one.
+            let other = socket_path_in(
+                "bs-stable",
+                Path::new(SHORT_ROOT),
+                Path::new(SHORT_ROOT),
+                uid,
+            )
+            .expect("resolve path in another folder");
+            assert_ne!(path, other);
+            if cfg!(target_os = "macos") {
+                assert_eq!(super::socket_path("bs-stable").expect("resolve"), path);
+            }
+        }
+
+        #[test]
+        fn an_older_place_must_pass_the_owner_checks() {
+            // A short folder, so the socket path fits as it does in a real temporary folder.
+            let fixture = Fixture(PathBuf::from(format!(
+                "{SHORT_ROOT}/bd-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            )));
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&fixture.0)
+                .expect("create fixture");
+            let uid = rustix::process::geteuid().as_raw();
+            assert_eq!(older_socket_path_in("bs-old", &fixture.0, uid), None);
+            let directory = fs::canonicalize(&fixture.0)
+                .expect("resolve fixture")
+                .join("brachio-runtime");
+            DirBuilder::new()
+                .mode(0o755)
+                .create(&directory)
+                .expect("create open folder");
+            assert_eq!(older_socket_path_in("bs-old", &fixture.0, uid), None);
+            fs::set_permissions(&directory, Permissions::from_mode(0o700)).expect("close folder");
+            assert_eq!(
+                older_socket_path_in("bs-old", &fixture.0, uid),
+                Some(directory.join("bs-old.sock"))
+            );
+            assert_eq!(older_socket_path_in("../bs", &fixture.0, uid), None);
+        }
+
+        #[test]
         fn rejects_a_nonsticky_writable_parent() {
             let fixture = Fixture::new();
             fs::set_permissions(&fixture.0, Permissions::from_mode(0o777))
@@ -422,5 +563,95 @@ mod tests {
         drop(server);
         drop(listener);
         reclaim(&endpoint).expect("reclaim socket");
+    }
+
+    /// A runtime that an earlier version started under `TMPDIR` is still found and still blocks a
+    /// second runtime for the same endpoint.
+    #[cfg(target_os = "macos")]
+    mod older_place {
+        use std::os::unix::fs::DirBuilderExt;
+
+        use interprocess::local_socket::tokio::prelude::*;
+        use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
+
+        use super::super::{connect, listen, platform};
+
+        struct Older {
+            endpoint: String,
+            listener: Option<interprocess::local_socket::tokio::Listener>,
+            path: std::path::PathBuf,
+        }
+
+        impl Older {
+            fn start() -> Self {
+                let endpoint = format!("bo-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+                let directory = std::fs::canonicalize(std::env::temp_dir())
+                    .expect("resolve temp folder")
+                    .join("brachio-runtime");
+                let _ = std::fs::DirBuilder::new().mode(0o700).create(&directory);
+                let path = directory.join(format!("{endpoint}.sock"));
+                let listener = ListenerOptions::new()
+                    .name(path.clone().to_fs_name::<GenericFilePath>().expect("name"))
+                    .create_tokio()
+                    .expect("listen at the older place");
+                Self {
+                    endpoint,
+                    listener: Some(listener),
+                    path,
+                }
+            }
+        }
+
+        impl Drop for Older {
+            fn drop(&mut self) {
+                self.listener = None;
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_client_reaches_a_runtime_at_the_older_place() {
+            let older = Older::start();
+            let current = platform::socket_path(&older.endpoint).expect("resolve");
+            assert_ne!(current, older.path);
+            let client = connect(&older.endpoint)
+                .await
+                .expect("connect to older runtime");
+            let server = older
+                .listener
+                .as_ref()
+                .expect("listener")
+                .accept()
+                .await
+                .expect("accept");
+            drop((client, server));
+        }
+
+        #[tokio::test]
+        async fn a_new_runtime_is_refused_while_one_serves_the_older_place() {
+            let older = Older::start();
+            let error = listen(&older.endpoint)
+                .err()
+                .expect("refuse a second runtime");
+            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+            assert!(!platform::socket_path(&older.endpoint)
+                .expect("resolve")
+                .exists());
+        }
+
+        #[tokio::test]
+        async fn a_dead_socket_at_the_older_place_does_not_block_a_new_runtime() {
+            let older = Older::start();
+            let path = older.path.clone();
+            let endpoint = older.endpoint.clone();
+            drop(older);
+            // A killed runtime leaves its socket file behind; a plain bind does the same.
+            drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+            assert!(path.exists());
+            let listener = listen(&endpoint).expect("listen despite the dead leftover");
+            drop(listener);
+            let _ = super::super::reclaim(&endpoint);
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
