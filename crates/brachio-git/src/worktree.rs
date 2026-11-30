@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::git::{Git, GitError};
 use crate::nul_records::NulRecords;
+use crate::worktree_list::recorded_head;
 
 /// Inputs for `add_worktree`.
 #[derive(Debug, Clone)]
@@ -80,16 +81,17 @@ pub fn remove_worktree(git: &Git, path: &Path, branch: &str) -> Result<(), GitEr
 pub struct UnsavedWork {
     /// Files with uncommitted changes, including untracked ones.
     pub uncommitted_files: u32,
-    /// Commits only the task branch holds: no remote branch and no other local branch has them.
+    /// Commits only the task branch or the worktree's HEAD holds: no remote branch and no other
+    /// local branch has them.
     pub unpushed_commits: u32,
     /// Files and folders git ignores, such as `.env.local`, notes and build output. They were
     /// never committed, so nothing else holds them.
     pub ignored_entries: u32,
     /// Some of their names, top level only.
     pub ignored_examples: Vec<String>,
-    /// Identifies exactly this state: the facts above, the branch head, tracked changes and the
-    /// names and contents of untracked and ignored entries. A later difference means the user saw
-    /// stale facts.
+    /// Identifies exactly this state: the facts above, the branch head, the worktree's HEAD,
+    /// tracked changes and the names and contents of untracked and ignored entries. A later
+    /// difference means the user saw stale facts.
     pub fingerprint: String,
 }
 
@@ -142,24 +144,31 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
     let branch_exists = git
         .run(&["rev-parse", "--verify", "--quiet", &reference])
         .is_ok();
-    let (unpushed_commits, head) = if branch_exists {
+    let head = if branch_exists {
+        git.run(&["rev-parse", "--verify", &reference])?
+    } else {
+        String::new()
+    };
+    // The worktree's own HEAD goes with it, and may hold commits the branch does not.
+    let worktree_head = if path.is_dir() {
+        Some(Git::new(path).run(&["rev-parse", "--verify", "HEAD"])?)
+    } else {
+        recorded_head(git, path)?
+    };
+    let tips: Vec<&str> = branch_exists
+        .then_some(reference.as_str())
+        .into_iter()
+        .chain(worktree_head.as_deref())
+        .collect();
+    let unpushed_commits = if tips.is_empty() {
+        0
+    } else {
         // Commits another branch or a remote also holds survive the deletion, so they are not counted.
         let exclude = format!("--exclude={branch}");
-        let unpushed = git.run(&[
-            "rev-list",
-            "--count",
-            &reference,
-            "--not",
-            "--remotes",
-            &exclude,
-            "--branches",
-        ])?;
-        (
-            parse_count(&unpushed).map_err(GitError::UnexpectedOutput)?,
-            git.run(&["rev-parse", "--verify", &reference])?,
-        )
-    } else {
-        (0, String::new())
+        let mut args = vec!["rev-list", "--count"];
+        args.extend(tips);
+        args.extend(["--not", "--remotes", &exclude, "--branches"]);
+        parse_count(&git.run(&args)?).map_err(GitError::UnexpectedOutput)?
     };
     let uncommitted_files = count(status.entries);
     let ignored_entries = count(ignored.entries);
@@ -171,6 +180,7 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
         hash.field(example);
     }
     hash.field(&head);
+    hash.field(worktree_head.as_deref().unwrap_or_default());
     hash.bytes(&tracked_changes.0.to_le_bytes());
     hash.bytes(&status.fingerprint.to_le_bytes());
     hash.bytes(&ignored.fingerprint.to_le_bytes());

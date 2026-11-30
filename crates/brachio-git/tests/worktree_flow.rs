@@ -440,6 +440,32 @@ fn a_huge_ignored_listing_is_counted_exactly_and_only_the_first_names_are_kept()
 }
 
 #[test]
+fn commits_on_a_detached_worktree_head_are_counted_even_without_the_folder() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    let tree = trees.path().join("h");
+    add(&git, "brachio/h-9", &tree);
+    commit_in(&tree, "on the task branch\n");
+    run(&Git::new(&tree), &["checkout", "-q", "--detach"]);
+    commit_in(&tree, "only on the detached head\n");
+    let preview = || brachio_git::unsaved_work(&git, &tree, "brachio/h-9").expect("preview");
+
+    let first = preview();
+    assert_eq!(first.unpushed_commits, 2);
+    run(
+        &Git::new(&tree),
+        &["commit", "-q", "--amend", "-m", "rewritten"],
+    );
+    let amended = preview();
+    assert_eq!(amended.unpushed_commits, 2);
+    assert_ne!(amended.fingerprint, first.fingerprint);
+
+    fs::remove_dir_all(&tree).expect("delete the folder");
+    assert_eq!(preview().unpushed_commits, 2);
+}
+
+#[test]
 fn a_rename_is_one_changed_file_and_a_changed_name_changes_the_fingerprint() {
     let repo = temp_dir();
     let git = init_repo(repo.path());
