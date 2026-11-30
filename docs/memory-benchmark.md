@@ -90,7 +90,7 @@ Each figure is the median of three run medians, the range of the run medians, an
 How the macOS figures were taken:
 
 - Machine: Mac with Apple M2, 16 GB RAM, macOS 26.6 (25G72).
-- Build: the local, unsigned release build of commit `f4313f5` described in [Release binary, macOS](#release-binary-macos), built a second time with the bundle identifier changed so it could run beside an installed Brachio. Started from its binary with an empty `HOME` and its own `BRACHIO_RUNTIME_ENDPOINT`, so with no projects, tasks or settings.
+- Build: the local, unsigned release build of commit `f4313f5` described in [Local release build, macOS](#local-release-build-macos), built a second time with the bundle identifier changed so it could run beside an installed Brachio. Started from its binary with an empty `HOME` and its own `BRACHIO_RUNTIME_ENDPOINT`, so with no projects, tasks or settings.
 - Capture: for each run a fresh instance, 30 seconds after launch, `scripts/measure-memory-macos.sh <app pid> 60 1`, 60 samples over about 70 seconds; three runs. The installed Brachio and other apps kept running on the same Mac.
 
 The other two states need a project, tasks and a signed-in agent, set up through the app's window, and were not reached from the command line. On Windows, all three states are still to be measured with `scripts/measure-memory.ps1`.
@@ -131,7 +131,19 @@ Installer sizes are the release assets as published. A MiB is 1,048,576 bytes.
 
 Read them with `gh release view v0.2.0-rc.5 --json assets --jq '.assets[] | "\(.name) \(.size)"'` and divide the bytes by 1,048,576.
 
-### Release binary, macOS
+### Packaged binaries, 0.2.0-rc.5
+
+These are uncompressed file sizes from the published Windows x64 installer and Apple silicon disk image. Verify the installers against `SHA256SUMS.txt`, extract the Windows installer with `7zz x` and mount the macOS disk image. Divide each file's byte size by 1,048,576. macOS paths are relative to `Brachio.app/Contents/MacOS`.
+
+| File | Windows x64 | macOS Apple silicon |
+| --- | ---: | ---: |
+| App (`brachio-app`) | 24.13 MiB | 17.61 MiB |
+| Runtime sidecar (`brachio-runtime`) | 2.18 MiB | 1.79 MiB |
+| CLI sidecar (`brachio`) | 1.83 MiB | 1.48 MiB |
+| `conpty/conpty.dll` | 0.11 MiB | — |
+| `conpty/OpenConsole.exe` | 1.04 MiB | — |
+
+### Local release build, macOS
 
 From a local, unsigned release build of commit `f4313f5` on `main`, a few commits after 0.2.0-rc.3, built the way the release workflow builds it: `pnpm --dir ui install --frozen-lockfile`, then `pnpm dlx @tauri-apps/cli@2.12.4 build --config src-tauri/tauri.release.conf.json --bundles app,dmg` with Rust 1.95.0 on Apple silicon.
 
@@ -143,7 +155,7 @@ From a local, unsigned release build of commit `f4313f5` on `main`, a few commit
 | `Brachio.app`, all files | 20.39 MiB |
 | Disk image (`aarch64.dmg`) | 10.14 MiB |
 
-The disk image is 0.08 MiB larger than the published 0.2.0-rc.3 one. The commits since the tag or differences between this Mac and the CI runner could explain it; which one was not checked. Compare releases with the published assets above, not with local builds. The Windows release binary is not measured yet.
+The disk image is 0.08 MiB larger than the published 0.2.0-rc.3 one. The commits since the tag or differences between this Mac and the CI runner could explain it; which one was not checked. Compare releases with the published assets above, not with local builds.
 
 ### Dependencies
 
