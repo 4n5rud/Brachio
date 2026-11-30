@@ -1,0 +1,70 @@
+/* Entrance motion for overlays. Only transform and opacity move; nothing bounces or repeats.
+   Overlays are rendered only while open, so nothing animates on the way out. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+@keyframes tip-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 4px));
+  }
+}
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Menus and the combobox list hang below their anchor, so they move down from it. */
+.menu {
+  animation: drop-in var(--duration-base) var(--ease-out);
+}
+.menu-sub {
+  animation: slide-in var(--duration-base) var(--ease-out);
+}
+/* Popovers and tooltips sit above their anchor, so they move up from it. */
+.popover {
+  animation: rise-in var(--duration-base) var(--ease-out);
+}
+.tooltip {
+  animation: tip-in var(--duration-base) var(--ease-out);
+}
+/* Dialogs, the command palette and the recent tasks switcher share one dialog shell. */
+.scrim {
+  animation: fade-in var(--duration-slow) var(--ease-out);
+}
+.modal {
+  animation: scale-in var(--duration-slow) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu,
+  .menu-sub,
+  .popover,
+  .tooltip,
+  .scrim,
+  .modal {
+    animation: none;
+  }
+}

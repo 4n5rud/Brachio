@@ -96,7 +96,10 @@ Token values live in `tokens.json`; run `node scripts/sync-color-tokens.mjs` fro
 
 ## Motion
 - The working arc is the only repeating animation (1.1s per turn). Status glyphs, badges and dots never pulse or bounce.
-- Other motion is short and functional: 120ms for hover and toggles. Under `prefers-reduced-motion`, everything stops, the arc included.
+- Other motion is short and functional, and it explains a change: where a surface came from. Tokens: `duration-fast` 120ms (hover, toggles), `duration-base` 180ms (menus, popovers, tooltips, dropdowns), `duration-slow` 240ms (dialogs, the palette, panel collapse, the toast stack). `ease-out` is for entering and `ease-in` for leaving; leaving is shorter than entering.
+- Menus, popovers, tooltips and dropdowns fade in and move 4px from the side of their anchor. Dialogs, the command palette and the recent tasks switcher fade in and scale from 0.98 to 1.
+- Only `transform` and `opacity` animate (and `width` for panel collapse). No spring overshoot, bounce, goo or blur, and nothing repeats. Nothing in the terminal area moves.
+- Under `prefers-reduced-motion`, everything stops, the arc included.
 
 ## States
 Every interactive component defines default, hover, pressed, focus, disabled and loading. Focus is always a 2px `color-focus` ring with a 2px offset. Disabled is opacity 0.45. Loading keeps the size and shows the working arc with words. Lists also define empty, one item, many items, long values and Korean text.
