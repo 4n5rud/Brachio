@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use crate::flagged_files::refuse_unrecorded_content;
 use crate::git::{Git, GitError};
 use crate::nul_records::NulRecords;
 use crate::worktree_list::recorded_head;
@@ -105,8 +106,8 @@ const MAX_UNTRACKED_CONTENT_BYTES: u64 = 256 * 1024 * 1024;
 /// already gone has no uncommitted files.
 ///
 /// # Errors
-/// Fails when git cannot read the repository or the untracked contents cannot be fingerprinted
-/// within the scan limits.
+/// Fails when git cannot read the repository, the untracked contents cannot be fingerprinted
+/// within the scan limits, or an assume-unchanged or skip-worktree file has local content.
 pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork, GitError> {
     let mut hash = Fnv1a::new();
     let mut status = StatusEntries::default();
@@ -115,6 +116,7 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
     let mut index = Fnv1a::new();
     if path.is_dir() {
         let worktree = Git::new(path);
+        refuse_unrecorded_content(&worktree)?;
         fingerprint_untracked(&worktree, &mut hash)?;
         stream_records(
             &worktree,

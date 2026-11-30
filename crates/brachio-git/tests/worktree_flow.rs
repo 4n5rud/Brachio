@@ -307,6 +307,104 @@ fn a_worktree_folder_that_was_already_deleted_does_not_block_cleanup() {
 }
 
 #[test]
+fn deletion_is_refused_while_flagged_files_hold_content_the_index_does_not() {
+    for (set, unset) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        let repo = temp_dir();
+        let trees = temp_dir();
+        let git = init_repo(repo.path());
+        run(&git, &["config", "core.autocrlf", "false"]);
+        let tree = trees.path().join("flag");
+        add(&git, "brachio/flag", &tree);
+        let tree_git = Git::new(&tree);
+        run(&tree_git, &["update-index", set, "a.txt"]);
+        let preview = || brachio_git::unsaved_work(&git, &tree, "brachio/flag");
+
+        preview().expect("an unchanged flagged file loses nothing");
+        fs::write(tree.join("a.txt"), "base\r\n").expect("convert line endings");
+        let error = preview().expect_err("converted raw bytes are not proven safe");
+        assert!(error.to_string().contains("a.txt"), "{error}");
+        // A sparse checkout leaves flagged files out of the folder.
+        fs::remove_file(tree.join("a.txt")).expect("remove flagged file");
+        preview().expect("an absent flagged file loses nothing");
+
+        fs::write(
+            tree.join("a.txt"),
+            "local only
+",
+        )
+        .expect("edit flagged file");
+        let error = preview().expect_err("a local edit git does not report");
+        assert!(error.to_string().contains("a.txt"), "{error}");
+
+        run(&tree_git, &["update-index", unset, "a.txt"]);
+        assert_eq!(preview().expect("preview").uncommitted_files, 1);
+    }
+}
+
+#[test]
+fn deletion_refuses_flagged_content_hidden_by_a_lossy_clean_filter() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let repo = temp_dir();
+        let trees = temp_dir();
+        let git = init_repo(repo.path());
+        run(&git, &["config", "filter.strip.clean", "sed '/SECRET/d'"]);
+        fs::write(
+            repo.path().join(".gitattributes"),
+            "a.txt -text filter=strip\n",
+        )
+        .expect("write attributes");
+        run(&git, &["add", ".gitattributes"]);
+        run(&git, &["commit", "-q", "-m", "configure filter"]);
+        let tree = trees.path().join("filtered");
+        add(&git, "brachio/filtered", &tree);
+        let tree_git = Git::new(&tree);
+        run(&tree_git, &["update-index", flag, "a.txt"]);
+        let preview = || brachio_git::unsaved_work(&git, &tree, "brachio/filtered");
+        preview().expect("unchanged flagged content is safe");
+        fs::write(tree.join("a.txt"), "base\nSECRET_private\n").expect("write hidden edit");
+        let indexed = tree_git.run(&["rev-parse", ":a.txt"]).expect("index hash");
+        let filtered = tree_git
+            .run(&["hash-object", "a.txt"])
+            .expect("filtered hash");
+        let raw = tree_git
+            .run(&["hash-object", "--no-filters", "a.txt"])
+            .expect("raw hash");
+        assert_eq!(filtered, indexed, "filter must hide the edit");
+        assert_ne!(raw, indexed, "the working file contains extra data");
+        let error = preview().expect_err("a lossy filter must not hide data from deletion");
+        assert!(error.to_string().contains("a.txt"), "{error}");
+    }
+}
+
+#[test]
+fn deletion_refuses_a_flagged_symlink_replaced_by_a_regular_file() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    run(&git, &["config", "core.symlinks", "false"]);
+    let oid = git.run(&["rev-parse", ":a.txt"]).expect("index hash");
+    run(
+        &git,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("120000,{oid},a.txt"),
+        ],
+    );
+    run(&git, &["commit", "-q", "-m", "record symlink"]);
+    let tree = trees.path().join("flagged-link");
+    add(&git, "brachio/link", &tree);
+    let tree_git = Git::new(&tree);
+    run(&tree_git, &["update-index", "--assume-unchanged", "a.txt"]);
+    let error = brachio_git::unsaved_work(&git, &tree, "brachio/link")
+        .expect_err("a regular file is not the recorded symlink");
+    assert!(error.to_string().contains("a.txt"), "{error}");
+}
+
+#[test]
 fn listing_files_includes_untracked_ones_and_skips_ignored_ones() {
     let repo = temp_dir();
     let git = init_repo(repo.path());

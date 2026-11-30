@@ -8,6 +8,7 @@ mod checkpoint;
 mod commit_log;
 mod conflict_report;
 mod file_list;
+mod flagged_files;
 mod git;
 mod naming;
 mod nul_records;
