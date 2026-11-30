@@ -79,3 +79,13 @@ export function Icon(props: { name: IconName; class?: string }) {
     </svg>
   );
 }
+
+/** An icon that cross-fades to a check while `done` is set; the caller decides how long that lasts. */
+export function SwapIcon(props: { name: IconName; done: boolean; class?: string }) {
+  return (
+    <span class="icon-swap" data-done={props.done || undefined}>
+      <Icon name={props.name} class={props.class} />
+      <Icon name="check" class={props.class} />
+    </span>
+  );
+}

@@ -84,6 +84,13 @@ export function TaskList(props: {
   finishedUnread?: (taskId: string) => boolean;
 }) {
   let groupsEl: HTMLElement | undefined;
+  // Tasks seen so far. The first non-empty list is the baseline, so rows that were there at start do not all move at once.
+  const known = new Set<string>();
+  let baselined = false;
+  createEffect(() => {
+    for (const task of props.tasks) known.add(task.id);
+    if (props.tasks.length > 0) baselined = true;
+  });
   const projectReorder = createReorder({
     axis: "y",
     ids: () => props.repos.map((repo) => repo.id),
@@ -249,12 +256,15 @@ export function TaskList(props: {
                 <Show when={expanded()}>
                   <For each={tasks()} fallback={<p class="project-empty">{t("sidebar.noProjectTasks")}</p>}>
                     {(task) => {
+                      // Only a row that appears after the list was first filled opens into place.
+                      const entering = baselined && !known.has(task.id);
                       const child = () => task.parentTaskId !== undefined && tasks().some((other) => other.id === task.parentTaskId);
                       return (
                         <>
                           <TaskRowItem
                             task={task}
                             child={child()}
+                            entering={entering}
                             selected={task.id === props.selectedId}
                             now={props.now}
                             unread={props.unreadForTask?.(task.id) ?? 0}

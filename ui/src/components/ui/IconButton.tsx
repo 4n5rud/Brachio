@@ -1,5 +1,5 @@
 import { Show, splitProps, type JSX } from "solid-js";
-import { Icon, type IconName } from "../Icon";
+import { Icon, SwapIcon, type IconName } from "../Icon";
 import { StatusGlyph } from "./StatusBadge";
 import { Tooltip } from "./Tooltip";
 import "./IconButton.css";
@@ -41,7 +41,9 @@ export function IconButton(props: IconButtonProps) {
           disabled={rest.disabled || own.busy}
         >
           <Show when={own.busy && own.icon !== "refresh"} fallback={
-            <Icon name={own.done && !own.busy ? "check" : own.icon} class={own.busy ? "icon icon-spin" : "icon"} />
+            <Show when={own.done !== undefined && !own.busy} fallback={<Icon name={own.icon} class={own.busy ? "icon icon-spin" : "icon"} />}>
+              <SwapIcon name={own.icon} done={!!own.done} />
+            </Show>
           }>
             <StatusGlyph tone="working" />
           </Show>

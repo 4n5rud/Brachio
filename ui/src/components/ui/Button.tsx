@@ -1,5 +1,5 @@
 import { Show, splitProps, type JSX } from "solid-js";
-import { Icon, type IconName } from "../Icon";
+import { Icon, SwapIcon, type IconName } from "../Icon";
 import { StatusGlyph } from "./StatusBadge";
 import { Kbd } from "./Kbd";
 import "./Button.css";
@@ -20,12 +20,14 @@ export interface ButtonProps extends Omit<JSX.ButtonHTMLAttributes<HTMLButtonEle
   /** Alias of `loading`, matching IconButton. */
   busy?: boolean;
   loadingLabel?: string;
+  /** Just succeeded: the icon cross-fades to a check while this is set. Needs `icon`. */
+  done?: boolean;
   children: JSX.Element;
 }
 
 /** Text button. One primary per region; danger only inside a confirming dialog. */
 export function Button(props: ButtonProps) {
-  const [own, rest] = splitProps(props, ["variant", "size", "icon", "kbd", "loading", "busy", "loadingLabel", "children", "type", "class"]);
+  const [own, rest] = splitProps(props, ["variant", "size", "icon", "kbd", "loading", "busy", "loadingLabel", "done", "children", "type", "class"]);
   const working = () => own.loading || own.busy;
   const variantClass = () => own.variant && own.variant !== "secondary" ? ` button-${own.variant}` : "";
   const sizeClass = () => own.size === "sm" ? " button-sm" : "";
@@ -37,7 +39,7 @@ export function Button(props: ButtonProps) {
       aria-busy={working() ? "true" : undefined}
       disabled={rest.disabled || working()}
     >
-      <Show when={working()} fallback={own.icon && <Icon name={own.icon} />}>
+      <Show when={working()} fallback={own.icon && (own.done !== undefined ? <SwapIcon name={own.icon} done={own.done} /> : <Icon name={own.icon} />)}>
         <StatusGlyph tone="working" />
       </Show>
       <Show when={working() && own.loadingLabel} fallback={own.children}>

@@ -83,7 +83,46 @@
   animation: bar-in var(--duration-slow) var(--ease-out);
 }
 
+/* #691 New task rows, status glyph changes and finished button actions.
+   Panel collapse is not animated: the sidebar and inspector are unmounted when closed and the grid
+   changes its column count, so the width has nothing to move between. */
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.task-item-enter {
+  animation: row-in var(--duration-base) var(--ease-out);
+}
+/* A status glyph made after the first render fades in. The working glyph is left out: it already turns. */
+.glyph-swap {
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+/* An icon and its check share one cell and cross-fade while the action has just finished. */
+.icon-swap {
+  display: inline-grid;
+  place-items: center;
+}
+.icon-swap > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+.icon-swap > :last-child,
+.icon-swap[data-done] > :first-child {
+  opacity: 0;
+  transform: scale(0.8);
+}
+.icon-swap[data-done] > :last-child {
+  opacity: 1;
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .task-item-enter,
+  .glyph-swap,
   .menu,
   .menu-sub,
   .popover,
@@ -96,6 +135,13 @@
   }
   .icon-tabs-indicator,
   .segmented-indicator {
+    transition: none;
+  }
+}
+
+/* #691 The icon swap has no animation to switch off, only a transition. */
+@media (prefers-reduced-motion: reduce) {
+  .icon-swap > * {
     transition: none;
   }
 }

@@ -63,3 +63,23 @@ describe("tab indicator, toast and approval bar motion (#690)", () => {
     expect(block).toMatch(/\.icon-tabs-indicator,\n  \.segmented-indicator \{\n    transition: none;/);
   });
 });
+
+describe("row, status glyph and finished action motion", () => {
+  const block = motion.slice(motion.indexOf("/* #691 New"));
+
+  it("animates a new task row and a changed status glyph, and stops both under prefers-reduced-motion", () => {
+    expect(block).toMatch(/\.task-item-enter \{\n  animation: row-in var\(--duration-base\) var\(--ease-out\)/);
+    expect(block).toMatch(/\.glyph-swap \{\n  animation: fade-in var\(--duration-fast\) var\(--ease-out\)/);
+    const reduced = reducedBlock().split("}")[0];
+    for (const selector of [".task-item-enter", ".glyph-swap"]) expect(reduced).toContain(selector);
+  });
+
+  it("cross-fades an icon to its check with transform and opacity only, and not under prefers-reduced-motion", () => {
+    expect(block).toMatch(/\.icon-swap > \* \{[^}]*transition:\s*opacity var\(--duration-fast\) var\(--ease-out\),\s*transform var\(--duration-fast\) var\(--ease-out\)/);
+    expect(motion).toMatch(/prefers-reduced-motion: reduce\) \{\n  \.icon-swap > \* \{\n    transition: none/);
+  });
+
+  it("does not animate the panel width or leave the first-list rows moving", () => {
+    expect(block).not.toMatch(/transition:[^;]*(width|grid-template)/);
+  });
+});
