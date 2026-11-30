@@ -23,6 +23,7 @@ import {
 import { mediaOf } from "../lib/media-file";
 import { invalidateNoteIndex } from "../lib/notes";
 import { openFileWatch } from "../lib/open-file-watch";
+import { tabState } from "../lib/tab-content";
 import { clearSelectionRequest, requestSelectionSend, selectionRequest } from "../lib/selection-send";
 import { isMac } from "../lib/shortcut";
 import { pushToast } from "../lib/toasts";
@@ -193,11 +194,21 @@ function TextFileTab(props: TabSurfaceProps) {
   };
   if (!restored) void load();
 
+  const autosaveDue = () => isDirty() && !hasDiskConflict() && editorAutosaveEnabled();
+  /** Writes a due autosave of a released view. Closing a tab forgets its state at once, which skips the write. */
+  const saveAfterRelease = () => {
+    const key = props.tabKey;
+    queueMicrotask(() => {
+      if (session && tabState(key) === session && autosaveDue()) void save();
+    });
+  };
+
   const reportDirty = () => {
-    const dirty = isDirty();
-    props.setDirty(dirty);
+    props.setDirty(isDirty());
     clearTimeout(autosaveTimer);
-    if (dirty && !hasDiskConflict() && editorAutosaveEnabled()) autosaveTimer = setTimeout(() => void save(), AUTOSAVE_DELAY_MS);
+    if (!autosaveDue()) return;
+    if (disposed) saveAfterRelease();
+    else autosaveTimer = setTimeout(() => void save(), AUTOSAVE_DELAY_MS);
   };
 
   const refreshGitMarks = async () => {
@@ -461,6 +472,7 @@ function TextFileTab(props: TabSurfaceProps) {
     view.destroy();
     view = undefined;
     props.saveState(session);
+    saveAfterRelease();
   });
 
   const onKeyDown = (event: KeyboardEvent) => {

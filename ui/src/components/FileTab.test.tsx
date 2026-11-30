@@ -11,6 +11,8 @@ import { isMac } from "../lib/shortcut";
 import { clearSelectionRequest, selectionRequest } from "../lib/selection-send";
 import { openFileWatch } from "../lib/open-file-watch";
 import type { TaskTab } from "../lib/task-tabs";
+import { setEditorAutosaveEnabled } from "../lib/editor-settings";
+import { forgetTabState, saveTabState } from "../lib/tab-content";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -31,6 +33,8 @@ afterEach(() => {
   invoke.mockReset();
   vi.unstubAllGlobals();
   clearSelectionRequest();
+  setEditorAutosaveEnabled(false);
+  forgetTabState("t1:file-f1");
 });
 
 const settle = async () => {
@@ -57,7 +61,7 @@ function mountTab(state?: unknown, target = tab.target) {
   dispose = render(() => (
     <><ConfirmHost />{shown() && (
       <FileTab taskId="t1" root="/w" tab={{ ...tab, target }} tabKey="t1:file-f1" state={saved ?? state}
-        saveState={(next) => { saved = next; }} setDirty={(value) => dirty.push(value)} />
+        saveState={(next) => { saved = next; saveTabState("t1:file-f1", next); }} setDirty={(value) => dirty.push(value)} />
     )}</>
   ), root);
   const view = () => {
@@ -138,6 +142,27 @@ describe("unsaved edits", () => {
     // Shown from what was kept, not read again.
     expect(invoke.mock.calls.filter(([command]) => command === "task_file_read")).toHaveLength(1);
   });
+});
+
+test("leaving a tab writes a pending autosave at once, and closing the tab does not", async () => {
+  setEditorAutosaveEnabled(true);
+  backend(() => Promise.resolve({ text: "a\n", version: VERSION, lineEnding: "lf", bom: false }));
+  const tab = mountTab();
+  await settle();
+  tab.view()?.dispatch({ changes: { from: 1, insert: "b" } });
+  tab.hide();
+  // A close forgets the tab's state in the same turn.
+  forgetTabState("t1:file-f1");
+  await settle();
+  expect(writes()).toEqual([]);
+  tab.show();
+  await settle();
+  tab.hide();
+  await settle();
+  expect(writes()).toEqual([["task_file_write", {
+    id: "t1", path: "src/a.txt", text: "ab\n", expected: VERSION, lineEnding: "lf", bom: false,
+  }]]);
+  expect(tab.dirty.at(-1)).toBe(false);
 });
 
 describe("changes on disk", () => {
