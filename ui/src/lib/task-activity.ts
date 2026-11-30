@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t, type MessageKey } from "../i18n";
+import { parseSummary } from "./pr-auto-feedback";
 import type { StatusTone } from "./status";
 
 /** One recorded event of a task, as the core stores it. */
@@ -125,6 +126,15 @@ export function describeActivity(entry: StoredActivity): ActivityRow {
     const status = AGENT_STATUS[detail ?? ""];
     return status ? { ...base, label: t(status.key), detail: null, tone: status.tone }
       : { ...base, label: t("activity.other"), detail: null, tone: "unknown" };
+  }
+  if (kind === "prompt_sent" && detail?.startsWith("pr:")) {
+    const summary = parseSummary(detail.slice(3));
+    const parts = summary ? [
+      summary.checks.length ? t("activity.prFeedback.checks").replace("{names}", summary.checks.join(", ")) : "",
+      summary.comments ? t("activity.prFeedback.comments").replace("{count}", String(summary.comments)) : "",
+      summary.conflict ? t("activity.prFeedback.conflict") : "",
+    ].filter(Boolean) : [];
+    return { ...base, label: t("activity.promptSent"), detail: [t("activity.prompt.pr"), ...parts].join(" · "), tone: "ready" };
   }
   if (kind === "prompt_sent") {
     const [how = "", tab] = (detail ?? "").split(":");

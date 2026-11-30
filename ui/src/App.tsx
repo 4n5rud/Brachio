@@ -93,6 +93,7 @@ import { statusTone, type AgentState } from "./lib/status";
 import { recordTurnBoundary, turnActive } from "./lib/checkpoints";
 import { openFileWatch } from "./lib/open-file-watch";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
+import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
 import { CORE_AGENT, shellKind } from "./lib/terminal";
 import { newSetupNonce, setupOutcome, wrapSetupCommands, type SetupOutcome, type SetupResult } from "./lib/setup-signal";
 import { sendShellInput } from "./lib/shell-input";
@@ -669,7 +670,10 @@ export function App() {
       return;
     }
     // The project's tasks are gone for good, so their queued prompts go too.
-    for (const taskId of ownedIds) clearTaskQueues(taskId);
+    for (const taskId of ownedIds) {
+      clearTaskQueues(taskId);
+      clearTaskPrFeedback(taskId);
+    }
     batch(() => {
       for (const task of tasks().filter((item) => item.repoId === id)) hideArchived(task);
       setArchived((items) => items.filter((item) => item.repoId !== id));
@@ -1213,7 +1217,10 @@ export function App() {
   // Shows what would be lost, and deletes the worktree and branch only after the user agrees.
   // Queued prompts go with a task deleted for good, and only once the deletion went through.
   const deleteArchived = async (task: TaskRow) => {
-    await clearQueuesAfter(() => deleteArchivedTask(task), () => clearTaskQueues(task.id));
+    await clearQueuesAfter(() => deleteArchivedTask(task), () => {
+      clearTaskQueues(task.id);
+      clearTaskPrFeedback(task.id);
+    });
   };
   /** True when the task was deleted; false when it was refused or cancelled. */
   const deleteArchivedTask = async (task: TaskRow): Promise<boolean> => {

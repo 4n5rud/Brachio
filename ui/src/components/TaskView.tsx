@@ -54,6 +54,12 @@ import { isMac } from "../lib/shortcut";
 import { clearSelectionRequest, fencedSelection, selectionRequest, type SelectionRequest } from "../lib/selection-send";
 import { pushToast } from "../lib/toasts";
 import { recordTaskActivity } from "../lib/task-activity";
+import { prReport } from "../lib/pr-status-store";
+import { feedbackItemsOf, loadFeedback, type FeedbackItem } from "../lib/pr-feedback";
+import {
+  autoFeedbackBlock, composeFeedback, markFeedbackSeen, newFeedback, prAutoFeedbackOn, prFeedbackBaselined, recordFeedbackSent,
+  sentFeedbackIds, summaryDetail,
+} from "../lib/pr-auto-feedback";
 import type { AgentKind } from "../lib/agent-catalog";
 import { tokenUsage } from "../lib/token-usage";
 import { NEW_TAB_KEYS } from "../lib/shortcut";
@@ -492,6 +498,46 @@ export function TaskView(props: {
     const id = props.task.id;
     if (!props.visible) return;
     for (const key of [terminalKey(id, "agent"), ...agentTabs(id).map((tab) => tabKey(id, tab))]) drainQueue(key);
+  });
+  // With "send PR feedback automatically" on, new failed checks, review comments and a merge conflict go to the
+  // task's first agent as one prompt. The pull request is read by the task list's own refresh; this only looks at
+  // its latest answer, and tries again on the next tick when the agent is not idle or the input holds text.
+  const feedbackReads = new Map<string, { checkedAt: number | null; items: FeedbackItem[] } | "loading">();
+  const sendPrFeedback = () => {
+    const id = props.task.id;
+    if (!prAutoFeedbackOn(id)) return;
+    const key = terminalKey(id, "agent");
+    const heldAt = queueHolds.get(key);
+    if (tabTone(key) !== "ready" || (heldAt !== undefined && Date.now() - heldAt < SEND_SETTLE_MS)) return;
+    const report = prReport(id);
+    const snapshot = report?.snapshot;
+    if (!report || !snapshot || snapshot.state !== "open") return;
+    const read = feedbackReads.get(id);
+    if (read === "loading") return;
+    if (read === undefined || read.checkedAt !== report.checkedAtMs) {
+      feedbackReads.set(id, "loading");
+      void loadFeedback(id).then((feedback) => {
+        feedbackReads.set(id, { checkedAt: report.checkedAtMs, items: feedbackItemsOf(feedback) });
+      }).catch(() => feedbackReads.delete(id));
+      return;
+    }
+    // Comments that were there when the setting was turned on are not new.
+    if (!prFeedbackBaselined(id)) markFeedbackSeen(id, read.items.filter((item) => item.kind === "comment").map((item) => item.id));
+    const send = composeFeedback(newFeedback({ enabled: true, items: read.items, snapshot, sent: sentFeedbackIds(id) }));
+    if (!send) return;
+    const prepared = primaryWriters.get(id)?.(send.text);
+    if (!prepared || autoFeedbackBlock({ enabled: true, hasNew: true, tone: "ready", userTyped: prepared.userTyped })) return;
+    queueHolds.set(key, Date.now());
+    void prepared.insert(true).then((ok) => {
+      if (!ok) { queueHolds.delete(key); return; }
+      const at = Date.now();
+      recordFeedbackSent(id, at, send.text, send.items.map((item) => item.id));
+      if ("__TAURI_INTERNALS__" in window) void recordTaskActivity(id, "prompt_sent", `pr:${summaryDetail(send.summary)}`, at).catch(() => {});
+    }).catch(() => queueHolds.delete(key));
+  };
+  createEffect(() => {
+    queueTick();
+    if (props.visible) sendPrFeedback();
   });
   const [queueOpen, setQueueOpen] = createSignal(false);
   const agentOfKey = (key: string): AgentKind => {
