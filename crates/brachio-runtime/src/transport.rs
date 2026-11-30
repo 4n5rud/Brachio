@@ -152,23 +152,53 @@ mod platform {
 
     /// Where earlier versions put the socket on macOS, other than the place used now. Only
     /// places that pass the same owner checks are returned, and nothing is created.
+    #[cfg(target_os = "macos")]
     fn older_socket_paths(endpoint: &str) -> Vec<PathBuf> {
-        if !cfg!(target_os = "macos") {
-            return Vec::new();
-        }
         let uid = rustix::process::geteuid().as_raw();
         let current = socket_path(endpoint).ok();
-        // The user's own temporary folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`) is not reachable
-        // without a new dependency, so only the folder `TMPDIR` names now is tried.
-        [older_socket_path_in(endpoint, &std::env::temp_dir(), uid)]
-            .into_iter()
-            .flatten()
-            .filter(|path| Some(path) != current.as_ref())
-            .collect()
+        let temp = std::env::temp_dir();
+        let mut paths = Vec::new();
+        for base in std::iter::once(temp.as_path()).chain(mac_user_temp_dir()) {
+            if let Some(path) = older_socket_path_in(endpoint, base, uid) {
+                if Some(&path) != current.as_ref() && !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn older_socket_paths(_endpoint: &str) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Finder used the macOS per-user directory even when this launch has a different TMPDIR.
+    #[cfg(target_os = "macos")]
+    pub(super) fn mac_user_temp_dir() -> Option<&'static Path> {
+        static SYSTEM_TEMP: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        SYSTEM_TEMP
+            .get_or_init(|| {
+                let result = std::process::Command::new("/usr/bin/getconf")
+                    .arg("DARWIN_USER_TEMP_DIR")
+                    .output()
+                    .ok()?;
+                if !result.status.success() {
+                    return None;
+                }
+                let path = PathBuf::from(
+                    std::str::from_utf8(&result.stdout)
+                        .ok()?
+                        .trim_end_matches(['\n', '\r']),
+                );
+                path.is_absolute().then_some(path)
+            })
+            .as_deref()
     }
 
     /// The `brachio-runtime` socket under a temporary folder, when that folder and the socket
     /// folder inside it are the user's own and closed to others.
+    #[cfg(any(target_os = "macos", test))]
     fn older_socket_path_in(endpoint: &str, temp_dir: &Path, uid: u32) -> Option<PathBuf> {
         if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
             return None;
@@ -706,8 +736,12 @@ mod tests {
 
         impl Older {
             fn start() -> Self {
+                Self::start_in(&std::env::temp_dir())
+            }
+
+            fn start_in(folder: &std::path::Path) -> Self {
                 let endpoint = format!("bo-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-                let directory = std::fs::canonicalize(std::env::temp_dir())
+                let directory = std::fs::canonicalize(folder)
                     .expect("resolve temp folder")
                     .join("brachio-runtime");
                 let _ = std::fs::DirBuilder::new().mode(0o700).create(&directory);
@@ -747,6 +781,37 @@ mod tests {
                 .await
                 .expect("accept");
             drop((client, server));
+        }
+
+        #[tokio::test]
+        async fn changed_tmpdir_still_reaches_a_finder_runtime() {
+            const TARGET: &str = "BRACHIO_TEST_FINDER_ENDPOINT";
+            if let Ok(endpoint) = std::env::var(TARGET) {
+                assert_ne!(
+                    std::fs::canonicalize(std::env::temp_dir()).expect("test TMPDIR"),
+                    std::fs::canonicalize(
+                        platform::mac_user_temp_dir().expect("Finder temp directory")
+                    )
+                    .expect("Finder temp directory exists"),
+                );
+                connect(&endpoint)
+                    .await
+                    .expect("connect with different TMPDIR");
+                return;
+            }
+            let older =
+                Older::start_in(platform::mac_user_temp_dir().expect("Finder temp directory"));
+            let module = module_path!().split_once("::").expect("test module").1;
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    &format!("{module}::changed_tmpdir_still_reaches_a_finder_runtime"),
+                ])
+                .env("TMPDIR", "/tmp")
+                .env(TARGET, &older.endpoint)
+                .status()
+                .expect("run test client");
+            assert!(status.success());
         }
 
         #[tokio::test]
