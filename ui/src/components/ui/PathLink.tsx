@@ -3,6 +3,7 @@ import { t } from "../../i18n";
 import { revealPath } from "../../lib/workspace";
 import { isMac } from "../../lib/shortcut";
 import { pushToast } from "../../lib/toasts";
+import { useAsyncAction } from "../../lib/async-action";
 import { IconButton } from "./IconButton";
 import { Menu, MenuItem } from "./Menu";
 import { Tooltip } from "./Tooltip";
@@ -17,12 +18,14 @@ function splitPath(path: string): [string, string] {
   return [path.slice(0, cut), path.slice(cut)];
 }
 
-export async function copyPath(path: string) {
+export async function copyPath(path: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(path);
     pushToast({ tone: "success", message: t("path.copied") });
+    return true;
   } catch (failure) {
     pushToast({ tone: "error", message: String(failure) });
+    return false;
   }
 }
 
@@ -36,6 +39,8 @@ export function PathLink(props: { path: string; copyable?: boolean }) {
     revealPath(props.path).catch((failure) => pushToast({ tone: "error", message: String(failure) }));
   };
   const parts = () => splitPath(props.path);
+  // The copy button shows a check for SUCCESS_MS after a copy that worked.
+  const copy = useAsyncAction(async () => { if (!(await copyPath(props.path))) throw new Error("copy failed"); }, { minMs: 0 });
   return (
     <span class="path-link">
       <Tooltip label={props.path}>
@@ -48,7 +53,7 @@ export function PathLink(props: { path: string; copyable?: boolean }) {
         )}
       </Tooltip>
       <Show when={props.copyable !== false}>
-        <IconButton icon="copy" size="sm" label={t("path.copy")} onClick={(event) => { event.stopPropagation(); void copyPath(props.path); }} />
+        <IconButton icon="copy" size="sm" label={t("path.copy")} done={copy.done()} onClick={(event) => { event.stopPropagation(); void copy.run(); }} />
       </Show>
       <Show when={menu()}>
         {(anchor) => (

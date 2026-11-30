@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, test } from "vitest";
 import { TaskList } from "./TaskList";
@@ -78,4 +79,30 @@ test("a project's menu offers removal and reports which project", () => {
   expect(item).toBeDefined();
   item?.click();
   expect(removed).toEqual(["repo"]);
+});
+
+test("only a task added after the list was filled opens into place", async () => {
+  const [tasks, setTasks] = createSignal<TaskRow[]>([]);
+  const root = document.createElement("div");
+  document.body.append(root);
+  dispose = render(() => (
+    <TaskList
+      tasks={tasks()}
+      repos={[{ id: "repo", name: "Repo", isGit: true }]}
+      selectedId={undefined}
+      onSelect={() => {}}
+      initialCollapsed={new Set()}
+      prFor={() => null}
+      needsYou={0}
+      now={0}
+    />
+  ), root);
+  const entering = () => [...root.querySelectorAll<HTMLElement>(".task-item-enter")].map((row) => row.querySelector(".task-title")?.textContent);
+  // The tasks that load at start do not move.
+  setTasks([task("a"), task("b")]);
+  expect(root.querySelectorAll(".task-item")).toHaveLength(2);
+  expect(entering()).toEqual([]);
+  // A new one does.
+  setTasks([task("a"), task("b"), task("c")]);
+  expect(entering()).toEqual(["Task c"]);
 });

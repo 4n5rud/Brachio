@@ -27,6 +27,8 @@ export function TaskRowItem(props: {
   selected: boolean;
   now: number;
   unread: number;
+  /** The row was added after the list was first shown, so it opens into place. */
+  entering?: boolean;
   /** The agent finished while the task was not open. */
   finished?: boolean;
   /** The pull request chip to show; read from the pull request store when left out. */
@@ -80,7 +82,7 @@ export function TaskRowItem(props: {
   return (
     <button
       class="task-item"
-      classList={{ "task-item-child": props.child }}
+      classList={{ "task-item-child": props.child, "task-item-enter": props.entering }}
       data-current={props.selected || undefined}
       type="button"
       title={props.task.title}

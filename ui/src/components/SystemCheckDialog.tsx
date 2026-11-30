@@ -2,7 +2,7 @@ import { For, Show, createSignal } from "solid-js";
 import { createGuardedResource } from "../lib/guarded-resource";
 import { t, type MessageKey } from "../i18n";
 import { diagnosticReport, markFirstRunSeen, runSystemCheck, type CheckId, type CheckState } from "../lib/system-check";
-import { pushToast } from "../lib/toasts";
+import { useAsyncAction } from "../lib/async-action";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { StatusGlyph } from "./ui/StatusBadge";
@@ -21,26 +21,21 @@ const HINT: Record<CheckId, MessageKey> = {
 
 function SystemCheckDialog(props: { onClose: () => void }) {
   const [items, { refetch, error: checkError }] = createGuardedResource(() => true, () => runSystemCheck());
-  const [copied, setCopied] = createSignal(false);
-  const copyReport = async () => {
+  // The copied wording and check last SUCCESS_MS, then the button returns to its rest state.
+  const copy = useAsyncAction(async () => {
     const list = items();
     if (!list) return;
-    try {
-      await navigator.clipboard.writeText(diagnosticReport(list, navigator.platform));
-      setCopied(true);
-    } catch (failure) {
-      setCopied(false);
-      pushToast({ tone: "error", title: t("error.title"), message: String(failure) });
-    }
-  };
+    await navigator.clipboard.writeText(diagnosticReport(list, navigator.platform));
+  }, { minMs: 0, failureToast: true });
+  const copied = copy.done;
   return (
     <Dialog title={t("check.title")} size="sheet" onClose={props.onClose}
       footer={
         <>
-          <Button variant="ghost" disabled={!items()} onClick={() => void copyReport()}>
+          <Button variant="ghost" icon="copy" done={copied()} disabled={!items()} onClick={() => void copy.run()}>
             {copied() ? t("check.copied") : t("check.diagnose")}
           </Button>
-          <Button onClick={() => { setCopied(false); void refetch(); }} loading={items.loading}
+          <Button onClick={() => void refetch()} loading={items.loading}
             loadingLabel={t("check.running")}>{t("check.rerun")}</Button>
           <Button variant="primary" onClick={props.onClose}>{t("workspace.close")}</Button>
         </>
