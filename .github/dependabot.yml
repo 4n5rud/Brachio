@@ -47,6 +47,8 @@ updates:
     groups:
       tauri:
         patterns: ["@tauri-apps/*"]
+      xterm:
+        patterns: ["@xterm/*"]
       ui-production:
         dependency-type: production
         update-types: [minor, patch]
