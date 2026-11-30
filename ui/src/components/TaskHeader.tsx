@@ -28,10 +28,10 @@ export function TaskHeader(props: {
         <h1 title={props.title}>{props.title}</h1>
         <div class="task-header-meta">
           <StatusBadge status={props.status} />
-          <button type="button" class="task-header-branch" title={t("taskMenu.copyBranch")}
+          <button type="button" class="task-header-branch" title={`${t("taskMenu.copyBranch")}: ${props.branch}`}
             onClick={() => void copyBranch.run()}>
             <SwapIcon name="ghBranch" done={copyBranch.done()} class="icon-sm" />
-            {props.branch}
+            <span class="task-header-branch-name">{props.branch}</span>
           </button>
           {props.account}
           <DiffStat additions={props.additions} deletions={props.deletions} />
