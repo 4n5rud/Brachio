@@ -150,6 +150,7 @@ export const en = {
   "task.lossIgnoredExamples": "Ignored items, such as {names}",
   "task.lossTerminals": "Running terminals",
   "task.lossQueuedPrompts": "Queued prompts",
+  "task.lossUnsaved": "Unsaved files: {names}",
   "task.deleteBlockedRunning": "This task still has running terminals. Stop them, then delete the task.",
   "task.deleteBlockedUnknown": "Brachio could not check whether this task's terminals are still running, so it cannot be deleted yet. Try again in a moment.",
   "task.deleteBlockedClose": "Close",

@@ -14,8 +14,19 @@ import { alertSoundKind, playAlertSound } from "./lib/alert-sound";
 import { archiveIfMerged, autoArchiveMergedEnabled, mergedTasksToArchive } from "./lib/auto-archive";
 import { prReport } from "./lib/pr-status-store";
 import { quitConfirmEnabled, runningAgentKeys, setQuitConfirmEnabled } from "./lib/quit-confirm";
-import { confirmQuitUnsaved, unsavedTabs } from "./lib/editor-settings";
+import { confirmQuitUnsaved, markUnsaved, unsavedFilesOf, unsavedTabs } from "./lib/editor-settings";
 import { registerTabSurface } from "./components/TabSurface";
+
+type UnsavedFiles = ReturnType<typeof unsavedFilesOf>;
+const unsavedLoss = (files: UnsavedFiles) => files.length === 0 ? [] :
+  [{ label: t("task.lossUnsaved").replace("{names}", () => files.map((file) => file.path).join(", ")), count: files.length }];
+/** Only for tabs whose task is gone for good. */
+const dropUnsaved = (files: UnsavedFiles) => {
+  for (const { key } of files) {
+    markUnsaved(key, false);
+    forgetTabState(key);
+  }
+};
 
 // The code editor and its dependencies load the first time a file tab is shown.
 registerTabSurface("file", () => import("./components/FileTab").then((module) => module.FileTab));
@@ -102,6 +113,7 @@ import { sendShellInput } from "./lib/shell-input";
 import { requestShell } from "./lib/shell-request";
 import { terminalKey } from "./lib/terminal-layout";
 import { requestNewTab } from "./lib/tab-request";
+import { forgetTabState } from "./lib/tab-content";
 import type { DiffTotals } from "./lib/diff";
 import { pasteText } from "./lib/terminal-paste";
 import { loadApprovedSetups, saveApprovedSetups } from "./lib/setup-approval";
@@ -665,9 +677,11 @@ export function App() {
     const name = repo.name;
     const ownedIds = [...tasks(), ...archived()].filter((task) => task.repoId === id).map((task) => task.id);
     const owned = ownedIds.length;
+    const unsavedFiles = unsavedFilesOf(ownedIds);
     const agreed = await confirmDialog({
       title: t("project.removeTitle").replace("{name}", () => name),
       body: owned === 0 ? t("project.removeBody") : t("project.removeWithTasksBody").replace("{count}", String(owned)),
+      loss: unsavedLoss(unsavedFiles),
       confirmLabel: t("project.remove"),
     });
     if (!agreed) return;
@@ -691,6 +705,8 @@ export function App() {
       setArchived((items) => items.filter((item) => item.repoId !== id));
       setRepos((list) => list.filter((item) => item.id !== id));
     });
+    // After the batch: a view it unmounted has saved its state by now.
+    dropUnsaved(unsavedFiles);
   };
 
   const reportDraftProblem = () => {
@@ -1248,6 +1264,7 @@ export function App() {
     await clearQueuesAfter(() => deleteArchivedTask(task), () => {
       clearTaskQueues(task.id);
       clearTaskPrFeedback(task.id);
+      dropUnsaved(unsavedFilesOf([task.id]));
     });
   };
   /** True when the task was deleted; false when it was refused or cancelled. */
@@ -1255,6 +1272,7 @@ export function App() {
     const queued = taskQueuedCount(task.id);
     const folderProject = repos().find((item) => item.id === task.repoId)?.isGit === false;
     const loss = await previewTaskDeletion(task.id);
+    const unsavedLost = unsavedLoss(unsavedFilesOf([task.id]));
     const block = deleteBlock(loss);
     if (block) {
       await confirmDialog({
@@ -1273,7 +1291,7 @@ export function App() {
       ? {
           title: t("task.deleteFolderTitle"),
           body: t("task.deleteFolderBody").replace("{path}", () => task.worktreePath ?? ""),
-          loss: queued > 0 ? [{ label: t("task.lossQueuedPrompts"), count: queued }] : undefined,
+          loss: [...(queued > 0 ? [{ label: t("task.lossQueuedPrompts"), count: queued }] : []), ...unsavedLost],
           confirmLabel: t("task.deleteConfirm"),
           tone: "danger",
         }
@@ -1292,6 +1310,7 @@ export function App() {
             },
             { label: t("task.lossTerminals"), count: loss.runningTerminals },
             ...(queued > 0 ? [{ label: t("task.lossQueuedPrompts"), count: queued }] : []),
+            ...unsavedLost,
           ],
           note: loss.ignoredEntries > 0 ? t("task.deleteIgnoredNote") : undefined,
           confirmLabel: t("task.deleteConfirm"),

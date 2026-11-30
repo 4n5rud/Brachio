@@ -207,7 +207,7 @@ export function TaskView(props: {
   };
   const onContentDirty = (id: string, tab: TaskTab, dirty: boolean) => {
     setTabDirty(tab.id, dirty);
-    markUnsaved(tabKey(id, tab), dirty);
+    markUnsaved(tabKey(id, tab), dirty, tab.target);
     if (dirty) keepTab(id, tab);
   };
   const selectedTab = (id: string): TaskTab | undefined => {

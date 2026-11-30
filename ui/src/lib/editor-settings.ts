@@ -40,7 +40,16 @@ export async function confirmQuitUnsaved(ask: (count: number) => Promise<boolean
   return count === 0 || ask(count);
 }
 
-export function markUnsaved(key: string, dirty: boolean): void {
+const paths = new Map<string, string>();
+
+/** The unsaved file tabs of these tasks, with the path each one shows. */
+export const unsavedFilesOf = (taskIds: readonly string[]): { key: string; path: string }[] =>
+  [...unsaved()].filter((key) => taskIds.some((id) => key.startsWith(`${id}:`)))
+    .map((key) => ({ key, path: paths.get(key) ?? key }));
+
+export function markUnsaved(key: string, dirty: boolean, path?: string | null): void {
+  if (!dirty) paths.delete(key);
+  else if (path) paths.set(key, path);
   setUnsaved((current) => {
     if (current.has(key) === dirty) return current;
     const next = new Set(current);
