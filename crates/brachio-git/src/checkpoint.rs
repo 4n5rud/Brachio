@@ -2,6 +2,7 @@
 //! `refs/brachio/checkpoints/<task>/<n>`. A snapshot is built in a throwaway index, so the
 //! user's branch, index and HEAD are never touched.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -247,7 +248,6 @@ fn parse_row(line: &str, pattern: &str) -> Option<Checkpoint> {
 
 struct Taken {
     number: u32,
-    tree: String,
     created: Option<Checkpoint>,
 }
 
@@ -267,29 +267,36 @@ pub fn capture_checkpoint(
 }
 
 fn take(git: &Git, task_id: &str, kind: CaptureKind) -> Result<Taken, GitError> {
-    let prefix = ref_prefix(task_id)?;
-    let existing = list_checkpoints(git, task_id)?;
+    let tree = snapshot_tree(git)?;
+    record(git, task_id, kind, &tree)
+}
+
+/// Writes the worktree's files as a tree, without storing a restore point.
+fn snapshot_tree(git: &Git) -> Result<String, GitError> {
     let index = TempIndex::create(git, true)?;
     let indexed = index.git(git);
     indexed.run(&["add", "-A", "--", "."])?;
-    let tree = indexed.run(&["write-tree"])?;
+    indexed.run(&["write-tree"])
+}
 
+fn record(git: &Git, task_id: &str, kind: CaptureKind, tree: &str) -> Result<Taken, GitError> {
+    let prefix = ref_prefix(task_id)?;
+    let existing = list_checkpoints(git, task_id)?;
     let latest = existing.last();
     let latest_tree = latest
         .map(|checkpoint| git.run(&["rev-parse", &format!("{}^{{tree}}", checkpoint.commit)]))
         .transpose()?;
     if let (Some(latest), Some(latest_tree)) = (latest, &latest_tree) {
-        if *latest_tree == tree {
+        if latest_tree == tree {
             return Ok(Taken {
                 number: latest.number,
-                tree,
                 created: None,
             });
         }
     }
 
     let (files, additions, deletions) = match &latest_tree {
-        Some(base) => change_counts(git, base, &tree)?,
+        Some(base) => change_counts(git, base, tree)?,
         None => (0, 0, 0),
     };
     let subject = format!(
@@ -300,7 +307,7 @@ fn take(git: &Git, task_id: &str, kind: CaptureKind) -> Result<Taken, GitError> 
         "-c",
         "commit.gpgsign=false",
         "commit-tree",
-        &tree,
+        tree,
         "-m",
         &subject,
     ])?;
@@ -313,7 +320,6 @@ fn take(git: &Git, task_id: &str, kind: CaptureKind) -> Result<Taken, GitError> 
         .unwrap_or(0);
     Ok(Taken {
         number,
-        tree,
         created: Some(Checkpoint {
             number,
             commit,
@@ -412,10 +418,12 @@ pub fn checkpoint_diff(git: &Git, task_id: &str, number: u32) -> Result<Checkpoi
 }
 
 /// Puts the worktree's files back as a restore point has them. A backup restore point is taken
-/// first, so the restore can be undone. The branch, index and HEAD are not touched.
+/// first, so the restore can be undone. The branch, index and HEAD are not touched, and neither
+/// are the contents of nested repositories.
 ///
 /// # Errors
-/// Fails when the restore point does not exist or git or the file system fails.
+/// Fails when the restore point does not exist or git or the file system fails. A restore that
+/// would write into a nested repository is refused before anything changes.
 pub fn restore_checkpoint(
     git: &Git,
     worktree: &Path,
@@ -427,25 +435,30 @@ pub fn restore_checkpoint(
         .find(|checkpoint| checkpoint.number == number)
         .ok_or_else(|| rejected("That restore point no longer exists."))?;
     let target_tree = git.run(&["rev-parse", &format!("{}^{{tree}}", target.commit)])?;
-    let backup = take(git, task_id, CaptureKind::BeforeRestore)?;
-
-    let stale = git.run_text(&[
-        "diff-tree",
-        "-r",
-        "-z",
-        "--name-only",
-        "--diff-filter=A",
-        &target_tree,
-        &backup.tree,
-    ])?;
-    for name in stale.split('\0').filter(|name| !name.is_empty()) {
-        remove_file_and_empty_parents(worktree, name)?;
+    // Everything is decided before the first file changes.
+    let now_tree = snapshot_tree(git)?;
+    let wanted = tree_entries(git, &target_tree)?;
+    let present = tree_entries(git, &now_tree)?;
+    refuse_writing_into_nested_repositories(&wanted, &present)?;
+    // A nested repository is never removed: no snapshot holds its contents.
+    let stale: Vec<&String> = present
+        .iter()
+        .filter(|(path, gitlink)| !**gitlink && !wanted.contains_key(*path))
+        .map(|(path, _)| path)
+        .collect();
+    if !stale.iter().all(|name| can_change(name)) {
+        return Err(rejected(
+            "A restore point names a path that cannot be changed.",
+        ));
     }
+    let backup = record(git, task_id, CaptureKind::BeforeRestore, &now_tree)?;
 
-    let index = TempIndex::create(git, false)?;
-    let indexed = index.git(git);
-    indexed.run(&["read-tree", &target_tree])?;
-    indexed.run(&["checkout-index", "-a", "-f"])?;
+    apply(git, worktree, &target_tree, &stale).map_err(|error| {
+        rejected(format!(
+            "The restore stopped part way. Restore point #{} holds the files as they were. {error}",
+            backup.number
+        ))
+    })?;
 
     prune_to(git, task_id, MAX_CHECKPOINTS)?;
     Ok(Restored {
@@ -453,17 +466,77 @@ pub fn restore_checkpoint(
     })
 }
 
-fn remove_file_and_empty_parents(worktree: &Path, relative: &str) -> Result<(), GitError> {
-    let path = Path::new(relative);
-    let safe = path
-        .components()
-        .all(|part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")));
-    if !safe {
-        return Err(rejected(
-            "A restore point names a path that cannot be changed.",
-        ));
+fn apply(git: &Git, worktree: &Path, tree: &str, stale: &[&String]) -> Result<(), GitError> {
+    for name in stale {
+        remove_file_and_empty_parents(worktree, name)?;
     }
-    let file = worktree.join(path);
+    let index = TempIndex::create(git, false)?;
+    let indexed = index.git(git);
+    indexed.run(&["read-tree", tree])?;
+    indexed.run(&["checkout-index", "-a", "-f"]).map(drop)
+}
+
+/// The paths a tree holds, each with whether it is a gitlink: a nested repository.
+fn tree_entries(git: &Git, tree: &str) -> Result<BTreeMap<String, bool>, GitError> {
+    let text = git.run_text(&["ls-tree", "-r", "-z", "--full-tree", tree])?;
+    text.split('\0')
+        .filter(|record| !record.is_empty())
+        .map(|record| {
+            let (info, path) = record
+                .split_once('\t')
+                .filter(|(_, path)| !path.contains(char::REPLACEMENT_CHARACTER))
+                .ok_or_else(|| rejected("A restore point names a path that cannot be read."))?;
+            Ok((path.to_owned(), info.starts_with("160000 ")))
+        })
+        .collect()
+}
+
+fn refuse_writing_into_nested_repositories(
+    wanted: &BTreeMap<String, bool>,
+    present: &BTreeMap<String, bool>,
+) -> Result<(), GitError> {
+    // Case is ignored because the file system may ignore it.
+    let nested: Vec<String> = present
+        .iter()
+        .filter(|(_, gitlink)| **gitlink)
+        .map(|(path, _)| format!("{}/", path.to_lowercase()))
+        .collect();
+    let blocked: Vec<&str> = wanted
+        .iter()
+        .filter(|(_, gitlink)| !**gitlink)
+        .filter(|(path, _)| {
+            let path = format!("{}/", path.to_lowercase());
+            nested
+                .iter()
+                .any(|repo| path.starts_with(repo) || repo.starts_with(&path))
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+    if blocked.is_empty() {
+        return Ok(());
+    }
+    Err(rejected(format!(
+        "Nothing was changed. Restoring would overwrite a nested repository, which no restore point can bring back. Move it aside first. Affected: {}",
+        examples(&blocked)
+    )))
+}
+
+fn examples(paths: &[&str]) -> String {
+    let shown = paths[..paths.len().min(5)].join(", ");
+    match paths.len().saturating_sub(5) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+fn can_change(relative: &str) -> bool {
+    Path::new(relative)
+        .components()
+        .all(|part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")))
+}
+
+fn remove_file_and_empty_parents(worktree: &Path, relative: &str) -> Result<(), GitError> {
+    let file = worktree.join(relative);
     match fs::remove_file(&file) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

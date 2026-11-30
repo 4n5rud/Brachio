@@ -155,6 +155,37 @@ fn restore_rewrites_files_and_can_itself_be_undone() {
 }
 
 #[test]
+fn restore_leaves_a_nested_repository_alone_and_refuses_to_write_into_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path();
+    let git = init_repo(root);
+    let plain = capture(&git, CaptureKind::TurnEnd).expect("created");
+    fs::create_dir(root.join("sub")).expect("mkdir");
+    fs::write(root.join("sub").join("f.txt"), "outer\n").expect("write");
+    let with_sub = capture(&git, CaptureKind::TurnEnd).expect("created");
+    fs::remove_dir_all(root.join("sub")).expect("remove");
+    let nested = root.join("sub");
+    fs::create_dir(&nested).expect("mkdir");
+    let inner = init_repo(&nested);
+    fs::write(nested.join("f.txt"), "inner\n").expect("write");
+    fs::write(root.join("a.txt"), "edited\n").expect("write");
+    fs::write(root.join("made.txt"), "made\n").expect("write");
+
+    let error = restore_checkpoint(&git, root, "task-1", with_sub.number).expect_err("refused");
+    assert!(error.to_string().contains("sub/f.txt"), "{error}");
+    assert_eq!(read(root, "a.txt"), "edited\n");
+    assert_eq!(read(root, "made.txt"), "made\n");
+    assert_eq!(read(root, "sub/f.txt"), "inner\n");
+    assert_eq!(list_checkpoints(&git, "task-1").expect("list").len(), 2);
+
+    restore_checkpoint(&git, root, "task-1", plain.number).expect("restore");
+    assert_eq!(read(root, "a.txt"), "base\n");
+    assert!(!root.join("made.txt").exists());
+    assert_eq!(read(root, "sub/f.txt"), "inner\n");
+    assert_eq!(run(&inner, &["log", "--format=%s"]), "base");
+}
+
+#[test]
 fn diff_compares_a_point_with_the_one_before() {
     let dir = tempfile::tempdir().expect("temp dir");
     let git = init_repo(dir.path());
