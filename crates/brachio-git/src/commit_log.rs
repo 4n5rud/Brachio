@@ -7,8 +7,7 @@ use crate::git::{Git, GitError};
 pub const MAX_COMMITS: usize = 200;
 const MAX_LISTING_BYTES: usize = 512 * 1024;
 const MAX_PATCH_BYTES: usize = 256 * 1024;
-const FIELD: char = '\x1f';
-const RECORD: char = '\x1e';
+const FIELDS: usize = 6;
 
 /// One commit with the links the graph needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +56,7 @@ pub fn list_commits(git: &Git, limit: usize) -> Result<Vec<CommitEntry>, GitErro
             "--topo-order",
             "--no-color",
             &count,
-            "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%D%x1f%s%x1e",
+            "--format=%H%x00%P%x00%an%x00%ct%x00%D%x00%s%x00",
             "HEAD",
             "--",
         ],
@@ -66,22 +65,26 @@ pub fn list_commits(git: &Git, limit: usize) -> Result<Vec<CommitEntry>, GitErro
     Ok(parse_commits(&listing))
 }
 
+/// Git allows no NUL in commit metadata, so each record is exactly `FIELDS` NUL-terminated fields.
 fn parse_commits(listing: &str) -> Vec<CommitEntry> {
-    listing
-        .split(RECORD)
+    let mut fields: Vec<&str> = listing.split('\0').collect();
+    // What follows the last NUL is a line break or a field cut by the size limit.
+    fields.pop();
+    fields
+        .chunks_exact(FIELDS)
         .filter_map(|record| {
-            let mut fields = record.trim_start_matches('\n').split(FIELD);
-            let hash = fields.next().filter(|hash| !hash.is_empty())?;
-            let parents = fields.next()?;
-            let author = fields.next()?;
-            let time = fields.next()?;
-            let refs = fields.next()?;
-            let subject = fields.next()?;
+            let &[hash, parents, author, time, refs, subject] = record else {
+                return None;
+            };
+            let hash = hash.trim_start_matches('\n');
+            if hash.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
             Some(CommitEntry {
                 hash: hash.to_owned(),
                 parents: parents.split_whitespace().map(str::to_owned).collect(),
                 author: author.to_owned(),
-                time_secs: time.parse().unwrap_or(0),
+                time_secs: time.parse().ok()?,
                 refs: refs
                     .split(", ")
                     .filter_map(|name| name.strip_prefix("HEAD -> ").or(Some(name)))
@@ -157,7 +160,8 @@ mod tests {
 
     #[test]
     fn parses_parents_and_refs() {
-        let listing = "aaa\x1fbbb ccc\x1fAnn\x1f10\x1fHEAD -> main, tag: v1\x1fMerge\x1e\nbbb\x1f\x1fBob\x1f5\x1f\x1fRoot\x1e";
+        let listing =
+            "aaa\0bbb ccc\0Ann\x0010\0HEAD -> main, tag: v1\0Merge\0\nbbb\0\0Bob\x005\0\0Root\0\n";
         let commits = parse_commits(listing);
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].parents, ["bbb", "ccc"]);
@@ -199,6 +203,44 @@ mod tests {
         let patch = commit_patch(&git, &commits[0].hash).expect("patch");
         assert!(patch.patch.contains("b.txt"));
         assert!(!patch.patch.contains("c.txt"));
+    }
+
+    #[test]
+    fn separator_characters_in_names_and_subjects_stay_in_their_field() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let git = Git::new(dir.path());
+        run(&git, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("a.txt"), "a").expect("write");
+        run(&git, &["add", "-A"]);
+        run(
+            &git,
+            &[
+                "-c",
+                "user.name=An\u{1f}n\u{1e}a",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "hello\u{1f}wide\u{1e}world",
+            ],
+        );
+        let commits = list_commits(&git, 10).expect("list");
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].author, "An\u{1f}n\u{1e}a");
+        assert_eq!(commits[0].subject, "hello\u{1f}wide\u{1e}world");
+        assert!(commits[0].time_secs > 0);
+    }
+
+    #[test]
+    fn a_cut_or_malformed_record_is_not_a_commit() {
+        let whole = "aaa\0\0Ann\x0010\0\0One\0\n";
+        assert_eq!(
+            parse_commits(&format!("{whole}bbb\0\0Bob\x005\0\0Tw")).len(),
+            1
+        );
+        assert!(parse_commits("not a hash\0\0Ann\x0010\0\0One\0\n").is_empty());
+        assert!(parse_commits("aaa\0\0Ann\0soon\0\0One\0\n").is_empty());
     }
 
     #[test]
