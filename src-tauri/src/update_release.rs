@@ -18,7 +18,7 @@ pub async fn open_update_release() -> Result<(), String> {
         #[cfg(not(any(windows, target_os = "macos")))]
         let mut command = std::process::Command::new("xdg-open");
         let status = command
-            .arg("https://github.com/4n5rud/Brachio/releases/latest")
+            .arg("https://github.com/4n5rud/Brachio/releases")
             .status()
             .map_err(|error| error.to_string())?;
         if !status.success() {
