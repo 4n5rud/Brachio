@@ -482,6 +482,7 @@ pub fn run() {
             task_checkpoints::task_checkpoint_list,
             task_checkpoints::task_checkpoint_diff,
             task_checkpoints::task_checkpoint_restore,
+            task_checkpoints::fork_task,
             task_commits::task_commit_list,
             task_commits::task_commit_diff,
             task_ports::task_assign_port,
