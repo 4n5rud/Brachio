@@ -138,6 +138,29 @@ mod tests {
     }
 
     #[test]
+    fn dropping_the_last_owner_releases_an_active_hold() {
+        struct SignalsDrop(mpsc::Sender<()>);
+
+        impl Drop for SignalsDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        let (released, signal) = mpsc::channel();
+        let keep = Arc::new(KeepAwake::with(move || Ok(SignalsDrop(released.clone()))));
+        let second_owner = Arc::clone(&keep);
+        keep.set(true).expect("hold");
+        drop(keep);
+        assert_eq!(signal.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        drop(second_owner);
+        signal
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("dropping the last owner releases the hold");
+    }
+
+    #[test]
     fn a_failed_hold_is_reported_and_can_be_retried() {
         let keep = KeepAwake::with(|| -> Result<(), String> { Err("no power api".to_owned()) });
         assert_eq!(keep.set(true), Err("no power api".to_owned()));
