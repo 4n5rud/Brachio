@@ -501,7 +501,7 @@ export function TaskView(props: {
   // Typed into the working agent and sent with Enter, which is how the agent itself folds in a follow-up.
   const steerTab = async (key: string, text: string) => {
     const writer = key === terminalKey(props.task.id, "agent") ? primaryWriters.get(props.task.id) : secondaryWriters.get(key);
-    const prepared = writer?.(text, { steering: true });
+    const prepared = writer?.(text);
     if (prepared && steerBlock({ agent: agentOfKey(key), tone: tabTone(key), userTyped: prepared.userTyped, text }) === "typing") {
       pushToast({ tone: "error", message: t("queue.steer.typing") });
       return false;

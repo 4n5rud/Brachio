@@ -593,7 +593,6 @@ export const ko: Messages = {
   "draft.problem.noAgent": "내용을 받을 에이전트 탭이 열려 있지 않습니다. 에이전트 탭을 먼저 선택하세요.",
   "draft.problem.approval": "에이전트가 승인을 기다리고 있습니다. 먼저 승인 여부를 답하세요.",
   "draft.problem.blocked": "에이전트가 로그인을 기다리고 있습니다. 먼저 로그인하세요.",
-  "draft.problem.working": "에이전트가 작업 중입니다. 쉬고 있을 때 다시 시도하세요.",
   "draft.problem.exited": "에이전트가 종료되었습니다. 다시 시작한 뒤 시도하세요.",
   "draft.problem.notReady": "에이전트 입력란이 아직 준비되지 않았습니다. 잠시 뒤 다시 시도하세요.",
   "draft.problem.changed": "선택한 탭이 바뀌었습니다. 다시 시도하세요.",
