@@ -1,52 +1,19 @@
 import { Button } from "./ui/Button";
+import { Toggle } from "./ui/Toggle";
 import { IconButton } from "./ui/IconButton";
-import { invoke } from "@tauri-apps/api/core";
 import { For, Show, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { takeDraftProblem } from "../lib/draft-problem";
 import { openExternalLink } from "../lib/pr-status";
+import { prAutoFeedbackOn, setPrAutoFeedback } from "../lib/pr-auto-feedback";
+import { DRAFT_LIMIT, feedbackItemsOf, loadFeedback, type FeedbackItem } from "../lib/pr-feedback";
 import { Icon } from "./Icon";
 import { FileRow } from "./FileRow";
 import { ActionRow, InspectorSection } from "./InspectorSection";
 import { InspectorNote } from "./InspectorNote";
 import "./PullRequestFeedback.css";
 
-interface Check {
-  name?: string;
-  context?: string;
-  conclusion?: string;
-  state?: string;
-  detailsUrl?: string;
-  targetUrl?: string;
-}
-
-interface Comment {
-  body: string;
-  url?: string;
-  author?: { login: string } | null;
-  path?: string;
-  line?: number | null;
-}
-
-interface Feedback {
-  url: string;
-  statusCheckRollup: Check[] | null;
-  reviews: Comment[];
-  comments: Comment[];
-  inlineComments: Comment[];
-  inlineError: string | null;
-}
-
-export interface FeedbackItem {
-  kind: "check" | "comment";
-  label: string;
-  text: string;
-  url: string;
-  body?: string;
-}
-
-const failed = new Set(["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
-const DRAFT_LIMIT = 6000;
+export type { FeedbackItem };
 
 export function PullRequestFeedback(props: { taskId: string; onDraft: (text: string) => Promise<boolean> }) {
   const [items, setItems] = createSignal<FeedbackItem[]>([]);
@@ -62,29 +29,8 @@ export function PullRequestFeedback(props: { taskId: string; onDraft: (text: str
     setItems([]);
     setLoaded(false);
     try {
-      const feedback = await invoke<Feedback>("task_pr_feedback", { id: props.taskId });
-      const checks = (feedback.statusCheckRollup ?? [])
-        .filter((check) => failed.has(check.conclusion ?? check.state ?? ""))
-        .map((check): FeedbackItem => {
-          const name = check.name ?? check.context ?? t("prFeedback.check");
-          const url = check.detailsUrl || check.targetUrl || feedback.url;
-          return { kind: "check", label: name, url, text: `PR check failed: ${name} (${check.conclusion ?? check.state}) ${url}` };
-        });
-      const comments = [...feedback.reviews, ...feedback.comments, ...feedback.inlineComments]
-        .filter((comment) => comment.body.trim())
-        .map((comment): FeedbackItem => {
-          const author = comment.author?.login ?? t("prFeedback.comment");
-          const location = comment.path ? [comment.path, comment.line].filter(Boolean).join(":") : "";
-          const url = comment.url || feedback.url;
-          return {
-            kind: "comment",
-            label: [author, location].filter(Boolean).join(" "),
-            body: comment.body,
-            url,
-            text: `PR feedback from ${location ? `${author} · ${location}` : author} (${url}): ${comment.body}`,
-          };
-        });
-      setItems([...checks, ...comments]);
+      const feedback = await loadFeedback(props.taskId);
+      setItems(feedbackItemsOf(feedback));
       setInlineError(feedback.inlineError);
       setLoaded(true);
     } catch (failure) {
@@ -106,7 +52,8 @@ export function PullRequestFeedback(props: { taskId: string; onDraft: (text: str
 
   return (
     <PullRequestFeedbackView items={items()} loaded={loaded()} busy={busy()} error={error()} inlineError={inlineError()}
-      onLoad={() => void load()} onInsert={() => void draft()} />
+      onLoad={() => void load()} onInsert={() => void draft()}
+      auto={prAutoFeedbackOn(props.taskId)} onAuto={(on) => setPrAutoFeedback(props.taskId, on)} />
   );
 }
 
@@ -118,6 +65,9 @@ export function PullRequestFeedbackView(props: {
   inlineError: string | null;
   onLoad: () => void;
   onInsert: () => void;
+  /** The task's setting to send new feedback to the agent by itself; the switch is hidden without a handler. */
+  auto?: boolean;
+  onAuto?: (on: boolean) => void;
 }) {
   const open = (url: string) => void openExternalLink(url).catch(() => {});
 
@@ -126,6 +76,10 @@ export function PullRequestFeedbackView(props: {
       end={props.loaded || props.error ? (
         <IconButton size="sm" icon="refresh" label={t("prFeedback.refresh")} disabled={props.busy} onClick={props.onLoad} />
       ) : undefined}>
+      <Show when={props.onAuto}>{(onAuto) => (
+        <Toggle checked={props.auto ?? false} onChange={onAuto()} label={t("prFeedback.auto")}
+          hint={props.auto ? t("prFeedback.autoOn") : t("prFeedback.autoOff")} />
+      )}</Show>
       <Show when={props.loaded}>
         <Show when={props.items.length} fallback={<InspectorNote>{t("prFeedback.empty")}</InspectorNote>}>
           <For each={props.items}>{(item) => item.kind === "check" ? (
