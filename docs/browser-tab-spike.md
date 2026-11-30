@@ -27,6 +27,8 @@ node src-tauri/examples/child_webview_spike.mjs target\debug\examples\child_webv
 
 The build needs `ui/dist` to exist, as any build of the app crate does. The checks use ports 9333 to 9335. The work folder can be deleted afterwards.
 
+With the feature off, `cargo build -p brachio-app --locked` and `cargo clippy --workspace --all-targets --locked -- -D warnings` passed on Windows. `cargo clippy -p brachio-app --all-targets --features webview-spike --locked -- -D warnings` also passed. `Cargo.lock` did not change.
+
 ## Results on Windows
 
 ### Placement, resize and DPI
