@@ -85,6 +85,38 @@ pub fn path_key(path: &Path) -> String {
     }
 }
 
+/// The commit git still records as HEAD for the worktree at `folder`, which may no longer exist.
+pub(crate) fn recorded_head(git: &Git, folder: &Path) -> Result<Option<String>, GitError> {
+    let output = git.run_text(&["worktree", "list", "--porcelain"])?;
+    let wanted = key_of_missing(folder);
+    let mut here = false;
+    for line in output.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            here = key_of_missing(Path::new(path)) == wanted;
+        } else if let Some(head) = line.strip_prefix("HEAD ").filter(|_| here) {
+            // All zeros stands for a HEAD that points at a branch which is gone.
+            return Ok(Some(head.to_owned()).filter(|head| head.bytes().any(|b| b != b'0')));
+        }
+    }
+    Ok(None)
+}
+
+/// [`path_key`] that also resolves the existing ancestors of a folder that is gone.
+fn key_of_missing(path: &Path) -> String {
+    match (path.exists(), path.parent(), path.file_name()) {
+        (false, Some(parent), Some(name)) => {
+            let name = name.to_string_lossy();
+            let name = if cfg!(windows) {
+                name.to_lowercase()
+            } else {
+                name.into_owned()
+            };
+            format!("{}/{name}", key_of_missing(parent))
+        }
+        _ => path_key(path),
+    }
+}
+
 /// Worktrees that could become tasks: not the main one, not bare or missing, on a branch, and not
 /// in `known`.
 #[must_use]
