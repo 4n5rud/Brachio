@@ -722,6 +722,45 @@ async fn a_launch_the_runtime_finished_before_the_app_noticed_is_adopted_not_rep
     );
 }
 
+#[tokio::test]
+async fn a_recorded_launch_whose_program_ended_is_settled_and_the_terminal_reopens() {
+    let world = World::start().await;
+    let terminals = RuntimeTerminals::default();
+    let window = Window::default();
+    let key = "ended1:agent";
+    let record = PendingLaunch {
+        key: key.to_owned(),
+        instance: world.instance().await,
+        operation_id: Uuid::new_v4().to_string(),
+    };
+    save_pending_launch(&record).expect("record the launch");
+    let (program, flag) = if cfg!(windows) {
+        ("cmd.exe", "/c")
+    } else {
+        ("sh", "-c")
+    };
+    let ended = Launch {
+        program: program.to_owned(),
+        args: vec![flag.to_owned(), "echo brachio-ended".to_owned()],
+        ..world.launch()
+    };
+    world
+        .client()
+        .call(launch_action(key, ended, &record))
+        .await
+        .expect("launch");
+    eventually("the program to end", || async {
+        world.pid_of(key).await.is_none()
+    })
+    .await;
+
+    let (_, attached) = open_new(&terminals, &world, key, &window).await;
+    assert!(!attached);
+    assert!(pending_launch(key).expect("read").is_none());
+    assert!(window.shows("brachio-ended"), "the ended screen is shown");
+    window.shows_eventually(MARKER).await;
+}
+
 /// Ends the old runtime a test started by hand, also when the test fails.
 #[cfg(unix)]
 struct PreviousGeneration(Child);
