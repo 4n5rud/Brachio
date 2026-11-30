@@ -65,7 +65,8 @@ impl Installed {
         let (mut launch, delivery) = match prompt {
             None => (self.kind.interactive(), PromptDelivery::None),
             Some(text)
-                if text.len() > MAX_ARGUMENT_PROMPT_BYTES
+                if !self.kind.spec().prompt_argument
+                    || text.len() > MAX_ARGUMENT_PROMPT_BYTES
                     || (is_batch_file(&self.path) && !is_safe_for_cmd(text)) =>
             {
                 (self.kind.interactive(), PromptDelivery::TypeIn)

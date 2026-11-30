@@ -14,6 +14,15 @@ pub enum AgentKind {
     Codex,
     /// xAI's Grok CLI (`grok`).
     Grok,
+    /// Google's Gemini CLI (`gemini`).
+    Gemini,
+    /// The OpenCode CLI (`opencode`).
+    #[serde(rename = "opencode")]
+    OpenCode,
+    /// Cursor's CLI agent (`agent`).
+    Cursor,
+    /// GitHub's Copilot CLI (`copilot`).
+    Copilot,
 }
 
 /// A program name and its argument vector. Never joined into a shell string.
@@ -33,6 +42,10 @@ impl AgentKind {
             Self::ClaudeCode => &crate::catalog::CLAUDE_CODE,
             Self::Codex => &crate::catalog::CODEX,
             Self::Grok => &crate::catalog::GROK,
+            Self::Gemini => &crate::catalog::GEMINI,
+            Self::OpenCode => &crate::catalog::OPENCODE,
+            Self::Cursor => &crate::catalog::CURSOR,
+            Self::Copilot => &crate::catalog::COPILOT,
         }
     }
 
@@ -43,7 +56,15 @@ impl AgentKind {
     }
 
     /// Every supported agent, in display order.
-    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Grok];
+    pub const ALL: [Self; 7] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::Grok,
+        Self::Gemini,
+        Self::OpenCode,
+        Self::Cursor,
+        Self::Copilot,
+    ];
 
     /// The executable name on `PATH`.
     #[must_use]
@@ -87,7 +108,7 @@ impl AgentKind {
     pub fn session_id_args(self, session_id: &str) -> Vec<String> {
         match self {
             Self::ClaudeCode => vec!["--session-id".to_owned(), session_id.to_owned()],
-            Self::Codex | Self::Grok => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
@@ -105,14 +126,14 @@ impl AgentKind {
         }
     }
 
-    /// Headless worker that emits one JSON event per line. Grok has no such mode in Brachio, so
-    /// it gets its interactive launch.
+    /// Headless worker that emits one JSON event per line. The agents added after Codex have no
+    /// such mode in Brachio, so they get their interactive launch.
     #[must_use]
     pub fn structured(self, prompt: &str) -> Launch {
         let args: Vec<&str> = match self {
             Self::ClaudeCode => vec!["-p", prompt, "--output-format", "stream-json", "--verbose"],
             Self::Codex => vec!["exec", "--json", prompt],
-            Self::Grok => return self.interactive_with_prompt(prompt),
+            _ => return self.interactive_with_prompt(prompt),
         };
         Launch {
             program: self.program(),
@@ -163,6 +184,24 @@ mod tests {
     }
 
     #[test]
+    fn added_agents_never_resume_and_only_documented_ones_take_a_prompt_argument() {
+        for kind in [
+            AgentKind::Gemini,
+            AgentKind::OpenCode,
+            AgentKind::Cursor,
+            AgentKind::Copilot,
+        ] {
+            assert_eq!(kind.spec().resume, ResumeSupport::None);
+            assert!(kind.session_id_args("abc").is_empty());
+            assert_eq!(kind.resume("abc"), kind.interactive());
+        }
+        assert_eq!(AgentKind::Cursor.program(), "agent");
+        assert!(AgentKind::Gemini.spec().prompt_argument);
+        assert!(!AgentKind::OpenCode.spec().prompt_argument);
+        assert!(!AgentKind::Copilot.spec().prompt_argument);
+    }
+
+    #[test]
     fn resume_names_the_conversation() {
         assert_eq!(
             AgentKind::ClaudeCode.resume("abc").args,
@@ -177,8 +216,19 @@ mod tests {
             assert_eq!(AgentKind::from_id(kind.spec().id), Some(kind));
         }
         let ids: Vec<_> = AgentKind::ALL.iter().map(|kind| kind.spec().id).collect();
-        assert_eq!(ids, ["claude_code", "codex", "grok"]);
-        assert_eq!(AgentKind::from_id("gemini"), None);
+        assert_eq!(
+            ids,
+            [
+                "claude_code",
+                "codex",
+                "grok",
+                "gemini",
+                "opencode",
+                "cursor",
+                "copilot"
+            ]
+        );
+        assert_eq!(AgentKind::from_id("unknown"), None);
     }
 
     #[test]

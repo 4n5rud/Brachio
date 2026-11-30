@@ -1,4 +1,5 @@
 import { holdMinimum } from "./async-action";
+import { hasAccounts } from "./agent-catalog";
 import { visibleInterval } from "./visible-interval";
 import { agentReadingsGeneration, readAgentReading } from "./agent-readings";
 import { createSignal } from "solid-js";
@@ -97,7 +98,7 @@ async function readInstalledUsage(force: boolean): Promise<void> {
   const started = agentReadingsGeneration();
   const load = async () => {
     const installed = await readAgentReading<InstalledAgent[]>("agents_detect", {}, force);
-    const read = await Promise.all(installed.filter((item) => item.kind !== "grok").map(async (item) => {
+    const read = await Promise.all(installed.filter((item) => hasAccounts(item.kind)).map(async (item) => {
       const agent: AgentKind = item.kind === "codex" ? "codex" : "claude";
       const status = readAgentReading<{ signedIn: boolean }>("agent_auth_status", { kind: item.kind }, force).catch(() => null);
       const [account, usage] = await Promise.all([status, readUsage(agent, force)]);

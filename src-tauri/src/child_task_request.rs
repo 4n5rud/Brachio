@@ -62,7 +62,14 @@ fn agent_kind(name: &str) -> Result<AgentKind, String> {
         "claude" => Ok(AgentKind::ClaudeCode),
         "codex" => Ok(AgentKind::Codex),
         "grok" => Ok(AgentKind::Grok),
-        _ => Err("The agent must be claude, codex or grok.".to_owned()),
+        "gemini" => Ok(AgentKind::Gemini),
+        "opencode" => Ok(AgentKind::OpenCode),
+        "cursor" => Ok(AgentKind::Cursor),
+        "copilot" => Ok(AgentKind::Copilot),
+        _ => Err(
+            "The agent must be claude, codex, grok, gemini, opencode, cursor or copilot."
+                .to_owned(),
+        ),
     }
 }
 

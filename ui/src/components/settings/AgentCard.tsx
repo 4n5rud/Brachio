@@ -1,6 +1,7 @@
 import { For, Index, Show, createSignal } from "solid-js";
 import { t } from "../../i18n";
 import type { AgentKind } from "../../lib/terminal";
+import { AGENT_CATALOG, AGENT_KINDS, agentOfCore, hasAccounts as hasOwnAccounts, type CoreAgentKind } from "../../lib/agent-catalog";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/Button";
 import { Input, Select } from "../ui/Input";
@@ -10,8 +11,9 @@ import { AccountRow, type AccountRowData } from "./AccountRow";
 
 export type { AccountRowData } from "./AccountRow";
 
-export const AGENT_NAMES = { claude_code: "Claude Code", codex: "Codex", grok: "Grok" } as const;
-const ICON_OF = { claude_code: "claude", codex: "codex", grok: "grok" } as const;
+export const AGENT_NAMES = Object.fromEntries(
+  AGENT_KINDS.map((kind) => [AGENT_CATALOG[kind].coreId, AGENT_CATALOG[kind].name]),
+) as Record<CoreAgentKind, string>;
 
 export type AccountState =
   | { state: "checking" }
@@ -103,7 +105,7 @@ export function AgentCard(props: AgentCardProps) {
   return (
     <section class="agent-account-card" aria-labelledby={headingId}>
       <div class="agent-card-head">
-        <AgentIcon agent={ICON_OF[props.kind]} />
+        <AgentIcon agent={agentOfCore(props.kind)} />
         <strong id={headingId}>{AGENT_NAMES[props.kind]}</strong>
         <Show when={props.version}>{(version) => <span class="agent-card-version">{plainVersion(version())}</span>}</Show>
         <span class="agent-card-spacer" />
@@ -167,7 +169,7 @@ export function AgentCard(props: AgentCardProps) {
               <Button size="sm" icon="external" disabled={props.busy} onClick={() => props.onClaudeUsage?.()}>{t("settings.claudeUsage")}</Button>
             </Show>
           </div>
-          <Show when={props.kind !== "grok" && (props.accounts?.length ?? 0) > 1}>
+          <Show when={hasOwnAccounts(props.kind) && (props.accounts?.length ?? 0) > 1}>
             <Select compact label={t("settings.accountUsageOf")} class="usage-account-select" value={props.usageChoice}
               onChange={(event) => props.onUsageChoice?.(event.currentTarget.value)}>
               <For each={props.accounts}>{(row) => <option value={row.id ?? "builtin"} selected={(row.id ?? "builtin") === props.usageChoice}>{row.name}</option>}</For>
