@@ -42,6 +42,18 @@ test("scheduling waits until the started-event listener is registered", async ()
   await vi.waitFor(() => expect(schedule).toHaveBeenCalledOnce());
 });
 
+test("a watcher stopped before the listener is registered never schedules", async () => {
+  const unlisten = vi.fn();
+  let register: (fn: () => void) => void = () => {};
+  vi.mocked(listen).mockImplementation(() => new Promise((r) => { register = r; }));
+  const schedule = vi.fn(async () => {});
+  watchStartedTasksThenSchedule(vi.fn(), schedule)();
+  register(unlisten);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(schedule).not.toHaveBeenCalled();
+  expect(unlisten).toHaveBeenCalledOnce();
+});
+
 test("a failed registration never schedules", async () => {
   vi.mocked(listen).mockRejectedValue(new Error("no webview"));
   vi.spyOn(console, "warn").mockImplementation(() => {});
