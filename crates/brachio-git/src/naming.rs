@@ -10,15 +10,20 @@ const BRANCH_PREFIX: &str = "brachio/";
 #[must_use]
 pub fn slugify(title: &str) -> String {
     let mut slug = String::with_capacity(title.len());
+    let mut chars = 0;
     for character in title.chars() {
-        if character.is_alphanumeric() {
-            slug.extend(character.to_lowercase());
+        let next: String = if character.is_alphanumeric() {
+            character.to_lowercase().collect()
         } else if !slug.ends_with('-') && !slug.is_empty() {
-            slug.push('-');
-        }
-        if slug.chars().count() >= MAX_SLUG_CHARS || slug.len() >= MAX_SLUG_BYTES {
+            "-".to_owned()
+        } else {
+            continue;
+        };
+        chars += next.chars().count();
+        if chars > MAX_SLUG_CHARS || slug.len() + next.len() > MAX_SLUG_BYTES {
             break;
         }
+        slug.push_str(&next);
     }
     let slug = slug.trim_end_matches('-');
     if slug.is_empty() {
@@ -62,6 +67,15 @@ mod tests {
     fn slug_is_capped() {
         let long = "a".repeat(100);
         assert_eq!(slugify(&long).len(), MAX_SLUG_CHARS);
+    }
+
+    #[test]
+    fn slug_never_passes_a_limit_with_wide_or_expanding_characters() {
+        // 27 syllables are 81 bytes.
+        assert_eq!(slugify(&"가".repeat(27)), "가".repeat(26));
+        // The capital dotted I lowercases to two characters.
+        let dotted = format!("a{}", "\u{130}".repeat(30));
+        assert_eq!(slugify(&dotted), format!("a{}", "i\u{307}".repeat(19)));
     }
 
     #[test]
