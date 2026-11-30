@@ -8,6 +8,9 @@ use std::time::Duration;
 /// Long enough for a push or a commit hook, short enough that a stuck git is noticed.
 const GIT_TIME_LIMIT: Duration = Duration::from_secs(300);
 
+/// The most output kept from a git command that was given input; these only answer briefly.
+const KEPT_INPUT_OUTPUT: usize = 16 * 1024 * 1024;
+
 /// Why a git command failed.
 #[derive(Debug, thiserror::Error)]
 #[must_use]
@@ -108,22 +111,22 @@ impl Git {
     /// Runs git with `input` on its standard input and returns its trimmed standard output.
     ///
     /// # Errors
-    /// Fails when git cannot be started or exits with a failure status.
+    /// Fails when git cannot be started, runs too long, prints more than the cap, does not
+    /// receive its input, or exits with a failure status.
     pub fn run_with_input(&self, args: &[&str], input: &[u8]) -> Result<String, GitError> {
-        use std::io::Write;
-        use std::process::Stdio;
-
-        let mut child = self
-            .command(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // A git that exits early closes the pipe; its own exit status says why.
-            let _ = stdin.write_all(input);
+        let capped = brachio_process::output_with_input(
+            self.command(args),
+            input.to_vec(),
+            GIT_TIME_LIMIT,
+            KEPT_INPUT_OUTPUT,
+        )?;
+        if capped.truncated {
+            return Err(GitError::UnexpectedOutput(format!(
+                "git {} printed more than {KEPT_INPUT_OUTPUT} bytes and was stopped",
+                args.join(" ")
+            )));
         }
-        let output = child.wait_with_output()?;
+        let output = capped.output;
         if !output.status.success() {
             return Err(GitError::Failed {
                 args: args.join(" "),
@@ -228,5 +231,32 @@ impl Git {
             });
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_git_that_answers_before_reading_all_its_input_does_not_deadlock() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let git = Git::new(dir.path());
+        let (sender, receiver) = mpsc::channel();
+        // Far more than a pipe holds in either direction.
+        let input = "line\n".repeat(200_000);
+        let expected = input.trim().len();
+        std::thread::spawn(move || {
+            let echoed = git.run_with_input(
+                &["-c", "alias.echo-back=!cat", "echo-back"],
+                input.as_bytes(),
+            );
+            let _ = sender.send(echoed.map(|text| text.len()));
+        });
+        let echoed = receiver
+            .recv_timeout(Duration::from_secs(60))
+            .expect("git stalled");
+        assert_eq!(echoed.expect("echo"), expected);
     }
 }
