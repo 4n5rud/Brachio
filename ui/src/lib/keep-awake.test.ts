@@ -73,3 +73,56 @@ it("keeps the computer awake when one agent works while another asks for approva
     sessionStatuses: [blocked, working],
   })).toBe(true);
 });
+
+describe("keep-awake lifecycle with mock agent events", () => {
+  it("holds through overlapping work and releases when the setting or last agent stops", async () => {
+    const agents = new Map<string, AgentState>();
+    const calls: boolean[] = [];
+    let held = false;
+    let enabled = true;
+    const report = vi.fn();
+    const hold = async (wanted: boolean) => {
+      calls.push(wanted);
+      held = wanted;
+    };
+    const update = async () => {
+      const wanted = wantsKeepAwake({ enabled, supported: true, taskStatuses: [...agents.values()] });
+      await applyKeepAwake(wanted, hold, report);
+    };
+
+    agents.set("first", working);
+    await update();
+    expect(held).toBe(true);
+
+    agents.set("second", working);
+    await update();
+    agents.set("first", idle);
+    await update();
+    expect(held).toBe(true);
+
+    enabled = false;
+    await update();
+    expect(held).toBe(false);
+    enabled = true;
+    await update();
+    expect(held).toBe(true);
+
+    agents.set("second", exited);
+    await update();
+    expect(held).toBe(false);
+    expect(calls).toEqual([true, true, true, false, true, false]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("reports an acquisition failure when a mock agent starts", async () => {
+    const report = vi.fn();
+    const hold = vi.fn().mockRejectedValue(new Error("power unavailable"));
+    const wanted = wantsKeepAwake({ enabled: true, supported: true, taskStatuses: [working] });
+
+    await applyKeepAwake(wanted, hold, report);
+
+    expect(hold).toHaveBeenCalledWith(true);
+    expect(report).toHaveBeenCalledOnce();
+    expect(report.mock.calls[0]?.[0]).toMatchObject({ message: "power unavailable" });
+  });
+});
