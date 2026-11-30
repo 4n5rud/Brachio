@@ -328,8 +328,9 @@ pub async fn repo_remove(
     };
     for task_id in &task_ids {
         stop_task_terminals(&database, &terminals, &in_app, task_id).await?;
-        crate::task_checkpoints::forget_for_task(&database, task_id);
     }
+    // Read before the records go; restore points are forgotten only once the removal is committed.
+    let repo = RepoRecord::get(&*database.lock()?, &id).ok();
     {
         let mut connection = database.lock()?;
         let transaction = connection.transaction().map_err(to_text)?;
@@ -339,6 +340,12 @@ pub async fn repo_remove(
         TaskRecord::delete_for_repo(&transaction, &id).map_err(to_text)?;
         RepoRecord::delete(&transaction, &id).map_err(to_text)?;
         transaction.commit().map_err(to_text)?;
+    }
+    if let Some(repo) = repo.filter(|repo| repo.is_git) {
+        let git = Git::new(&repo.path);
+        for task_id in &task_ids {
+            crate::task_checkpoints::forget(&git, task_id);
+        }
     }
     for task_id in &task_ids {
         crate::runtime_terminals::forget_task_screens(task_id).await;
@@ -1177,13 +1184,15 @@ async fn delete_task(
             let current = brachio_git::unsaved_work(&git, &task.worktree_path, &task.branch)
                 .map_err(to_text)?;
             ensure_loss_unchanged(&expected_fingerprint, &current.fingerprint)?;
-            crate::task_checkpoints::forget(&git, &task.id);
             brachio_git::discard_worktree(&git, &task.worktree_path, &task.branch).map_err(
                 |error| {
                     let text = to_text(error);
                     crate::file_in_use::describe(&text).unwrap_or(text)
                 },
-            )
+            )?;
+            // Only after the removal: a refused removal keeps the task, so it keeps these too.
+            crate::task_checkpoints::forget(&git, &task.id);
+            Ok::<(), String>(())
         })
         .await
         .map_err(to_text)??;
@@ -2303,7 +2312,7 @@ mod git_task_deletion_tests {
     use std::sync::{Arc, Mutex};
 
     use brachio_agent::AgentKind;
-    use brachio_git::Git;
+    use brachio_git::{CaptureKind, Git};
     use brachio_pty::SessionManager;
     use brachio_store::{open_in_memory, NewRepo, RepoRecord, TaskRecord};
 
@@ -2322,10 +2331,12 @@ mod git_task_deletion_tests {
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
-    #[test]
-    fn work_added_after_the_preview_refuses_deletion_and_a_fresh_preview_deletes() {
-        let root = tempfile::tempdir().expect("temp dir");
-        let repo_path = root.path().join("repo");
+    /// A git project in `root` with one archived task: its database, id, worktree and branch.
+    fn archived_git_task(
+        root: &Path,
+        locks: &TaskWorktreeLocks,
+    ) -> (Database, String, std::path::PathBuf, String) {
+        let repo_path = root.join("repo");
         std::fs::create_dir(&repo_path).expect("make repo");
         git(&repo_path, &["init", "-b", "main"]);
         git(&repo_path, &["commit", "--allow-empty", "-m", "start"]);
@@ -2340,13 +2351,9 @@ mod git_task_deletion_tests {
         };
         RepoRecord::insert(&connection, &repo).expect("insert repo");
         let database = Database(Mutex::new(connection));
-        let locks = TaskWorktreeLocks::default();
-        let runtime = RuntimeTerminals::default();
-        let in_app = Terminals(Arc::new(SessionManager::default()), SessionKeys::default());
-
         let created = tauri::async_runtime::block_on(create_task(
             &database,
-            &locks,
+            locks,
             CreateTaskRequest {
                 repo_id: "r".to_owned(),
                 parent_task_id: None,
@@ -2374,6 +2381,46 @@ mod git_task_deletion_tests {
             .expect("lock")
             .execute("UPDATE tasks SET archived_at_ms = 1 WHERE id = ?1", [&id])
             .expect("archive");
+        (database, id, worktree, branch)
+    }
+
+    #[test]
+    fn a_removal_git_refuses_keeps_the_restore_points() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let repo_path = root.path().join("repo");
+        let locks = TaskWorktreeLocks::default();
+        let (database, id, worktree, branch) = archived_git_task(root.path(), &locks);
+        let runtime = RuntimeTerminals::default();
+        let in_app = Terminals(Arc::new(SessionManager::default()), SessionKeys::default());
+        brachio_git::capture_checkpoint(&Git::new(&worktree), &id, CaptureKind::TurnEnd)
+            .expect("capture");
+        // `git worktree remove --force` refuses a locked worktree on every platform.
+        git(
+            &repo_path,
+            &["worktree", "lock", &worktree.to_string_lossy()],
+        );
+        let shown = brachio_git::unsaved_work(&Git::new(&repo_path), &worktree, &branch)
+            .expect("preview")
+            .fingerprint;
+
+        tauri::async_runtime::block_on(delete_task(
+            &database, &locks, &runtime, &in_app, &id, &shown,
+        ))
+        .expect_err("a locked worktree cannot be removed");
+
+        let points = brachio_git::list_checkpoints(&Git::new(&repo_path), &id).expect("list");
+        assert_eq!(points.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
+        assert!(TaskRecord::get(&database.lock().expect("lock"), &id).is_ok());
+    }
+
+    #[test]
+    fn work_added_after_the_preview_refuses_deletion_and_a_fresh_preview_deletes() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let repo_path = root.path().join("repo");
+        let locks = TaskWorktreeLocks::default();
+        let (database, id, worktree, branch) = archived_git_task(root.path(), &locks);
+        let runtime = RuntimeTerminals::default();
+        let in_app = Terminals(Arc::new(SessionManager::default()), SessionKeys::default());
         let shown = brachio_git::unsaved_work(&Git::new(&repo_path), &worktree, &branch)
             .expect("preview")
             .fingerprint;
