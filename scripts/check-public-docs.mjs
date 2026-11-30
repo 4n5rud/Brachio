@@ -1,6 +1,6 @@
 // Checks tracked files for content that should not ship in a public repository:
-// machine-local paths in documents, notes from private tooling, and README download
-// links to releases that are not published. Run: node scripts/check-public-docs.mjs [--links]
+// machine-local paths in documents, notes from private tooling, and README links that
+// point at one release. Run: node scripts/check-public-docs.mjs
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -28,9 +28,10 @@ const rules = [
 ];
 
 const README = /^(?:README\.md|docs\/readme\/README\.[\w-]+\.md)$/;
-const DOWNLOAD = /releases\/download\/(v[\w.-]+)\/([^\s<>()\]"'#?]+)/g;
+// `latest` is refused too: it skips pre-releases.
+const ONE_RELEASE = /github\.com\/4n5rud\/Brachio\/releases\/(download|latest|tag)\b/;
 
-export function checkPublicDocs({ tracked, read, release }) {
+export function checkPublicDocs({ tracked, read }) {
   // Git marks sparse-checkout and manually excluded paths with S (skip-worktree).
   const files = tracked.split("\0")
     .filter((entry) => entry && !entry.startsWith("S "))
@@ -38,7 +39,6 @@ export function checkPublicDocs({ tracked, read, release }) {
     .filter((file) => TEXT.test(file) && !SKIP.test(file));
 
   const problems = [];
-  const releases = new Map();
   for (const file of files) {
     let text;
     try {
@@ -48,63 +48,23 @@ export function checkPublicDocs({ tracked, read, release }) {
       problems.push(`${file}: could not read tracked file (${code})`);
       continue;
     }
-    const checkDownloads = release && README.test(file);
+    const isReadme = README.test(file);
     text.split(/\r?\n/).forEach((line, index) => {
       const location = `${file}:${index + 1}`;
       for (const rule of rules) {
         if (rule.docsOnly && !DOC.test(file)) continue;
         if (rule.re.test(line)) problems.push(`${location}: ${rule.name}`);
       }
-      if (!checkDownloads) return;
-      for (const [, tag, encodedAsset] of line.matchAll(DOWNLOAD)) {
-        if (!releases.has(tag)) {
-          try {
-            releases.set(tag, release(tag));
-          } catch {
-            releases.set(tag, null);
-          }
-        }
-        const result = releases.get(tag);
-        if (!result) {
-          problems.push(`${location}: release ${tag}: could not verify that it exists`);
-          continue;
-        }
-        if (result.isDraft) {
-          problems.push(`${location}: release ${tag} is still a draft`);
-          continue;
-        }
-        let asset;
-        try {
-          asset = decodeURIComponent(encodedAsset);
-        } catch {
-          problems.push(`${location}: release ${tag} has an invalid asset URL`);
-          continue;
-        }
-        if (!result.assets.some(({ name }) => name === asset)) {
-          problems.push(`${location}: release ${tag} is missing asset ${JSON.stringify(asset)}`);
-        }
-      }
+      if (isReadme && ONE_RELEASE.test(line)) problems.push(`${location}: link to the releases page, not to one release`);
     });
   }
   return { count: files.length, problems };
-}
-
-function readRelease(tag) {
-  const result = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "isDraft,assets"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  }));
-  if (typeof result.isDraft !== "boolean" || !Array.isArray(result.assets)) {
-    throw new Error("invalid release response");
-  }
-  return result;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { count, problems } = checkPublicDocs({
     tracked: execFileSync("git", ["ls-files", "-t", "-z"], { encoding: "utf8" }),
     read: (file) => readFileSync(file, "utf8"),
-    release: process.argv.includes("--links") ? readRelease : undefined,
   });
   if (problems.length) {
     console.error(problems.join("\n"));
