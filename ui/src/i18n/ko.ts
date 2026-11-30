@@ -431,6 +431,8 @@ export const ko: Messages = {
   "rename.task": "작업 이름 바꾸기",
   "rename.tab": "탭 이름 바꾸기",
   "rename.label": "이름",
+  "review.start": "다른 에이전트로 검토",
+  "review.startHint": "이 작업의 변경을 다른 에이전트가 검토하게 합니다.",
   "review.title": "검토 의견",
   "review.note": "{title}에 대한 검토 의견이 여기 모여 있습니다. 원래 에이전트가 받을 것만 켜세요. 켠 의견은 그 에이전트의 받은편지함으로 가고, 나머지는 버려집니다. 보내기를 누르기 전에는 아무것도 가지 않습니다.",
   "review.send": "{count}건 에이전트에 보내기",

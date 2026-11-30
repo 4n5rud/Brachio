@@ -380,6 +380,8 @@ pub async fn review_task(
         scheduled: false,
         after: Vec::new(),
     };
+    // Creating the task does not start its agent: the window does that after this command
+    // returns, so the link below exists before the reviewer can send its first comment.
     let created = create_task(&database, &worktrees, request).await?;
     brachio_store::link_review(
         &*database.lock()?,

@@ -429,6 +429,8 @@ export const en = {
   "rename.task": "Rename task",
   "rename.tab": "Rename tab",
   "rename.label": "Name",
+  "review.start": "Review with another agent",
+  "review.startHint": "Have a second agent review this task's changes.",
   "review.title": "Review comments",
   "review.note": "The reviewer's comments on {title} wait here. Turn on the ones the original agent should get. They go to its mailbox, and the others are dropped. Nothing is sent until you press Send.",
   "review.send": "Send {count} to the agent",
