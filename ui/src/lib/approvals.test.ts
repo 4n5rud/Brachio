@@ -18,6 +18,79 @@ describe("approval questions", () => {
 });
 
 describe("watchApprovals", () => {
+  const question = (id: number) => ({ id, key: "t:agent", review: "Bash", kind: "tool", canAlwaysAllow: false } as ApprovalQuestion);
+
+  function listeners() {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation((async (name: string, handler: (event: { payload: unknown }) => void) => {
+      handlers.set(name, handler);
+      return () => {};
+    }) as never);
+    return (name: string, payload: unknown) => handlers.get(name)?.({ payload });
+  }
+
+  it("ignores a late duplicate after a close, even after many completed approvals", async () => {
+    const emit = listeners();
+    const onAsked = vi.fn();
+    const stop = watchApprovals(onAsked, vi.fn());
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("pending_approvals"));
+    await Promise.resolve();
+    for (let id = 1; id <= 1000; id++) emit("approval-closed", id);
+    emit("approval-asked", question(1));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(onAsked).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("coalesces duplicates and cancels an in-flight check on close", async () => {
+    const emit = listeners();
+    let resolveCheck: (questions: ApprovalQuestion[]) => void = () => {};
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockImplementationOnce(() => new Promise((resolve) => { resolveCheck = resolve as never; }));
+    const onAsked = vi.fn();
+    const stop = watchApprovals(onAsked, vi.fn());
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    emit("approval-asked", question(7));
+    emit("approval-asked", question(7));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    emit("approval-closed", 7);
+    resolveCheck([question(7)]);
+    await Promise.resolve();
+    expect(onAsked).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("validates simultaneous questions independently", async () => {
+    const emit = listeners();
+    const pending = [question(10), question(11)];
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockResolvedValue(pending);
+    const onAsked = vi.fn();
+    const stop = watchApprovals(onAsked, vi.fn());
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    emit("approval-asked", pending[0]);
+    emit("approval-asked", pending[1]);
+    emit("approval-closed", 10);
+    await vi.waitFor(() => expect(onAsked).toHaveBeenCalledWith(pending[1]));
+    expect(onAsked).not.toHaveBeenCalledWith(pending[0]);
+    stop();
+  });
+
+  it("does not show a failed check or a check resolved after disposal", async () => {
+    const emit = listeners();
+    const error = vi.fn();
+    const onAsked = vi.fn();
+    let resolveCheck: (questions: ApprovalQuestion[]) => void = () => {};
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("ipc")).mockImplementationOnce(() => new Promise((resolve) => { resolveCheck = resolve as never; }));
+    const stop = watchApprovals(onAsked, vi.fn(), error);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    emit("approval-asked", question(1));
+    await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    emit("approval-asked", question(2));
+    stop();
+    resolveCheck([question(2)]);
+    await Promise.resolve();
+    expect(onAsked).not.toHaveBeenCalled();
+  });
   it("unlistens both events when stopped before the subscriptions resolve", async () => {
     const resolvers: Array<(unlisten: () => void) => void> = [];
     vi.mocked(listen).mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve as never); }));

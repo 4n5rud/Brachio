@@ -76,17 +76,28 @@ export function watchApprovals(
 ): () => void {
   let disposed = false;
   const shown = new Set<number>();
-  // Closed while the pending snapshot was on its way, which may still list them; dropped once it is in.
-  // Later events need no record: the host reports a question as closed only after reporting it as asked.
+  // Closed while the initial snapshot was on its way, which may still list them.
   let ended: Set<number> | undefined = new Set<number>();
+  // Only outstanding validations are retained; a close invalidates the corresponding response.
+  const checking = new Map<number, object>();
   const show = (question: ApprovalQuestion) => {
     if (disposed || shown.has(question.id) || ended?.has(question.id)) return;
     shown.add(question.id);
     onAsked(question);
   };
-  const asked = listen<ApprovalQuestion>("approval-asked", (event) => show(event.payload));
+  const asked = listen<ApprovalQuestion>("approval-asked", ({ payload: question }) => {
+    if (disposed || shown.has(question.id) || ended?.has(question.id) || checking.has(question.id)) return;
+    const token = {};
+    checking.set(question.id, token);
+    void pendingApprovals().then((open) => {
+      if (checking.get(question.id) === token && open.some((item) => item.id === question.id)) show(question);
+    }, (error) => { if (!disposed && checking.get(question.id) === token) onError(error); }).finally(() => {
+      if (checking.get(question.id) === token) checking.delete(question.id);
+    });
+  });
   const closed = listen<number>("approval-closed", (event) => {
     if (disposed) return;
+    checking.delete(event.payload);
     ended?.add(event.payload);
     shown.delete(event.payload);
     onClosed(event.payload);
@@ -108,6 +119,7 @@ export function watchApprovals(
   );
   return () => {
     disposed = true;
+    checking.clear();
     release(asked);
     release(closed);
     if (hungUp) release(hungUp);
