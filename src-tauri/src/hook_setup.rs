@@ -226,6 +226,14 @@ fn settings_json(helper: &Path) -> String {
             "SessionStart": prompt,
             "UserPromptSubmit": prompt,
             "Stop": prompt,
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("\"{helper}\" hook pre-tool-use"),
+                    "timeout": 10
+                }]
+            }],
             "PermissionRequest": [{
                 "matcher": "*",
                 "hooks": [{
@@ -375,6 +383,10 @@ mod tests {
             "\"C:/Program Files/Brachio/brachio.exe\" hook permission-request"
         );
         assert_eq!(hook["hooks"][0]["timeout"], 310);
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            "\"C:/Program Files/Brachio/brachio.exe\" hook pre-tool-use"
+        );
         for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
             assert_eq!(
                 settings["hooks"][event][0]["hooks"][0]["command"],
