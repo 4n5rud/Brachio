@@ -10,5 +10,5 @@ export default defineConfig({
   server: { port: 5173, strictPort: true },
   build: { target: "es2022", sourcemap: false, assetsInlineLimit: 0 },
   // Unit tests cover pure modules; component tests add jsdom when they arrive.
-  test: { environment: "node" },
+  test: { environment: "node", setupFiles: ["./src/test/no-jest-dom.ts"] },
 });
