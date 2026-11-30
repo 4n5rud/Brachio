@@ -62,17 +62,19 @@ export function TitleBar(props: {
   return (
     <header class="titlebar" classList={{ "titlebar-mac": platform() === "macos", "titlebar-windows": platform() === "windows" }}
       data-tauri-drag-region>
-      <AppIcon />
-      <IconButton icon="panelLeft" aria-pressed={props.sidebarOpen}
-        label={t("titlebar.toggleSidebar")} title={`${t("titlebar.toggleSidebar")} (${TOGGLE_SIDEBAR_KEYS()})`}
-        onClick={props.onToggleSidebar} />
-      <span class="active-project" title={props.repo}>{props.repo}</span>
+      <div class="titlebar-start" data-tauri-drag-region>
+        <AppIcon />
+        <IconButton icon="panelLeft" aria-pressed={props.sidebarOpen}
+          label={t("titlebar.toggleSidebar")} title={`${t("titlebar.toggleSidebar")} (${TOGGLE_SIDEBAR_KEYS()})`}
+          onClick={props.onToggleSidebar} />
+        <span class="active-project" title={props.repo}>{props.repo}</span>
+      </div>
       <button class="search" type="button" onClick={props.onQuickOpen}>
         <Icon name="search" class="icon-sm" />
         <span>{t("titlebar.search")}</span>
         <Kbd>{QUICK_OPEN_KEYS()}</Kbd>
       </button>
-      <div class="titlebar-end">
+      <div class="titlebar-end" data-tauri-drag-region>
         <SegmentedControl label={t("titlebar.view")} value={props.view} onChange={props.onView}
           options={[
             { value: "tasks", label: t("view.tasks"), icon: "list" },

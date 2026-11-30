@@ -1,18 +1,26 @@
 .titlebar {
-  display: flex;
+  display: grid;
+  /* Equal sides keep the search centred; a wider side keeps its content and the search gives way. */
+  grid-template-columns: 1fr minmax(0, min(460px, 36vw)) 1fr;
   align-items: center;
-  gap: 10px;
-  padding: 0 10px 0 14px;
+  column-gap: 10px;
   background: var(--color-panel);
   border-bottom: 1px solid var(--color-line);
   position: relative;
   user-select: none;
 }
 /* Room for the macOS traffic lights drawn by the OS. */
-.titlebar-mac {
+.titlebar-start {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 10px;
+  padding-left: 14px;
+}
+.titlebar-mac .titlebar-start {
   padding-left: 80px;
 }
-.titlebar-windows {
+.titlebar-windows .titlebar-end {
   padding-right: 0;
 }
 .app-icon {
@@ -29,10 +37,9 @@
   font-weight: 600;
 }
 .search {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(460px, 36vw);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   height: var(--size-row);
   padding: 0 6px 0 10px;
   display: flex;
@@ -44,14 +51,20 @@
   color: var(--color-text-3);
   font-size: var(--text-sm);
 }
+.search > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .search kbd {
+  flex: none;
   margin-left: auto;
 }
 .titlebar-end {
-  margin-left: auto;
   display: flex;
+  justify-content: flex-end;
   align-items: center;
   align-self: stretch;
+  padding-right: 10px;
   gap: var(--space-1);
 }
 .window-buttons {
