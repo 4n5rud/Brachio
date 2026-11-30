@@ -8,6 +8,12 @@ const ADVISORY = /\b(RUSTSEC-\d{4}-\d{4}|GHSA(-[0-9a-z]{4}){3}|CVE-\d{4}-\d+)\b/
 const EXPIRES = /expires (\d{4}-\d{2}-\d{2})\b/;
 const today = new Date().toISOString().slice(0, 10);
 
+// Date rolls 2028-02-30 over to March, so the date must survive a round trip unchanged.
+const isCalendarDate = (text) => {
+  const time = Date.parse(text);
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === text;
+};
+
 const problems = [];
 let count = 0;
 for (const file of FILES) {
@@ -22,7 +28,7 @@ for (const file of FILES) {
       const match = EXPIRES.exec(line);
       if (!match) {
         problems.push(`${where}: exception has no "expires YYYY-MM-DD"`);
-      } else if (Number.isNaN(Date.parse(match[1]))) {
+      } else if (!isCalendarDate(match[1])) {
         problems.push(`${where}: "${match[1]}" is not a date`);
       } else if (match[1] < today) {
         problems.push(`${where}: exception expired on ${match[1]}; fix the advisory or review and renew it`);

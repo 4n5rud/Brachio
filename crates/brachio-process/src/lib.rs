@@ -1,6 +1,6 @@
 //! Short-lived helper programs (`git`, `gh`, `--version` probes) run for a bounded time.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -89,6 +89,41 @@ pub fn output_capped_tree(
         limit,
         max_stdout,
     )
+}
+
+/// Like [`output_capped_tree`], with `input` written to standard input while the output is read,
+/// so neither side can fill a pipe and wait for the other. `limit` covers writing, running and
+/// reading.
+///
+/// # Errors
+/// Fails like [`output_capped_tree`], or when the program succeeded without receiving all input.
+pub fn output_with_input(
+    mut command: Command,
+    input: Vec<u8>,
+    limit: Duration,
+    max_stdout: usize,
+) -> io::Result<Capped> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = Running::Tree(tree_command(command, false).spawn()?);
+    // Killing the tree closes the pipe, which ends a writer that is still blocked.
+    let written = child.take_stdin().map(|mut pipe| {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(pipe.write_all(&input));
+        });
+        receiver
+    });
+    let capped = capture(child, limit, max_stdout)?;
+    // A program that failed says why itself; one that was stopped never read the rest.
+    if let Some(written) = written.filter(|_| capped.output.status.success() && !capped.truncated) {
+        written.recv_timeout(DRAIN_GRACE).map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "timed out while writing the input")
+        })??;
+    }
+    Ok(capped)
 }
 
 /// `command` as the leader of a tree: a Job Object on Windows, a process group on Unix.
@@ -239,6 +274,13 @@ enum Running {
 }
 
 impl Running {
+    fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
+        match self {
+            Self::Single(child) => child.stdin.take(),
+            Self::Tree(child) => child.stdin().take(),
+        }
+    }
+
     fn take_pipes(
         &mut self,
     ) -> (
@@ -531,6 +573,45 @@ mod tests {
         if let Err(error) = result {
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         }
+    }
+
+    #[test]
+    fn a_command_that_never_reads_its_input_is_stopped() {
+        let script = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let started = Instant::now();
+        let error = output_with_input(
+            shell(script),
+            vec![b'x'; 4 * 1024 * 1024],
+            Duration::from_millis(300),
+            usize::MAX,
+        )
+        .err()
+        .expect("must time out");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_command_with_input_does_not_wait_for_a_descendant_that_holds_the_pipes() {
+        let script = if cfg!(windows) {
+            "start /b ping -n 30 127.0.0.1 & echo hi"
+        } else {
+            "sleep 30 & echo hi"
+        };
+        let started = Instant::now();
+        let capped = output_with_input(
+            shell(script),
+            Vec::new(),
+            Duration::from_secs(20),
+            usize::MAX,
+        )
+        .expect("command runs");
+        assert!(String::from_utf8_lossy(&capped.output.stdout).contains("hi"));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

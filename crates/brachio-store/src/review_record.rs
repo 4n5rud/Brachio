@@ -130,14 +130,16 @@ pub fn pending_review_comments(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Settles every waiting comment of a reviewer: the ones in `chosen` count as sent, the rest as
-/// dropped. Returns the chosen comments, oldest first, for the caller to send.
+/// Settles the waiting comments the person was `shown`: the ones also in `chosen` count as sent,
+/// the others as dropped. A comment not in `shown` stays waiting. Returns the sent comments,
+/// oldest first, for the caller to send.
 ///
 /// # Errors
 /// Fails when the database cannot be written.
 pub fn decide_review_comments<S: AsRef<str>>(
     connection: &mut Connection,
     reviewer: &str,
+    shown: &[S],
     chosen: &[S],
     now_ms: i64,
 ) -> Result<Vec<ReviewComment>, StoreError> {
@@ -145,6 +147,9 @@ pub fn decide_review_comments<S: AsRef<str>>(
     let waiting = pending_review_comments(&transaction, reviewer)?;
     let mut picked = Vec::new();
     for comment in waiting {
+        if !shown.iter().any(|id| id.as_ref() == comment.id) {
+            continue;
+        }
         let sent = chosen.iter().any(|id| id.as_ref() == comment.id);
         transaction.execute(
             "UPDATE review_comments SET decided_at_ms = ?2, sent = ?3 WHERE id = ?1",
@@ -221,8 +226,9 @@ mod tests {
             add_review_comment(&connection, id, "reviewer", id, "body", at).expect("add");
         }
 
-        let picked =
-            decide_review_comments(&mut connection, "reviewer", &["c", "a"], 9).expect("decide");
+        let shown = ["a", "b", "c"];
+        let picked = decide_review_comments(&mut connection, "reviewer", &shown, &["c", "a"], 9)
+            .expect("decide");
 
         assert_eq!(
             picked.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
@@ -232,9 +238,27 @@ mod tests {
             .expect("ok")
             .is_empty());
         assert!(
-            decide_review_comments(&mut connection, "reviewer", &["b"], 10)
+            decide_review_comments(&mut connection, "reviewer", &shown, &["b"], 10)
                 .expect("ok")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_comment_the_person_was_not_shown_stays_waiting() {
+        let mut connection = connection();
+        add_review_comment(&connection, "a", "reviewer", "a", "", 3).expect("add");
+        add_review_comment(&connection, "late", "reviewer", "late", "", 4).expect("add");
+
+        decide_review_comments(&mut connection, "reviewer", &["a"], &["a"], 9).expect("send");
+
+        add_review_comment(&connection, "later", "reviewer", "later", "", 10).expect("add");
+        decide_review_comments(&mut connection, "reviewer", &["late"], &[], 11).expect("drop all");
+
+        let waiting = pending_review_comments(&connection, "reviewer").expect("ok");
+        assert_eq!(
+            waiting.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["later"]
         );
     }
 
