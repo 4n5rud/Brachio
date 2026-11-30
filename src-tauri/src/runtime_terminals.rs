@@ -746,13 +746,17 @@ async fn open_frame(client: &Client, key: &str) -> Result<(Vec<Reply>, Following
             })
             .await
         {
-            Err(ClientError::Refused(_)) => {
+            Err(ClientError::Refused(reason)) => {
                 // A newer runtime refuses only in the middle of an escape sequence, so asking
                 // again soon gets a settled frame. An older one refuses for as long as a program
                 // is on the full screen, so waiting does not help and the screen is drawn at once.
-                if attempt == 0 && !offers_full_screen_frames(client).await {
-                    if let Some(opened) = follow_full_screen(client, key).await {
-                        return Ok(opened);
+                if attempt == 0 {
+                    let current = offers_full_screen_frames(client).await;
+                    tracing::info!(%reason, offers_full_screen_frames = current, "terminal frame refused");
+                    if !current {
+                        if let Some(opened) = follow_full_screen(client, key).await {
+                            return Ok(opened);
+                        }
                     }
                 }
                 tokio::time::sleep(FRAME_RETRY).await;
@@ -761,6 +765,7 @@ async fn open_frame(client: &Client, key: &str) -> Result<(Vec<Reply>, Following
             Err(error) => return Err(error),
         }
     }
+    tracing::info!("terminal frame never settled, replaying the retained output");
     let (first, following) = client
         .follow(Action::Follow {
             key: key.to_owned(),
@@ -801,20 +806,31 @@ async fn follow_full_screen(client: &Client, key: &str) -> Option<(Vec<Reply>, F
             key: key.to_owned(),
         })
         .await
+        .inspect_err(|error| tracing::info!(%error, "terminal snapshot refused"))
         .ok()?;
     let ResponseResult::Snapshot { session, screen } = &snapshot.result else {
+        tracing::info!("terminal snapshot answered with something else");
         return None;
     };
     if !screen.alternate_screen {
+        tracing::info!("terminal is on the normal screen, replaying the retained output");
         return None;
     }
     let after = screen.resume_offset.unwrap_or(session.output_bytes);
+    tracing::info!(
+        frame_bytes = screen.ansi.len(),
+        rows = screen.rows,
+        cols = screen.cols,
+        after,
+        "terminal full screen drawn from its snapshot"
+    );
     let (first, following) = client
         .follow(Action::Follow {
             key: key.to_owned(),
             after,
         })
         .await
+        .inspect_err(|error| tracing::info!(%error, "terminal output after the snapshot refused"))
         .ok()?;
     Some((vec![snapshot, first], following))
 }
