@@ -251,6 +251,11 @@ export function App() {
     enabled: keepAwakeEnabled(),
     supported: keepAwakeSupported(),
     taskStatuses: rows().map((task) => task.status),
+    sessionStatuses: tasks().flatMap((task) =>
+      [...(live().get(task.id)?.entries() ?? [])]
+        .filter(([key]) => activeAgentKey(task.id, key) && !questions().some((question) => question.key === key))
+        .map(([, report]) => report.status),
+    ),
   }));
   createEffect(() => {
     if (!inTauri) return;

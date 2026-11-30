@@ -52,8 +52,9 @@ export function wantsKeepAwake(input: {
   enabled: boolean;
   supported: boolean;
   taskStatuses: readonly AgentState[];
+  sessionStatuses?: readonly AgentState[];
 }): boolean {
-  return input.enabled && input.supported && input.taskStatuses.some((status) => taskGroup(status) === "working");
+  return input.enabled && input.supported && [...input.taskStatuses, ...(input.sessionStatuses ?? [])].some((status) => taskGroup(status) === "working");
 }
 
 /** Sends the wish to the app. A failure to hold is reported; a failure to let go is not. */
