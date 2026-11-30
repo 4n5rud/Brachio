@@ -32,6 +32,7 @@ mod qa_run;
 mod quit;
 mod request_receipts;
 mod resource_usage;
+mod review_comments;
 mod runtime_client;
 mod runtime_terminals;
 mod scratch_workspace;
@@ -397,6 +398,8 @@ pub fn run() {
             mailbox::mailbox_unread,
             mailbox::mailbox_next,
             mailbox::mailbox_ack,
+            review_comments::review_comments_list,
+            review_comments::review_comments_send,
             orchestration::orchestration_view,
             child_escalation::child_agent_stopped,
             decision_gate::decision_gate_answer,

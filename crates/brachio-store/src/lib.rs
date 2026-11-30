@@ -13,6 +13,7 @@ mod project_cue_record;
 mod prompt_history_record;
 mod qa_result_record;
 mod repo_record;
+mod review_record;
 mod task_activity_record;
 mod task_pin_record;
 mod task_profile_record;
@@ -60,6 +61,10 @@ pub use qa_result_record::{
     QaResultRecord, MAX_QA_RESULTS_PER_TASK,
 };
 pub use repo_record::{NewRepo, RepoRecord};
+pub use review_record::{
+    add_review_comment, decide_review_comments, link_review, pending_review_comments,
+    review_source, ReviewComment, MAX_PENDING_REVIEW_COMMENTS,
+};
 pub use task_activity_record::{
     record_activity, task_activity, ActivityEntry, ACTIVITY_KINDS, MAX_ACTIVITY_DETAIL_CHARS,
     MAX_TASK_ACTIVITY,

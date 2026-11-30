@@ -20,8 +20,8 @@ pub struct SendArgs {
     /// Who gets it: a key from `brachio peers`, a task title, or the start of a task id.
     #[arg(long)]
     to: String,
-    /// status, dispatch, worker_done, merge_ready, escalation, handoff, decision_gate, question
-    /// or heartbeat.
+    /// status, dispatch, worker_done, merge_ready, escalation, handoff, decision_gate, question,
+    /// heartbeat, or review (a comment of a review task; the user picks which ones go on).
     #[arg(long = "type", default_value = "status")]
     kind: String,
     /// The message id this answers.

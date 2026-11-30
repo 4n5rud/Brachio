@@ -97,6 +97,9 @@ fn send(connection: &Connection, mail: &SendMail, now_ms: i64, new_id: &str) -> 
     if to == mail.from {
         return Err("A message cannot be sent to the terminal that sends it.".to_owned());
     }
+    if mail.kind == "review" {
+        return review_comment(connection, &sender, &to, mail, now_ms, new_id);
+    }
     if mail.kind == "decision_gate" {
         crate::decision_gate::check_new_gate(connection, &mail.from, &to, mail.payload.as_deref())?;
     }
@@ -132,6 +135,42 @@ fn send(connection: &Connection, mail: &SendMail, now_ms: i64, new_id: &str) -> 
             duplicate,
         },
         !duplicate,
+    ))
+}
+
+/// A comment of a review task about the task it reviews. It is kept for the user, who picks which
+/// comments go to that task's mailbox; nothing is delivered to the other agent from here.
+fn review_comment(
+    connection: &Connection,
+    sender: &TaskRecord,
+    to: &str,
+    mail: &SendMail,
+    now_ms: i64,
+    new_id: &str,
+) -> Outcome {
+    let source = brachio_store::review_source(connection, &sender.id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Only a review task can send --type review.".to_owned())?;
+    if to != format!("{source}:agent") {
+        return Err("Review comments go to the task under review.".to_owned());
+    }
+    brachio_store::add_review_comment(
+        connection,
+        new_id,
+        &sender.id,
+        &mail.subject,
+        &mail.body,
+        now_ms,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((
+        MailResponse::Sent {
+            id: new_id.to_owned(),
+            thread_id: new_id.to_owned(),
+            to: to.to_owned(),
+            duplicate: false,
+        },
+        true,
     ))
 }
 
@@ -518,6 +557,66 @@ mod tests {
             reply_to: None,
             request_id: None,
         })
+    }
+
+    fn review_mail(from: &str, to: &str) -> MailRequest {
+        match mail(from, to, "login.rs: no check") {
+            MailRequest::Send(send) => MailRequest::Send(SendMail {
+                kind: "review".into(),
+                ..send
+            }),
+            other => other,
+        }
+    }
+
+    #[test]
+    fn a_review_comment_waits_for_the_user_and_is_not_delivered() {
+        let mut connection = database();
+        brachio_store::link_review(&connection, "bbbb2222", "aaaa1111", 1).expect("link");
+
+        let (answer, _) = handle(
+            &mut connection,
+            review_mail("bbbb2222:agent", "aaaa1111"),
+            10,
+            "c1",
+        );
+
+        assert!(matches!(answer, MailResponse::Sent { ref to, .. } if to == "aaaa1111:agent"));
+        let waiting =
+            brachio_store::pending_review_comments(&connection, "bbbb2222").expect("list");
+        assert_eq!(waiting.len(), 1);
+        assert!(
+            brachio_store::peek_next_batch(&connection, "aaaa1111:agent", 5)
+                .expect("peek")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn only_a_review_task_may_send_review_comments_and_only_to_the_reviewed_task() {
+        let mut connection = database();
+        let (answer, _) = handle(
+            &mut connection,
+            review_mail("bbbb2222:agent", "aaaa1111"),
+            10,
+            "c1",
+        );
+        assert!(matches!(answer, MailResponse::Error { .. }));
+
+        brachio_store::link_review(&connection, "bbbb2222", "aaaa1111", 1).expect("link");
+        connection
+            .execute_batch(
+                "INSERT INTO tasks (id, repo_id, title, prompt, branch, worktree_path, state, created_at_ms)
+                 VALUES ('cccc3333', 'r', 'Other', '', 'b3', '/w3', 'new', 0);",
+            )
+            .expect("task");
+        let (answer, _) = handle(
+            &mut connection,
+            review_mail("bbbb2222:agent", "cccc3333"),
+            11,
+            "c2",
+        );
+        assert!(matches!(answer, MailResponse::Error { .. }));
     }
 
     #[test]

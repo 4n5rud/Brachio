@@ -281,6 +281,7 @@ fn review_prompt(template: &str, cut_note: &str, fields: &ReviewFields<'_>) -> S
         ("{commit}", fields.commit),
         ("{target}", fields.target),
         ("{title}", fields.title),
+        ("{source}", fields.source),
         ("{task}", fields.task.trim()),
         ("{diff}", diff.as_str()),
     ];
@@ -304,6 +305,8 @@ fn review_prompt(template: &str, cut_note: &str, fields: &ReviewFields<'_>) -> S
 
 struct ReviewFields<'a> {
     title: &'a str,
+    /// The id of the task under review, which the reviewer addresses its comments to.
+    source: &'a str,
     task: &'a str,
     commit: &'a str,
     target: &'a str,
@@ -352,6 +355,7 @@ pub async fn review_task(
         &cut_note,
         &ReviewFields {
             title: &task.title,
+            source: &task_id,
             task: &task.prompt,
             commit: &point.short,
             target: target
@@ -376,7 +380,15 @@ pub async fn review_task(
         scheduled: false,
         after: Vec::new(),
     };
-    create_task(&database, &worktrees, request).await
+    let created = create_task(&database, &worktrees, request).await?;
+    brachio_store::link_review(
+        &*database.lock()?,
+        &created.task.id,
+        &task_id,
+        crate::pr_status::now_ms(),
+    )
+    .map_err(to_text)?;
+    Ok(created)
 }
 
 /// Puts a restore point on the task's timeline; a failure only loses that line, so it is logged.
@@ -451,6 +463,7 @@ mod tests {
     fn fields<'a>(task: &'a str, diff: &'a str, cut: bool) -> ReviewFields<'a> {
         ReviewFields {
             title: "Login",
+            source: "task-1",
             task,
             commit: "abc1234",
             target: "origin/main",
@@ -459,13 +472,14 @@ mod tests {
         }
     }
 
-    const REVIEW: &str = "Review {title} at {commit} against {target}.\nTask: {task}\n{diff}";
+    const REVIEW: &str =
+        "Review {title} ({source}) at {commit} against {target}.\nTask: {task}\n{diff}";
 
     #[test]
     fn a_review_prompt_carries_the_task_and_the_diff() {
         assert_eq!(
             review_prompt(REVIEW, "(cut)", &fields("Add login\n", "+a\n", false)),
-            "Review Login at abc1234 against origin/main.\nTask: Add login\n+a"
+            "Review Login (task-1) at abc1234 against origin/main.\nTask: Add login\n+a"
         );
     }
 
