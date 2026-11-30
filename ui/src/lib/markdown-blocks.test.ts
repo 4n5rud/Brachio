@@ -21,3 +21,15 @@ describe("link and image rules", () => {
     expect(remoteImage("data:image/png;base64,AA")).toBe(false);
   });
 });
+
+it("keeps front matter separate, renders tables, and locates task markers in the source", () => {
+  const source = "---\ntitle: Note\n---\n\n- [ ] First\n- [x] Second\n\n| Name | State |\n| --- | :---: |\n| A | Ready |";
+  const blocks = parseMarkdown(source);
+  expect(blocks.map((block) => block.kind)).toEqual(["frontMatter", "list", "table"]);
+  const list = blocks[1];
+  if (list?.kind !== "list") throw new Error("Expected a task list");
+  expect(list.tasks).toEqual([
+    { offset: source.indexOf("[ ]") + 1, checked: false },
+    { offset: source.indexOf("[x]") + 1, checked: true },
+  ]);
+});

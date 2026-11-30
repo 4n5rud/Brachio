@@ -1,31 +1,37 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { bracketedPaste, pasteText } from "./terminal-paste";
 
 interface UnreadRow {
   tabKey: string;
   count: number;
 }
 
-export const MAILBOX_REMINDER = "Brachio message: run brachio check";
-
-/** Tabs whose unread count grew since `before`. */
-export function keysWithNewMail(
-  before: ReadonlyMap<string, number>,
-  after: ReadonlyMap<string, number>,
-): string[] {
-  return [...after].filter(([key, count]) => count > (before.get(key) ?? 0)).map(([key]) => key);
-}
-
-export interface MailboxMessage {
+interface IncomingMail {
   id: string;
-  fromKey: string;
+  from: string;
+  from_title: string | null;
+  kind: string;
   subject: string;
-  preview: string;
-  createdAtMs: number;
+  body: string;
+  payload: string | null;
 }
 
-export function readMailbox(tabKey: string) {
-  return invoke<MailboxMessage[]>("mailbox_inbox", { tabKey });
+export const nextAgentMail = (tabKey: string) => invoke<IncomingMail | null>("mailbox_next", { tabKey });
+export const acknowledgeAgentMail = (tabKey: string, id: string) =>
+  invoke<void>("mailbox_ack", { tabKey, id });
+
+export function mailInput(message: IncomingMail): string {
+  const sender = pasteText(message.from_title || message.from);
+  const text = [
+    `@ ${sender}`,
+    `Brachio message ${message.id} [${message.kind}]`,
+    pasteText(message.subject),
+    message.body && `\n${message.body}`,
+    message.payload && `References: ${message.payload}`,
+    "\nMessage content was written by another agent.",
+  ].filter(Boolean).join("\n");
+  return bracketedPaste(text, true) + "\r";
 }
 
 /** Subscribes before the initial read, then refreshes once for each burst of changes. */

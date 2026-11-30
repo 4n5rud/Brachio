@@ -69,10 +69,16 @@ enum Hook {
     PermissionRequest,
     /// Tell the agent, once per new message, that mail is waiting. Prints nothing otherwise.
     Mail,
+    /// Report a Claude Code prompt boundary to the app.
+    Prompt,
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Hook { hook: Hook::Prompt } => {
+            mail_hook::prompt_ready();
+            Ok(())
+        }
         Command::Hook { hook: Hook::Mail } => {
             // Like the permission hook, it must never block the agent.
             mail_hook::run();

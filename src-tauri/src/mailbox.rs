@@ -1,5 +1,5 @@
 //! Messages between agent sessions: what the app does with a request from `brachio send`,
-//! `check`, `inbox` or `peers`, and what the interface reads to show unread mail.
+//! `check`, `inbox` or `peers`, and delivery to an open agent terminal.
 
 use std::time::Duration;
 
@@ -8,8 +8,8 @@ use brachio_runtime::mailbox::{
     DEFAULT_BATCH, MAX_BATCH, MAX_WAIT_SECS,
 };
 use brachio_store::{
-    child_reports, dismiss_messages, mark_read, peek_inbox, peek_next_batch, pending_gate,
-    recent_messages, reply_recipient, send_message, unread_counts, Message, NewMessage, TaskRecord,
+    child_reports, mark_read, peek_next_batch, pending_gate, recent_messages, reply_recipient,
+    send_message, unread_counts, Message, NewMessage, TaskRecord,
 };
 use rusqlite::Connection;
 use serde::Serialize;
@@ -20,7 +20,6 @@ use crate::workspace::Database;
 
 /// Tells the interface that unread counts changed.
 pub const CHANGED_EVENT: &str = "mailbox://changed";
-const PREVIEW_CHARS: usize = 200;
 const PRIORITIES: [&str; 3] = ["low", "normal", "high"];
 const REPORT_SUBJECT_CHARS: usize = 120;
 /// How often a waiting lead's children are looked at again.
@@ -34,6 +33,9 @@ pub fn handle(
     new_id: &str,
 ) -> (MailResponse, bool) {
     let outcome = match request {
+        MailRequest::PromptReady { key, .. } => {
+            agent_owner(connection, &key).map(|_| (MailResponse::PromptReady, false))
+        }
         MailRequest::Send(mail) => send(connection, &mail, now_ms, new_id),
         MailRequest::Check { key, limit, .. } => check(connection, &key, limit),
         MailRequest::Ack { .. } => Err("An acknowledgement answers a check.".to_owned()),
@@ -343,17 +345,6 @@ pub struct UnreadRow {
     count: u32,
 }
 
-/// A waiting message as the interface lists it.
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct InboxRow {
-    id: String,
-    from_key: String,
-    subject: String,
-    preview: String,
-    created_at_ms: i64,
-}
-
 /// How many unread messages each terminal has.
 #[tauri::command]
 pub fn mailbox_unread(database: State<'_, Database>) -> Result<Vec<UnreadRow>, String> {
@@ -365,47 +356,36 @@ pub fn mailbox_unread(database: State<'_, Database>) -> Result<Vec<UnreadRow>, S
         .collect())
 }
 
-/// The unread messages of one terminal, shortened, without marking them read.
+/// Reads the next message without consuming it, so a pane that closes cannot lose it.
 #[tauri::command]
-pub fn mailbox_inbox(
+pub fn mailbox_next(
     database: State<'_, Database>,
     tab_key: String,
-) -> Result<Vec<InboxRow>, String> {
+) -> Result<Option<MailMessage>, String> {
     let connection = database.lock()?;
-    let waiting =
-        peek_inbox(&connection, &tab_key, MAX_BATCH).map_err(|error| error.to_string())?;
-    Ok(waiting
-        .into_iter()
-        .map(|message| InboxRow {
-            preview: message.body.chars().take(PREVIEW_CHARS).collect(),
-            id: message.id,
-            from_key: message.from_key,
-            subject: message.subject,
-            created_at_ms: message.created_at_ms,
-        })
-        .collect())
+    agent_owner(&connection, &tab_key)?;
+    Ok(peek_next_batch(&connection, &tab_key, 1)
+        .map_err(|error| error.to_string())?
+        .pop()
+        .map(|message| mail_message(&connection, message, false)))
 }
 
-/// Hides messages of one terminal from the inbox. The agent still receives them. With no ids,
-/// hides every message the inbox shows for the terminal.
+/// Acknowledges a message once the receiver's terminal accepted the submitted prompt.
 #[tauri::command]
-pub fn mailbox_dismiss(
+pub fn mailbox_ack(
     app: AppHandle,
     database: State<'_, Database>,
     tab_key: String,
-    ids: Option<Vec<String>>,
+    id: String,
 ) -> Result<(), String> {
-    let mut connection = database.lock()?;
-    dismiss_messages(
-        &mut connection,
-        &tab_key,
-        ids.as_deref(),
-        crate::pr_status::now_ms(),
-    )
-    .map_err(|error| error.to_string())?;
+    let connection = database.lock()?;
+    let updated = connection.execute(
+        "UPDATE messages SET read_at_ms = ?1 WHERE to_key = ?2 AND id = ?3 AND read_at_ms IS NULL",
+        rusqlite::params![crate::pr_status::now_ms(), tab_key, id],
+    ).map_err(|error| error.to_string())?;
     drop(connection);
-    if let Err(error) = app.emit(CHANGED_EVENT, ()) {
-        tracing::debug!(%error, "could not tell the window about dismissed mail");
+    if updated > 0 {
+        let _ = app.emit(CHANGED_EVENT, ());
     }
     Ok(())
 }
@@ -434,6 +414,18 @@ pub fn mark_delivered(app: &AppHandle, ids: &[String]) {
 /// unread counts changed.
 pub fn serve(app: &AppHandle, request: MailRequest) -> MailResponse {
     let database = app.state::<Database>();
+    if let MailRequest::PromptReady { key, ready } = &request {
+        let valid = database
+            .lock()
+            .and_then(|connection| agent_owner(&connection, key));
+        return match valid {
+            Ok(_) => {
+                let _ = app.emit("mailbox://prompt", (key, ready));
+                MailResponse::PromptReady
+            }
+            Err(message) => MailResponse::Error { message },
+        };
+    }
     let now_ms = crate::pr_status::now_ms();
     let new_id = uuid::Uuid::new_v4().hyphenated().to_string();
     let (response, changed) = match request {

@@ -2,6 +2,7 @@ import { Input } from "./ui/Input";
 import { NameDialog } from "./NameDialog";
 import { copyPath } from "./ui/PathLink";
 import { openInEditor } from "../lib/editor";
+import { noteCreated, requestNewNote } from "../lib/notes";
 import { noteRecentFile } from "../lib/recent-files";
 import { requestContentTab } from "../lib/tab-request";
 import { revealPath } from "../lib/workspace";
@@ -10,7 +11,7 @@ import { IconButton } from "./ui/IconButton";
 import { FileTree } from "./FileTree";
 import { InspectorNote } from "./InspectorNote";
 import { InspectorSection } from "./InspectorSection";
-import { Show, createMemo, createResource, createSignal, onCleanup } from "solid-js";
+import { Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import { confirmDialog } from "./ui/ConfirmDialog";
 import { pushToast } from "../lib/toasts";
 import { pushUndoToast } from "../lib/undo";
@@ -36,6 +37,7 @@ export function FilesPanel(props: {
   onSelect: (path: string) => void;
   onOpen?: (path: string) => void;
   onRefresh: () => void;
+  onNewNote?: () => void;
   onMove?: (from: string, toDir: string) => void;
   onTerminalDrop?: (path: string, terminal: TerminalDrop) => void;
   onAction?: (action: FileAction, path: string, kind: "file" | "dir") => void;
@@ -43,7 +45,10 @@ export function FilesPanel(props: {
   return (
     <>
       <InspectorSection title={t("files.title")}
-        end={<IconButton size="sm" icon="refresh" label={t("inspector.refresh")} busy={props.loading} onClick={props.onRefresh} />}>
+        end={<>
+          <Show when={props.onNewNote}><IconButton size="sm" icon="plus" label={t("markdown.newNote")} onClick={props.onNewNote} /></Show>
+          <IconButton size="sm" icon="refresh" label={t("inspector.refresh")} busy={props.loading} onClick={props.onRefresh} />
+        </>}>
         <Input aria-label={t("files.filter")} placeholder={t("files.filter")} mono value={props.filter}
           onInput={(event) => props.onFilter(event.currentTarget.value)} />
         <Show when={props.error}>{(error) => <InspectorNote tone="error">{error()}</InspectorNote>}</Show>
@@ -72,6 +77,13 @@ export function TaskFiles(props: { taskId: string; /** The task folder on disk, 
       return { paths: await listTaskFiles(props.taskId) };
     } catch (failure) {
       return { error: String(failure) };
+    }
+  });
+  createEffect(() => {
+    const made = noteCreated();
+    if (made?.taskId === props.taskId) {
+      setPath(made.path);
+      void refetch();
     }
   });
   const matches = createMemo(() => {
@@ -202,6 +214,7 @@ export function TaskFiles(props: { taskId: string; /** The task folder on disk, 
     <FilesPanel filter={filter()} onFilter={setFilter} loading={files.loading || reload.pending()} error={files()?.error}
       treeKey={props.taskId} matches={matches()} selected={path()} onSelect={(file) => choose(file)}
       onOpen={(file) => choose(file, true)} onRefresh={() => void reload.run()}
+      onNewNote={() => requestNewNote({ taskId: props.taskId })}
       onMove={(from, toDir) => void move(from, toDir)} onTerminalDrop={(file, terminal) => void dropOnTerminal(file, terminal)}
       onAction={(action, target, kind) => void onAction(action, target, kind)} />
     <Show when={naming()}>

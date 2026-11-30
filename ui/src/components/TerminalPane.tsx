@@ -31,6 +31,7 @@ import { registerTerminalTail } from "../lib/terminal-tail";
 import { SetupMarkerFilter, type SetupResult } from "../lib/setup-signal";
 import { onShellInput } from "../lib/shell-input";
 import { typedSinceSubmit } from "../lib/typed-input";
+import { acknowledgeAgentMail, mailInput, nextAgentMail } from "../lib/mailbox";
 import { createEarlyOutput, EARLY_OUTPUT_MAX_BYTES } from "../lib/early-output";
 import { silenceDeviceAttributes } from "../lib/terminal-queries";
 import { keepHangulSyllables } from "../lib/hangul-input";
@@ -155,6 +156,8 @@ export function TerminalPane(props: {
   theme?: string;
   /** Called with the agent's reported state, and with `exited` when the process ends. */
   onStatus?: (status: AgentState, message: string | null) => void;
+  mailRevision?: number;
+  mailReady?: boolean;
   registerDraftWriter?: (prepare: PrepareDraft) => () => void;
   /** Saves a picture pasted into the agent terminal and puts its path in the input; resolves to whether it went in. */
   onPasteImage?: (image: Blob) => Promise<boolean>;
@@ -275,6 +278,49 @@ export function TerminalPane(props: {
     let promptTimer: ReturnType<typeof setTimeout> | undefined;
     const session = props.session;
     let typeInPrompt: string | null = null;
+    const mailKey = session?.agent ? session.key : undefined;
+    let sendingMail = false;
+    let waitingForTurn = false;
+    let pendingMailAck: string | undefined;
+    let mailTimer: ReturnType<typeof setTimeout> | undefined;
+    const canDeliverMail = () => props.mailReady && props.mailRevision && handle && !disposed
+      && !exited && !blocked && !working && !userTyped && !waitingForTurn
+      && typeInPrompt === null && promptTimer === undefined && term.modes.bracketedPasteMode;
+    const scheduleMail = () => {
+      clearTimeout(mailTimer);
+      if (mailKey && !disposed && (pendingMailAck || canDeliverMail())) {
+        mailTimer = setTimeout(() => void deliverMail(mailKey), 300);
+      }
+    };
+    const deliverMail = async (key: string) => {
+      if (sendingMail || disposed) return;
+      sendingMail = true;
+      try {
+        if (!pendingMailAck) {
+          if (!canDeliverMail()) return;
+          const destination = handle;
+          const revision = inputRevision;
+          const message = await nextAgentMail(key);
+          if (!message || !destination || handle !== destination || revision !== inputRevision || !canDeliverMail()) return;
+          waitingForTurn = true;
+          inputRevision += 1;
+          await destination.write(mailInput(message));
+          pendingMailAck = message.id;
+        }
+        await acknowledgeAgentMail(key, pendingMailAck);
+        pendingMailAck = undefined;
+      } catch (error) {
+        console.warn("Could not deliver the agent message", error);
+        if (pendingMailAck && !disposed) mailTimer = setTimeout(() => void deliverMail(key), 2000);
+      } finally {
+        sendingMail = false;
+      }
+    };
+    createEffect(() => {
+      if (!props.mailReady) waitingForTurn = false;
+      props.mailRevision;
+      scheduleMail();
+    });
     let initialInputPending = session?.initialInput ?? null;
     const start = (resume: boolean, initialPrompt: string | null, codexConversationId?: string) => {
       if (savedView()) term.reset();
@@ -298,6 +344,8 @@ export function TerminalPane(props: {
         for (const bytes of earlyOutput.drain()) write(bytes);
       };
       clearTimeout(promptTimer);
+      promptTimer = undefined;
+      waitingForTurn = false;
       typeInPrompt = null;
       handle = null;
       exited = false;
@@ -327,8 +375,9 @@ export function TerminalPane(props: {
           blocked = message.status.state === "blocked";
           setAuthNeeded(message.status.state === "blocked" && message.status.reason === "auth");
           working = message.status.state === "working";
-          if (working) userTyped = false;
+          if (working && session.agent !== "claude_code") waitingForTurn = false;
           props.onStatus?.(message.status, message.message);
+          scheduleMail();
           return;
         }
         if (message.type === "restored") {
@@ -396,6 +445,7 @@ export function TerminalPane(props: {
           // ConPTY can ask for cursor position before the open request resolves.
           // Render only after the terminal can send its response to this PTY.
           flushEarlyOutput(writeOutput);
+          scheduleMail();
         })
         .catch((error: unknown) => {
           if (disposed || launch !== generation) return;
@@ -450,6 +500,7 @@ export function TerminalPane(props: {
       if (!destination || !session?.agent || exited || disposed || !props.active || !term.modes.bracketedPasteMode) return false;
       inputRevision += 1;
       editedBeforePrompt = true;
+      userTyped = true;
       await destination.write(bracketedPaste(SIGN_IN_INPUT, true));
       term.focus();
       return true;
@@ -463,8 +514,11 @@ export function TerminalPane(props: {
         if (handle !== destination || inputRevision !== revision || !canPasteDraft(steering)) return false;
         inputRevision += 1;
         editedBeforePrompt = true;
+        if (submit) {
+          waitingForTurn = true;
+          userTyped = false;
+        } else userTyped = true;
         await destination.write(bracketedPaste(text, true) + (submit ? "\r" : ""));
-        if (submit) userTyped = false;
         if (destination === handle && props.active) term.focus();
         return true;
       };
@@ -524,7 +578,10 @@ export function TerminalPane(props: {
     function writeOutput(bytes: Uint8Array) {
       lastOutputAt = Date.now();
       if (!setupMarkers) {
-        term.write(bytes, schedulePrompt);
+        term.write(bytes, () => {
+          schedulePrompt();
+          scheduleMail();
+        });
         return;
       }
       const { output, results } = setupMarkers.feed(bytes);
@@ -543,6 +600,7 @@ export function TerminalPane(props: {
       typeInPrompt = null;
       const destination = handle;
       promptTimer = setTimeout(async () => {
+        promptTimer = undefined;
         if (!destination || destination !== handle || exited || disposed) return;
         if (session?.agent && editedBeforePrompt) {
           term.writeln(`\r\n[${t("terminal.promptDeferredAfterInput")}]`);
@@ -556,6 +614,7 @@ export function TerminalPane(props: {
         }
         try {
           if (session?.agent) {
+            waitingForTurn = true;
             await destination.write(bracketedPaste(prompt, true) + "\r");
           } else {
             await destination.write(`${prompt}\r`);
@@ -573,7 +632,10 @@ export function TerminalPane(props: {
     // onData also receives replies to terminal queries. Track user gestures separately.
     const keys = term.onKey(({ key }) => {
       noteUserInput();
+      const hadDraft = userTyped;
       userTyped = typedSinceSubmit(userTyped, key);
+      if (hadDraft && (key === "\r" || key === "\n")) waitingForTurn = true;
+      else scheduleMail();
     });
     const notePastedInput = () => { noteUserInput(); userTyped = true; };
     host.addEventListener("paste", notePastedInput, true);
@@ -756,6 +818,7 @@ export function TerminalPane(props: {
     onCleanup(() => {
       disposed = true;
       clearTimeout(promptTimer);
+      clearTimeout(mailTimer);
       clearTimeout(resizeTimer);
       unregister?.();
       host.removeEventListener("paste", notePastedInput, true);

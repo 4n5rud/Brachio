@@ -241,10 +241,10 @@ async fn check_prints_one_line_per_message_and_what_is_left() {
     ));
 }
 
-async fn mail_hook(endpoint: &str, state: &std::path::Path, event: &str) -> String {
+async fn run_hook(hook: &str, endpoint: &str, state: &std::path::Path, event: &str) -> String {
     use tokio::io::AsyncWriteExt as _;
     let mut child = Command::new(BRACHIO)
-        .args(["hook", "mail"])
+        .args(["hook", hook])
         .env("BRACHIO_HOOK_ENDPOINT", endpoint)
         .env("BRACHIO_TERMINAL_KEY", "task1:agent")
         .env("BRACHIO_MAIL_STATE_DIR", state)
@@ -274,27 +274,51 @@ async fn the_mail_hook_speaks_once_per_new_message_and_otherwise_stays_silent() 
 
     let endpoint = name();
     let served = app(&endpoint, waiting(2));
-    let first = mail_hook(&endpoint, state.path(), "PostToolUse").await;
+    let first = run_hook("mail", &endpoint, state.path(), "PostToolUse").await;
     served.await.expect("app task");
     assert!(first.contains("\"PostToolUse\""), "{first}");
     assert!(first.contains("2 unread messages"), "{first}");
 
     let endpoint = name();
     let served = app(&endpoint, waiting(2));
-    assert_eq!(mail_hook(&endpoint, state.path(), "PostToolUse").await, "");
+    assert_eq!(
+        run_hook("mail", &endpoint, state.path(), "PostToolUse").await,
+        ""
+    );
     served.await.expect("app task");
 
     let endpoint = name();
     let served = app(&endpoint, waiting(3));
-    let more = mail_hook(&endpoint, state.path(), "UserPromptSubmit").await;
+    let more = run_hook("mail", &endpoint, state.path(), "UserPromptSubmit").await;
     served.await.expect("app task");
     assert!(more.contains("3 unread messages"), "{more}");
 
     assert_eq!(
-        mail_hook(&name(), state.path(), "PostToolUse").await,
+        run_hook("mail", &name(), state.path(), "PostToolUse").await,
         "",
         "no app, no output"
     );
+}
+
+#[tokio::test]
+async fn the_prompt_hook_reports_turn_boundaries_without_adding_agent_output() {
+    let state = tempfile::tempdir().expect("state dir");
+    for (event, ready) in [
+        ("SessionStart", true),
+        ("UserPromptSubmit", false),
+        ("Stop", true),
+    ] {
+        let endpoint = name();
+        let served = app(&endpoint, MailResponse::PromptReady);
+        assert_eq!(run_hook("prompt", &endpoint, state.path(), event).await, "");
+        assert_eq!(
+            served.await.expect("app task"),
+            MailRequest::PromptReady {
+                key: "task1:agent".into(),
+                ready
+            }
+        );
+    }
 }
 
 #[tokio::test]

@@ -119,12 +119,9 @@
 .tab-queue {
   align-self: center;
 }
-.tab-inbox {
+.tab-handoff {
   align-self: center;
   margin: 0 6px 0 auto;
-}
-.tab-inbox ~ .tab-inbox {
-  margin-left: 0;
 }
 .tab-add {
   align-self: center;

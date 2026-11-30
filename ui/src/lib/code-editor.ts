@@ -13,9 +13,14 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, RangeSet, StateEffect, StateField, type Extension } from "@codemirror/state";
 import {
+  Decoration,
   EditorView,
+  GutterMarker,
+  gutter,
+  ViewPlugin,
+  type ViewUpdate,
   crosshairCursor,
   drawSelection,
   dropCursor,
@@ -28,10 +33,110 @@ import {
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { t, type MessageKey } from "../i18n";
+import type { GitLine, GitLineKind } from "./editor-git";
 import { detectIndent, type EditorLanguage } from "./editor-text";
 
 /** The syntax mode, filled in after its parser loads. */
 export const languageSlot = new Compartment();
+
+type ChangedRegion = { from: number; to: number };
+
+export const changedOnDisk = StateEffect.define<ChangedRegion | undefined>();
+
+const diskChange = StateField.define<ChangedRegion | undefined>({
+  create: () => undefined,
+  update(region, transaction) {
+    const highlight = transaction.effects.find((effect) => effect.is(changedOnDisk));
+    if (highlight) return highlight.value;
+    if (!region || !transaction.docChanged) return region;
+    return { from: transaction.changes.mapPos(region.from), to: transaction.changes.mapPos(region.to) };
+  },
+});
+
+const changedLine = Decoration.line({ class: "cm-disk-changed" });
+
+function visibleDiskChanges(view: EditorView) {
+  const region = view.state.field(diskChange);
+  if (!region) return Decoration.none;
+  const lineStarts = new Set<number>();
+  const doc = view.state.doc;
+  for (const { from, to } of view.visibleRanges) {
+    if (to < region.from || from > region.to) continue;
+    const first = doc.lineAt(Math.max(from, region.from)).number;
+    const last = doc.lineAt(Math.min(to, region.to)).number;
+    for (let line = first; line <= last; line++) lineStarts.add(doc.line(line).from);
+  }
+  return Decoration.set([...lineStarts].map((start) => changedLine.range(start)), true);
+}
+
+const diskChangeMarks = ViewPlugin.fromClass(class {
+  decorations;
+
+  constructor(view: EditorView) {
+    this.decorations = visibleDiskChanges(view);
+  }
+
+  update(update: ViewUpdate) {
+    if (update.docChanged || update.viewportChanged ||
+      update.startState.field(diskChange) !== update.state.field(diskChange)) {
+      this.decorations = visibleDiskChanges(update.view);
+    }
+  }
+}, { decorations: (plugin) => plugin.decorations });
+
+class GitMarker extends GutterMarker {
+  constructor(readonly kind: GitLineKind) { super(); }
+
+  override toDOM() {
+    const mark = document.createElement("span");
+    mark.className = `cm-git-mark cm-git-${this.kind}`;
+    mark.title = t(`editor.git.${this.kind}`);
+    mark.setAttribute("aria-label", mark.title);
+    return mark;
+  }
+}
+
+const markers = {
+  added: new GitMarker("added"),
+  modified: new GitMarker("modified"),
+  removed: new GitMarker("removed"),
+};
+
+export const editorGitMarks = StateEffect.define<{ lines: GitLine[]; untracked: boolean }>();
+export const editorTurnMarks = StateEffect.define<GitLine[]>();
+
+const gitMarks = StateField.define<{ lines: RangeSet<GutterMarker>; untracked: boolean }>({
+  create: () => ({ lines: RangeSet.empty, untracked: false }),
+  update(value, transaction) {
+    const incoming = transaction.effects.find((effect) => effect.is(editorGitMarks))?.value;
+    if (incoming) return {
+      untracked: incoming.untracked,
+      lines: RangeSet.of(incoming.lines.map(({ line, kind }) =>
+        markers[kind].range(transaction.newDoc.line(Math.min(line, transaction.newDoc.lines)).from)), true),
+    };
+    return transaction.docChanged ? { ...value, lines: value.lines.map(transaction.changes) } : value;
+  },
+});
+
+const turnMarks = StateField.define({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    const incoming = transaction.effects.find((effect) => effect.is(editorTurnMarks))?.value;
+    if (!incoming) return value.map(transaction.changes);
+    const lines = new Set(incoming.map(({ line }) => Math.min(line, transaction.newDoc.lines)));
+    const style = Decoration.line({ class: "cm-agent-turn-changed" });
+    return Decoration.set([...lines].map((line) => style.range(transaction.newDoc.line(line).from)), true);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+const gitGutter = gutter({
+  class: "cm-git-gutter",
+  markers: (view) => view.state.field(gitMarks).lines,
+  lineMarker: (view) => view.state.field(gitMarks).untracked ? markers.added : null,
+  lineMarkerChange: (update) => update.startState.field(gitMarks) !== update.state.field(gitMarks),
+  initialSpacer: () => markers.modified,
+});
 
 /** Each mode is its own chunk, loaded the first time a file of that kind opens. */
 const LOADERS: Record<EditorLanguage, () => Promise<Extension>> = {
@@ -186,7 +291,12 @@ export function createEditorState(text: string, options: EditorOptions): EditorS
   return EditorState.create({
     doc: text,
     extensions: [
+      gitMarks,
+      turnMarks,
+      gitGutter,
       lineNumbers(),
+      diskChange,
+      diskChangeMarks,
       highlightActiveLineGutter(),
       highlightSpecialChars(),
       history(),

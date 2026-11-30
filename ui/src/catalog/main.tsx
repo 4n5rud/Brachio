@@ -415,8 +415,7 @@ function Catalog() {
           <IconButton icon="plus" size="sm" class="tab-add" label={t("task.addTab")} hint={t("task.addTabHint")} />
           <AttachButton class="tab-queue" tails={() => []} onPaths={() => {}} onTail={() => {}} />
           <IconButton icon="list" size="sm" class="tab-queue" label={t("queue.title")} hint={t("queue.hint")} badge={2} />
-          <IconButton icon="message" size="sm" class="tab-inbox" label={t("mailbox.inbox")} hint={t("mailbox.inboxHint")} badge={1} />
-          <IconButton icon="mail" size="sm" class="tab-inbox" label={t("handoff.open")} hint={t("handoff.openHint")} />
+          <IconButton icon="mail" size="sm" class="tab-handoff" label={t("handoff.open")} hint={t("handoff.openHint")} />
         </div>
         <div class="menu catalog-menu" role="menu">
           <div class="menu-item" role="menuitem"><Icon name="terminal" class="icon-sm" />{t("task.shell")}<small>{t("task.tabHintShell")}</small></div>

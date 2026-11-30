@@ -15,7 +15,9 @@ const MIME: Record<string, { kind: MediaKind; type: string }> = {
 /** What a file tab shows for this path, or undefined when it is not a supported image or PDF. */
 export function mediaOf(path: string): { kind: MediaKind; type: string } | undefined {
   const dot = path.lastIndexOf(".");
-  return dot < 0 ? undefined : MIME[path.slice(dot + 1).toLowerCase()];
+  if (dot < 0) return undefined;
+  const extension = path.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(MIME, extension) ? MIME[extension] : undefined;
 }
 
 /**

@@ -123,3 +123,27 @@ export function middleChange(before: string, after: string): { from: number; to:
 
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+
+/** A bounded unified view of the changed region between two versions of an open file. */
+export function editorComparison(disk: string, draft: string) {
+  const oldLines = disk.split("\n");
+  const newLines = draft.split("\n");
+  let start = 0;
+  while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) start++;
+  let end = 0;
+  while (end < oldLines.length - start && end < newLines.length - start &&
+    oldLines[oldLines.length - end - 1] === newLines[newLines.length - end - 1]) end++;
+  const limit = 300;
+  const oldCount = Math.min(limit, oldLines.length - start - end);
+  const newCount = Math.min(limit, newLines.length - start - end);
+  const truncated = oldCount + start + end < oldLines.length || newCount + start + end < newLines.length;
+  const patch = [
+    "--- a/disk",
+    "+++ b/editor",
+    `@@ -${start + 1},${oldCount} +${start + 1},${newCount} @@`,
+    ...oldLines.slice(start, start + oldCount).map((line) => "-" + line),
+    ...newLines.slice(start, start + newCount).map((line) => "+" + line),
+  ].join("\n");
+  return { patch, truncated };
+}

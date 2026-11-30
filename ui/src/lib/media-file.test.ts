@@ -11,5 +11,6 @@ describe("mediaOf", () => {
   it("returns nothing for other files", () => {
     expect(mediaOf("notes.md")).toBeUndefined();
     expect(mediaOf("Makefile")).toBeUndefined();
+    expect(mediaOf("notes.constructor")).toBeUndefined();
   });
 });

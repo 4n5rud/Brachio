@@ -28,6 +28,8 @@ import { clearOsDrop, dropOnTree, hoverOsDrop, overTree as overFilesTree } from 
 import { terminalAt } from "./lib/terminal-drop";
 import { dropIntoDialog } from "./lib/dialog-drop";
 import { openInEditor } from "./lib/editor";
+import { NewNoteHost } from "./components/NewNoteHost";
+import { requestNewNote } from "./lib/notes";
 import { noteRecentFile, recentFiles } from "./lib/recent-files";
 import { revealInTree } from "./lib/file-reveal";
 import { quoteShellPaths } from "./lib/shell-quote";
@@ -65,7 +67,7 @@ import { notificationSettings } from "./lib/notification-settings";
 import { blockedFolder, openFolderAccessSettings } from "./lib/folder-access";
 import { adoptCreatedTask } from "./lib/created-task-adoption";
 import { watchCreatedTasks, watchStartedTasksThenSchedule } from "./lib/created-task-events";
-import { keysWithNewMail, MAILBOX_REMINDER, watchMailbox } from "./lib/mailbox";
+import { watchMailbox } from "./lib/mailbox";
 import { registerActions, registerGoToSource } from "./lib/actions";
 import { CuesDialog } from "./components/CuesDialog";
 import { canRunShellCues, cueManagerRepo, closeCueManager, cuesOf, loadCues, openCueManager, registerPromptCueSender, runCue } from "./lib/cues";
@@ -212,6 +214,7 @@ export function App() {
   const [live, setLive] = createSignal<ReadonlyMap<string, ReadonlyMap<string, LiveStatus>>>(new Map());
   const [questions, setQuestions] = createSignal<ApprovalQuestion[]>([]);
   const [secondaryKeys, setSecondaryKeys] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
+  const [mailPromptReady, setMailPromptReady] = createSignal<ReadonlyMap<string, boolean>>(new Map());
   const [mailbox, setMailbox] = createSignal<{ unread: ReadonlyMap<string, number>; revision: number }>({
     unread: new Map(),
     revision: 0,
@@ -301,6 +304,9 @@ export function App() {
   onCleanup(registerActions(
     { id: "app.newTask", label: () => t("quickOpen.cmd.newTask"), group: () => t("action.groupApp"), get keys() { return NEW_TASK_KEYS(); },
       run: () => { openNewTask(); } },
+    { id: "app.newNote", label: () => t("markdown.newNote"), group: () => t("action.groupApp"),
+      available: () => inTauri && !!selected()?.worktreePath,
+      run: () => { const task = selected(); if (task?.worktreePath) requestNewNote({ taskId: task.id }); } },
     { id: "app.settings", label: () => t("quickOpen.cmd.settings"), group: () => t("action.groupApp"), get keys() { return SETTINGS_KEYS(); },
       run: () => { setWorkspacePanel("settings"); } },
     { id: "app.archived", label: () => t("quickOpen.cmd.archived"), group: () => t("action.groupApp"),
@@ -581,7 +587,7 @@ export function App() {
     if (inTauri && prompt) recordTaskActivity(taskId, "prompt_sent", "first", Date.now()).catch(report);
     return prompt;
   };
-  const draftComment = async (id: string, text: string, reminderFor?: string) => {
+  const draftComment = async (id: string, text: string) => {
     const task = selected();
     const getTarget = draftTargets.get(id);
     const target = getTarget?.();
@@ -595,7 +601,6 @@ export function App() {
       const current = getTarget();
       return selected()?.id === id && draftTargets.get(id) === getTarget
         && current?.key === target.key && current.prepare === target.prepare
-        && (!reminderFor || target.key === reminderFor && unreadForTab(reminderFor) > 0)
         && activeAgentKey(id, target.key)
         && !questions().some((question) => question.key === target.key);
     };
@@ -633,16 +638,6 @@ export function App() {
     const inserted = await insert();
     if (!inserted) noteDraftProblem("changed");
     return inserted;
-  };
-
-  // Codex has no hook that can announce mail, so the notice is typed into its input, never submitted.
-  const noticeCodexMail = async (key: string) => {
-    const id = taskIdOf(key);
-    const target = draftTargets.get(id)?.();
-    if (selected()?.id !== id || target?.key !== key || target.agent !== AGENT_NAME.codex) return;
-    if (!activeAgentKey(id, key) || questions().some((question) => question.key === key)) return;
-    const prepared = target.prepare(pasteText(MAILBOX_REMINDER));
-    if (prepared && !prepared.userTyped) await prepared.insert();
   };
 
   // Removing a project takes its tasks, archived ones too, out of the list and stops their
@@ -1334,11 +1329,13 @@ export function App() {
       void watchWindowState().then((stop) => { stopWindowWatch = stop; }, () => {});
       onCleanup(() => stopWindowWatch?.());
       detectKeepAwake();
+      const promptListener = listen<[string, boolean]>("mailbox://prompt", ({ payload: [key, ready] }) => {
+        setMailPromptReady((states) => new Map(states).set(key, ready));
+      });
+      onCleanup(() => { void promptListener.then((unlisten) => unlisten(), report); });
       onCleanup(watchMailbox((unread) => {
         const previous = mailbox();
         setMailbox({ unread, revision: previous.revision + 1 });
-        if (previous.revision === 0) return;
-        for (const key of keysWithNewMail(previous.unread, unread)) void noticeCodexMail(key).catch(report);
       }));
       onCleanup(watchCreatedTasks((record) => void adoptCreated(record).catch(report)));
       onCleanup(watchStartedTasksThenSchedule((record) => void adoptCreated(record, true).catch(report)));
@@ -1667,13 +1664,9 @@ export function App() {
               registerDraftTarget={registerDraftTarget}
               unreadForTab={inTauri ? unreadForTab : undefined}
               mailboxRevision={mailbox().revision}
+              mailPromptReady={(id, key) => mailPromptReady().get(key) ?? live().get(id)?.get(key)?.status.state === "idle"}
               filesOver={filesOverTerminal()}
               onReportProblem={inTauri ? (message) => setIssueReport(message) : undefined}
-              onMailboxReminder={(key) => {
-                void draftComment(task().id, MAILBOX_REMINDER, key)
-                  .then((inserted) => { if (!inserted) reportDraftProblem(); })
-                  .catch(report);
-              }}
             />
           )}
         </Show>
@@ -1796,6 +1789,7 @@ export function App() {
           />
         )}
       </Show>
+      <NewNoteHost />
       <ConfirmHost />
       <QuitConfirmHost />
       <SystemCheckHost />

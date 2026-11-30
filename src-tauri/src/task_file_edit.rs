@@ -9,11 +9,13 @@
 use std::fs;
 use std::path::Path;
 
+use brachio_git::Git;
 use brachio_store::TaskRecord;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::State;
 
+use crate::task_file_ops::{canonical_root, clean_relative, resolve_dir};
 use crate::workspace::{resolve_preview_path, Database};
 
 /// Largest file the editor opens or saves.
@@ -202,24 +204,8 @@ pub fn write_editable(
     line_ending: LineEnding,
     bom: bool,
 ) -> Result<FileVersion, String> {
-    if text.contains('\r') {
-        return Err(refuse(
-            "invalid_text",
-            "The text has a carriage return; line ends must be plain.",
-        ));
-    }
+    let content = encode_edit(text, line_ending, bom)?;
     let file = resolve_preview_path(root, path)?;
-    let mut content = Vec::with_capacity(text.len() + 3);
-    if bom {
-        content.extend_from_slice(BOM);
-    }
-    match line_ending {
-        LineEnding::Lf => content.extend_from_slice(text.as_bytes()),
-        LineEnding::Crlf => content.extend_from_slice(text.replace('\n', "\r\n").as_bytes()),
-    }
-    if content.len() as u64 > EDIT_MAX_BYTES {
-        return Err(refuse("too_large", "The text is too large to save here."));
-    }
     let conflict = || {
         refuse(
             "conflict",
@@ -239,6 +225,73 @@ pub fn write_editable(
     })
     .map_err(|failure| failure.0)?;
     Ok(version_of(&content, modified_ms(&file)))
+}
+
+fn encode_edit(text: &str, line_ending: LineEnding, bom: bool) -> Result<Vec<u8>, String> {
+    if text.contains('\r') {
+        return Err(refuse(
+            "invalid_text",
+            "The text has a carriage return; line ends must be plain.",
+        ));
+    }
+    let mut content = Vec::with_capacity(text.len() + 3);
+    if bom {
+        content.extend_from_slice(BOM);
+    }
+    match line_ending {
+        LineEnding::Lf => content.extend_from_slice(text.as_bytes()),
+        LineEnding::Crlf => content.extend_from_slice(text.replace('\n', "\r\n").as_bytes()),
+    }
+    if content.len() as u64 > EDIT_MAX_BYTES {
+        return Err(refuse("too_large", "The text is too large to save here."));
+    }
+    Ok(content)
+}
+
+fn save_copy(
+    root: &Path,
+    path: &str,
+    text: &str,
+    line_ending: LineEnding,
+    bom: bool,
+) -> Result<(), String> {
+    let relative = clean_relative(path)?;
+    let name = relative
+        .file_name()
+        .ok_or_else(|| "Choose a file name.".to_owned())?;
+    let root = canonical_root(root)?;
+    let parent = resolve_dir(
+        &root,
+        relative.parent().and_then(Path::to_str).unwrap_or(""),
+    )?;
+    if parent
+        .strip_prefix(&root)
+        .map_err(to_text)?
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+    {
+        return Err("Choose a file inside the task's worktree.".to_owned());
+    }
+    let bytes = encode_edit(text, line_ending, bom)?;
+    brachio_fs::write_atomic_new(&parent.join(name), &bytes).map_err(to_text)
+}
+
+/// Saves the editor's text as a new task file. An existing destination is left intact.
+#[tauri::command]
+pub async fn task_file_save_copy(
+    database: State<'_, Database>,
+    id: String,
+    path: String,
+    text: String,
+    line_ending: LineEnding,
+    bom: bool,
+) -> Result<(), String> {
+    let task = TaskRecord::get(&*database.lock()?, &id).map_err(to_text)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        save_copy(&task.worktree_path, &path, &text, line_ending, bom)
+    })
+    .await
+    .map_err(to_text)?
 }
 
 /// What a re-check found for an open file.
@@ -312,6 +365,127 @@ pub fn check_editable(
         status,
         version: Some(version),
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorChanges {
+    head_patch: String,
+    untracked: bool,
+    turn: Option<TurnChanges>,
+}
+
+#[derive(Serialize)]
+struct TurnChanges {
+    id: String,
+    patch: String,
+}
+
+fn file_patch(
+    git: &Git,
+    base: &str,
+    end: Option<&str>,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--unified=0",
+        "--inter-hunk-context=0",
+        base,
+    ];
+    args.extend(end);
+    args.extend(["--", path]);
+    let (patch, truncated) = git.run_text_capped(&args, 256 * 1024).map_err(to_text)?;
+    Ok((!truncated).then_some(patch))
+}
+
+fn tree_has_file(git: &Git, tree: &str, path: &str) -> Result<bool, String> {
+    git.run(&[
+        "--literal-pathspecs",
+        "ls-tree",
+        "--name-only",
+        tree,
+        "--",
+        path,
+    ])
+    .map(|entry| !entry.is_empty())
+    .map_err(to_text)
+}
+
+fn editor_changes(
+    root: &Path,
+    id: &str,
+    path: &str,
+    version: &FileVersion,
+) -> Result<Option<EditorChanges>, String> {
+    let file = resolve_preview_path(root, path)?;
+    let canonical = root.canonicalize().map_err(to_text)?;
+    let relative = file.strip_prefix(&canonical).map_err(to_text)?;
+    let relative = relative
+        .components()
+        .map(|part| {
+            part.as_os_str()
+                .to_str()
+                .ok_or_else(|| "Path is not UTF-8.".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .join("/");
+    let git = Git::new(root);
+    let untracked = if git.run(&["rev-parse", "--verify", "HEAD"]).is_ok() {
+        !tree_has_file(&git, "HEAD", &relative)?
+    } else {
+        true
+    };
+    let head_patch = if untracked {
+        String::new()
+    } else {
+        file_patch(&git, "HEAD", None, &relative)?.unwrap_or_default()
+    };
+    let mut changes = EditorChanges {
+        head_patch,
+        untracked,
+        turn: None,
+    };
+    let checkpoints = brachio_git::list_checkpoints(&git, id).map_err(to_text)?;
+    if let Some([.., before, after]) = checkpoints
+        .rsplit(|point| point.kind == "before_restore")
+        .next()
+    {
+        if after.kind == "turn_end"
+            && tree_has_file(&git, &after.commit, &relative)?
+            && file_patch(&git, &after.commit, None, &relative)?.as_deref() == Some("")
+        {
+            if let Some(patch) = file_patch(&git, &before.commit, Some(&after.commit), &relative)? {
+                changes.turn = Some(TurnChanges {
+                    id: after.commit.clone(),
+                    patch,
+                });
+            }
+        }
+    }
+    let unchanged = check_editable(root, path, version, true)?.status == FileCheckStatus::Unchanged;
+    Ok(unchanged.then_some(changes))
+}
+
+/// Reads Git markers for exactly the disk version this editor has loaded.
+#[tauri::command]
+pub async fn task_file_editor_changes(
+    database: State<'_, Database>,
+    id: String,
+    path: String,
+    version: FileVersion,
+) -> Result<Option<EditorChanges>, String> {
+    let Some(root) = crate::task_checkpoints::git_worktree(&database, &id)? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || editor_changes(&root, &id, &path, &version))
+        .await
+        .map_err(to_text)?
 }
 
 /// Reads a task's text file for the editor.
@@ -509,6 +683,77 @@ mod tests {
             fs::read(folder.path().join("a.md")).expect("bytes"),
             b"\xEF\xBB\xBF# Title\nbody!"
         );
+    }
+
+    #[test]
+    fn editor_git_marks_track_head_and_the_latest_completed_turn() {
+        let folder = tempfile::tempdir().expect("git working directory");
+        let root = folder.path();
+        let git = Git::new(root);
+        let path = "a[b].txt";
+        git.run(&["init", "-q", "-b", "main"])
+            .expect("initialise Git");
+        fs::write(root.join(path), "original\n").expect("initial text");
+        git.run(&["--literal-pathspecs", "add", "--", path])
+            .expect("stage initial text");
+        git.run(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+        ])
+        .expect("commit initial text");
+        brachio_git::capture_checkpoint(&git, "fixture", brachio_git::CaptureKind::TurnStart)
+            .expect("start checkpoint");
+        fs::write(root.join(path), "changed\nadded\n").expect("agent edit");
+        brachio_git::capture_checkpoint(&git, "fixture", brachio_git::CaptureKind::TurnEnd)
+            .expect("end checkpoint");
+        let version = read_editable(root, path).expect("edited version").version;
+        let changes = editor_changes(root, "fixture", path, &version)
+            .expect("Git changes")
+            .expect("same version");
+        assert!(changes.head_patch.contains("+changed\n+added\n"));
+        assert!(changes
+            .turn
+            .expect("completed turn")
+            .patch
+            .contains("+changed\n+added\n"));
+        fs::write(root.join(path), "person edit\n").expect("later edit");
+        assert!(editor_changes(root, "fixture", path, &version)
+            .expect("discard stale marks")
+            .is_none());
+        let latest = read_editable(root, path).expect("latest version").version;
+        let marked = editor_changes(root, "fixture", path, &latest)
+            .expect("Git changes")
+            .expect("same version");
+        assert!(
+            marked.turn.is_none(),
+            "turn line numbers no longer refer to the shown file"
+        );
+    }
+
+    #[test]
+    fn saving_a_copy_preserves_bytes_and_refuses_to_replace_any_file() {
+        let folder = tempfile::tempdir().expect("task folder");
+        let root = folder.path();
+        save_copy(root, "draft.txt", "draft\n", LineEnding::Crlf, true).expect("save copy");
+        let path = root.join("draft.txt");
+        assert_eq!(
+            fs::read(&path).expect("saved file"),
+            b"\xef\xbb\xbfdraft\r\n"
+        );
+        assert!(save_copy(root, "draft.txt", "other", LineEnding::Lf, false).is_err());
+        assert_eq!(
+            fs::read(path).expect("original copy"),
+            b"\xef\xbb\xbfdraft\r\n"
+        );
+        assert!(save_copy(root, "../outside.txt", "other", LineEnding::Lf, false).is_err());
+        assert!(save_copy(root, ".git/config", "other", LineEnding::Lf, false).is_err());
     }
 
     #[test]
