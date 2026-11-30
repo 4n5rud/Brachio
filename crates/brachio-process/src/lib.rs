@@ -832,24 +832,51 @@ mod tests {
             std::env::temp_dir().join(format!("brachio-process-tree-{}", std::process::id()));
         let _ = std::fs::remove_file(&pid_file);
         let path = pid_file.display().to_string();
-        let (command, limit) = if cfg!(windows) {
+        let mut command = if cfg!(windows) {
             let script = format!(
                 "$p = Start-Process -PassThru -WindowStyle Hidden ping -ArgumentList '-n','60','127.0.0.1'; Set-Content -Path '{path}' -Value $p.Id; Wait-Process -Id $p.Id"
             );
             let mut command = Command::new("powershell.exe");
             command.args(["-NoProfile", "-Command", &script]);
-            (command, Duration::from_secs(8))
+            command
         } else {
             let script = format!("sh -c 'sleep 60 & echo $! > \"{path}\"; wait'");
             let mut command = Command::new("sh");
             command.args(["-c", &script]);
-            (command, Duration::from_secs(2))
+            command
         };
-        let error = output_capped_tree(command, limit, 1024)
-            .err()
-            .expect("must time out");
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+        // A slow runner can spend the entire timeout starting PowerShell before it has spawned
+        // the grandchild. Start the same wrapped tree as output_capped_tree, wait until the
+        // descendant is present, then run its capture/timeout path.
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        struct StopOnDrop(Option<Running>);
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                if let Some(child) = &mut self.0 {
+                    let _ = child.stop();
+                }
+            }
+        }
+        let mut child = StopOnDrop(Some(Running::Tree(
+            tree_command(command, false).spawn().expect("spawn tree"),
+        )));
         let pid = wait_for_pid_file(&pid_file);
+        assert!(
+            process_is_alive(&pid),
+            "grandchild {pid} must be alive before timeout"
+        );
+        let error = capture(
+            child.0.take().expect("spawned tree"),
+            Duration::from_secs(2),
+            1024,
+        )
+        .err()
+        .expect("must time out");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         let deadline = Instant::now() + Duration::from_secs(10);
         while process_is_alive(&pid) {
             assert!(
@@ -859,5 +886,18 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
         }
         let _ = std::fs::remove_file(&pid_file);
+    }
+
+    #[test]
+    fn output_capped_tree_times_out() {
+        let script = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let error = output_capped_tree(shell(script), Duration::from_millis(300), 1024)
+            .err()
+            .expect("must time out");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 }
