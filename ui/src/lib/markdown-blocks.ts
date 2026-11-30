@@ -95,10 +95,13 @@ export function parseMarkdown(source: string): Block[] {
   };
   for (let i = start; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    if (/^\s*(```|~~~)/.test(line)) {
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
       flush();
       const body: string[] = [];
-      for (i++; i < lines.length && !/^\s*(```|~~~)/.test(lines[i] ?? ""); i++) body.push(lines[i] ?? "");
+      // Only the same character, at least as long and with nothing after it, closes the block.
+      const closing = new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`);
+      for (i++; i < lines.length && !closing.test(lines[i] ?? ""); i++) body.push(lines[i] ?? "");
       blocks.push({ kind: "code", text: body.join("\n") });
       continue;
     }
