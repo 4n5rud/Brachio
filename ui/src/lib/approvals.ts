@@ -76,16 +76,18 @@ export function watchApprovals(
 ): () => void {
   let disposed = false;
   const shown = new Set<number>();
-  const ended = new Set<number>();
+  // Closed while the pending snapshot was on its way, which may still list them; dropped once it is in.
+  // Later events need no record: the host reports a question as closed only after reporting it as asked.
+  let ended: Set<number> | undefined = new Set<number>();
   const show = (question: ApprovalQuestion) => {
-    if (disposed || shown.has(question.id) || ended.has(question.id)) return;
+    if (disposed || shown.has(question.id) || ended?.has(question.id)) return;
     shown.add(question.id);
     onAsked(question);
   };
   const asked = listen<ApprovalQuestion>("approval-asked", (event) => show(event.payload));
   const closed = listen<number>("approval-closed", (event) => {
     if (disposed) return;
-    ended.add(event.payload);
+    ended?.add(event.payload);
     shown.delete(event.payload);
     onClosed(event.payload);
   });
@@ -95,7 +97,7 @@ export function watchApprovals(
   const release = (subscription: Promise<() => void>) => void subscription.then((unlisten) => unlisten(), () => {});
   // Questions asked before the listeners existed, or while the page was reloaded, come from the host.
   Promise.all([asked, closed, hungUp]).then(
-    () => pendingApprovals().then((open) => open.forEach(show), onError),
+    () => pendingApprovals().then((open) => open.forEach(show), onError).finally(() => { ended = undefined; }),
     (error) => {
       disposed = true;
       release(asked);
