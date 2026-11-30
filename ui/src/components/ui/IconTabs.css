@@ -1,4 +1,5 @@
 .icon-tabs {
+  position: relative;
   display: flex;
   gap: 2px;
   min-width: 0;
@@ -31,13 +32,14 @@
 .icon-tabs button[aria-selected="true"] {
   color: var(--color-text);
 }
-.icon-tabs button[aria-selected="true"]::after {
-  content: "";
+.icon-tabs-indicator {
   position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: -5px;
+  left: 0;
+  bottom: 1px;
+  width: var(--size-row);
   height: 2px;
-  border-radius: 1px;
+  /* The underline is 6px shorter than the tab on each side. */
+  clip-path: inset(0 6px round 1px);
   background: var(--color-accent);
+  pointer-events: none;
 }

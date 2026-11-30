@@ -58,13 +58,44 @@
   animation: scale-in var(--duration-slow) var(--ease-out);
 }
 
+/* #690: selected indicators, toasts and the approval bar. The indicators are positioned in IconTabs and SegmentedControl;
+   they slide only once [data-ready] is set, so the first placement does not move. */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@keyframes bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+.icon-tabs-indicator[data-ready],
+.segmented-indicator[data-ready] {
+  transition: transform var(--duration-base) var(--ease-out);
+}
+.toast {
+  animation: toast-in var(--duration-slow) var(--ease-out);
+}
+.approval2 {
+  animation: bar-in var(--duration-slow) var(--ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .menu,
   .menu-sub,
   .popover,
   .tooltip,
   .scrim,
-  .modal {
+  .modal,
+  .toast,
+  .approval2 {
     animation: none;
+  }
+  .icon-tabs-indicator,
+  .segmented-indicator {
+    transition: none;
   }
 }

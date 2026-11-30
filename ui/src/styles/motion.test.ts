@@ -45,3 +45,21 @@ describe("overlay entrance motion", () => {
     }
   });
 });
+
+describe("tab indicator, toast and approval bar motion (#690)", () => {
+  it("slides both indicators with transform only", () => {
+    expect(motion).toMatch(/\.icon-tabs-indicator\[data-ready\],\n\.segmented-indicator\[data-ready\] \{\n  transition: transform var\(--duration-base\) var\(--ease-out\);/);
+  });
+
+  it("raises toasts and the approval bar once on the way in", () => {
+    expect(motion).toMatch(/\.toast \{\n  animation: toast-in var\(--duration-slow\) var\(--ease-out\);\n\}/);
+    expect(motion).toMatch(/\.approval2 \{\n  animation: bar-in var\(--duration-slow\) var\(--ease-out\);\n\}/);
+    expect(motion).not.toMatch(/infinite/);
+  });
+
+  it("stops all of it under prefers-reduced-motion: reduce", () => {
+    const block = reducedBlock();
+    for (const selector of [".toast", ".approval2"]) expect(block).toContain(selector);
+    expect(block).toMatch(/\.icon-tabs-indicator,\n  \.segmented-indicator \{\n    transition: none;/);
+  });
+});

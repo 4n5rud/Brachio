@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { For, Show, createEffect } from "solid-js";
 import { t } from "../../i18n";
 import { dismissToast, toasts, type ToastInput, type ToastTone } from "../../lib/toasts";
 import type { StatusTone } from "../../lib/status";
@@ -29,8 +29,28 @@ export function Toast(props: ToastInput & { onDismiss: () => void }) {
 
 /** Mount once near the app root: shows the toast store bottom center above the status bar. */
 export function ToastHost() {
+  let stack!: HTMLDivElement;
+  const tops = new Map<Element, number>();
+  // Toasts already shown glide to their new place when one arrives or leaves (FLIP, transform only).
+  createEffect(() => {
+    toasts();
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const next = new Map<Element, number>();
+    for (const child of Array.from(stack.children)) {
+      const top = child.getBoundingClientRect().top;
+      const before = tops.get(child);
+      next.set(child, top);
+      if (before === undefined || before === top || reduced || !child.animate) continue;
+      child.animate(
+        [{ transform: `translateY(${before - top}px)` }, { transform: "none" }],
+        { duration: 240, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    }
+    tops.clear();
+    next.forEach((top, child) => tops.set(child, top));
+  });
   return (
-    <div class="toast-stack">
+    <div ref={stack} class="toast-stack">
       <For each={toasts()}>{(item) => <Toast {...item} onDismiss={() => dismissToast(item.id)} />}</For>
     </div>
   );
