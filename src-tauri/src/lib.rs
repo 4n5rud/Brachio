@@ -509,9 +509,6 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = runtime_client::hooks_endpoint();
     let hooks_folder = app.path().app_data_dir()?.join("hooks");
     let hook = hook_setup::HookSetup::prepare(&hooks_folder, endpoint.clone());
-    // Without a token anything on this machine could answer for the user, so approval stays off.
-    let token = brachio_runtime::hook_token::issue(&endpoint);
-
     let knows = app.handle().clone();
     let notify = app.handle().clone();
     let mail_app = app.handle().clone();
@@ -523,6 +520,22 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         move |ids| mailbox::mark_delivered(&delivered_app, ids),
         child_task_request::AppChildTasks(app.handle().clone()),
     );
+    // Only the process that owns the socket may replace the token, or it would lock out the
+    // hooks of the owner that is already answering.
+    let listener = match tauri::async_runtime::block_on(brachio_runtime::transport::take(&endpoint))
+    {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::warn!(%error, "in-app approval is off");
+            app.manage(hook);
+            app.manage(hook_socket::ApprovalOff(None));
+            app.manage(approvals);
+            return Ok(());
+        }
+    };
+    // Without a token anything on this machine could answer for the user, so approval stays off.
+    let token = brachio_runtime::hook_token::issue(&endpoint);
+
     let token = match token {
         Ok(token) => token,
         Err(error) => {
@@ -541,12 +554,7 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         project_permissions::answer(&policy_app, key, tool, input)
     });
     app.manage(Arc::clone(&approvals));
-    tauri::async_runtime::spawn(async move {
-        match brachio_runtime::transport::listen(&endpoint) {
-            Ok(listener) => approvals.serve(listener).await,
-            Err(error) => tracing::warn!(%error, "in-app approval is off"),
-        }
-    });
+    tauri::async_runtime::spawn(approvals.serve(listener));
     Ok(())
 }
 

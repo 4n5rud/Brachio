@@ -27,6 +27,36 @@ pub fn listen(endpoint: &str) -> io::Result<Listener> {
     platform::listen(endpoint)
 }
 
+/// Start listening on an endpoint that an earlier process of the same app may have left behind.
+///
+/// A leftover socket that refuses connections belongs to a dead process and is replaced. One
+/// that accepts a connection has a live owner and stays untouched, and this fails with
+/// [`io::ErrorKind::AddrInUse`]. The check, the removal and the bind happen under a lock, so
+/// two processes starting together cannot both take the endpoint.
+///
+/// # Errors
+/// Fails when another process owns the endpoint, when the owner cannot be told, or when the
+/// endpoint cannot be created.
+pub async fn take(endpoint: &str) -> io::Result<Listener> {
+    let _lock = platform::lock(endpoint).await?;
+    let first = match listen(endpoint) {
+        Ok(listener) => return Ok(listener),
+        Err(error) => error,
+    };
+    let probe = connect(endpoint).await;
+    match crate::endpoint::classify(&probe) {
+        crate::endpoint::Liveness::Serving => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "another process already serves this endpoint",
+        )),
+        crate::endpoint::Liveness::Unknown => Err(first),
+        crate::endpoint::Liveness::Dead => {
+            reclaim(endpoint)?;
+            listen(endpoint)
+        }
+    }
+}
+
 /// Remove the leftover of a runtime that has been shown to be dead.
 ///
 /// # Errors
@@ -66,6 +96,11 @@ mod platform {
             .create_tokio()
     }
 
+    /// A pipe name is created or refused atomically, so no lock is needed.
+    pub(super) async fn lock(_endpoint: &str) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Pipe names never moved, so there is no older place to look at.
     pub(super) async fn connect_older(_endpoint: &str) -> Option<super::Stream> {
         None
@@ -81,8 +116,11 @@ mod platform {
 mod platform {
     use std::fs::{self, DirBuilder, Permissions};
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{
+        DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    };
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use interprocess::local_socket::tokio::Listener;
     use interprocess::local_socket::traits::tokio::Stream as StreamTrait;
@@ -153,6 +191,35 @@ mod platform {
             }
         }
         None
+    }
+
+    /// How long to wait for another process that is taking the same endpoint.
+    const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+    /// Holds the lock beside the socket until dropped. The lock file stays, so its inode never
+    /// changes under a waiting process.
+    pub(super) async fn lock(endpoint: &str) -> io::Result<fs::File> {
+        let mut path = socket_path(endpoint)?.into_os_string();
+        path.push(".lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        let deadline = tokio::time::Instant::now() + LOCK_WAIT;
+        loop {
+            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => return Ok(file),
+                Err(error)
+                    if error == rustix::io::Errno::WOULDBLOCK
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// Whether a runtime answers at an older place. Only a connection counts.
@@ -535,7 +602,7 @@ mod tests {
 
     use interprocess::local_socket::traits::tokio::Listener as _;
 
-    use super::{connect, listen, platform, reclaim};
+    use super::{connect, listen, platform, reclaim, take};
     use std::io;
 
     #[test]
@@ -563,6 +630,58 @@ mod tests {
         drop(server);
         drop(listener);
         reclaim(&endpoint).expect("reclaim socket");
+    }
+
+    fn unique_endpoint() -> String {
+        format!("bt-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+    }
+
+    #[tokio::test]
+    async fn take_reuses_the_socket_a_dead_process_left() {
+        let endpoint = unique_endpoint();
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        // A killed process leaves its socket file behind; a plain bind does the same.
+        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+        assert!(path.exists());
+        let listener = take(&endpoint).await.expect("take over the dead socket");
+        let client = connect(&endpoint).await.expect("connect to the new owner");
+        drop(client);
+        drop(listener);
+        let _ = reclaim(&endpoint);
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
+
+    #[tokio::test]
+    async fn take_leaves_the_socket_of_a_live_owner_alone() {
+        let endpoint = unique_endpoint();
+        let owner = listen(&endpoint).expect("listen as the owner");
+        let error = take(&endpoint).await.expect_err("refuse a second owner");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        let client = connect(&endpoint).await.expect("the owner still answers");
+        let server = owner.accept().await.expect("accept");
+        drop((client, server, owner));
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
+
+    #[tokio::test]
+    async fn take_leaves_one_listener_when_two_processes_start_together() {
+        let endpoint = unique_endpoint();
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+        let (first, second) = tokio::join!(take(&endpoint), take(&endpoint));
+        let winners = [&first, &second]
+            .iter()
+            .filter(|result| result.is_ok())
+            .count();
+        assert_eq!(winners, 1, "{first:?} {second:?}");
+        let loser = if first.is_ok() { &second } else { &first };
+        assert_eq!(
+            loser.as_ref().err().map(io::Error::kind),
+            Some(io::ErrorKind::AddrInUse)
+        );
+        drop((first, second));
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
     }
 
     /// A runtime that an earlier version started under `TMPDIR` is still found and still blocks a
@@ -630,9 +749,7 @@ mod tests {
         #[tokio::test]
         async fn a_new_runtime_is_refused_while_one_serves_the_older_place() {
             let older = Older::start();
-            let error = listen(&older.endpoint)
-                .err()
-                .expect("refuse a second runtime");
+            let error = listen(&older.endpoint).expect_err("refuse a second runtime");
             assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
             assert!(!platform::socket_path(&older.endpoint)
                 .expect("resolve")
