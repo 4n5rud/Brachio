@@ -2,7 +2,7 @@
 //! `refs/brachio/checkpoints/<task>/<n>`. A snapshot is built in a throwaway index, so the
 //! user's branch, index and HEAD are never touched.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -419,11 +419,12 @@ pub fn checkpoint_diff(git: &Git, task_id: &str, number: u32) -> Result<Checkpoi
 
 /// Puts the worktree's files back as a restore point has them. A backup restore point is taken
 /// first, so the restore can be undone. The branch, index and HEAD are not touched, and neither
-/// are the contents of nested repositories.
+/// are the contents of nested repositories. Content the backup would not hold is never replaced.
 ///
 /// # Errors
 /// Fails when the restore point does not exist or git or the file system fails. A restore that
-/// would write into a nested repository is refused before anything changes.
+/// would write into a nested repository, or lose ignored, skip-worktree or assume-unchanged
+/// content, is refused before anything changes.
 pub fn restore_checkpoint(
     git: &Git,
     worktree: &Path,
@@ -443,7 +444,7 @@ pub fn restore_checkpoint(
     // A nested repository is never removed: no snapshot holds its contents.
     let stale: Vec<&String> = present
         .iter()
-        .filter(|(path, gitlink)| !**gitlink && !wanted.contains_key(*path))
+        .filter(|(path, entry)| !entry.gitlink && !wanted.contains_key(*path))
         .map(|(path, _)| path)
         .collect();
     if !stale.iter().all(|name| can_change(name)) {
@@ -451,6 +452,7 @@ pub fn restore_checkpoint(
             "A restore point names a path that cannot be changed.",
         ));
     }
+    refuse_losing_content(git, worktree, &wanted, &present, &stale)?;
     let backup = record(git, task_id, CaptureKind::BeforeRestore, &now_tree)?;
 
     apply(git, worktree, &target_tree, &stale).map_err(|error| {
@@ -476,8 +478,13 @@ fn apply(git: &Git, worktree: &Path, tree: &str, stale: &[&String]) -> Result<()
     indexed.run(&["checkout-index", "-a", "-f"]).map(drop)
 }
 
-/// The paths a tree holds, each with whether it is a gitlink: a nested repository.
-fn tree_entries(git: &Git, tree: &str) -> Result<BTreeMap<String, bool>, GitError> {
+struct TreeEntry {
+    /// A nested repository, recorded by its commit only.
+    gitlink: bool,
+    oid: String,
+}
+
+fn tree_entries(git: &Git, tree: &str) -> Result<BTreeMap<String, TreeEntry>, GitError> {
     let text = git.run_text(&["ls-tree", "-r", "-z", "--full-tree", tree])?;
     text.split('\0')
         .filter(|record| !record.is_empty())
@@ -486,24 +493,28 @@ fn tree_entries(git: &Git, tree: &str) -> Result<BTreeMap<String, bool>, GitErro
                 .split_once('\t')
                 .filter(|(_, path)| !path.contains(char::REPLACEMENT_CHARACTER))
                 .ok_or_else(|| rejected("A restore point names a path that cannot be read."))?;
-            Ok((path.to_owned(), info.starts_with("160000 ")))
+            let entry = TreeEntry {
+                gitlink: info.starts_with("160000 "),
+                oid: info.rsplit(' ').next().unwrap_or_default().to_owned(),
+            };
+            Ok((path.to_owned(), entry))
         })
         .collect()
 }
 
 fn refuse_writing_into_nested_repositories(
-    wanted: &BTreeMap<String, bool>,
-    present: &BTreeMap<String, bool>,
+    wanted: &BTreeMap<String, TreeEntry>,
+    present: &BTreeMap<String, TreeEntry>,
 ) -> Result<(), GitError> {
     // Case is ignored because the file system may ignore it.
     let nested: Vec<String> = present
         .iter()
-        .filter(|(_, gitlink)| **gitlink)
+        .filter(|(_, entry)| entry.gitlink)
         .map(|(path, _)| format!("{}/", path.to_lowercase()))
         .collect();
     let blocked: Vec<&str> = wanted
         .iter()
-        .filter(|(_, gitlink)| !**gitlink)
+        .filter(|(_, entry)| !entry.gitlink)
         .filter(|(path, _)| {
             let path = format!("{}/", path.to_lowercase());
             nested
@@ -519,6 +530,150 @@ fn refuse_writing_into_nested_repositories(
         "Nothing was changed. Restoring would overwrite a nested repository, which no restore point can bring back. Move it aside first. Affected: {}",
         examples(&blocked)
     )))
+}
+
+/// Refuses when removing `stale` or checking out `wanted` would destroy content that `present`,
+/// the backup, does not hold. Nothing is added to git's object store to find this out.
+fn refuse_losing_content(
+    git: &Git,
+    worktree: &Path,
+    wanted: &BTreeMap<String, TreeEntry>,
+    present: &BTreeMap<String, TreeEntry>,
+    stale: &[&String],
+) -> Result<(), GitError> {
+    let held = Held::read(git, present)?;
+    let mut lost = BTreeSet::new();
+    // Files whose content decides: path, and the object ids that would make replacing it safe.
+    let mut compare: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let replaced = wanted.keys().chain(stale.iter().copied());
+    for path in replaced {
+        let target = wanted.get(path);
+        // A file or link where a folder has to go is removed by the checkout.
+        let in_the_way = path
+            .match_indices('/')
+            .map(|(end, _)| &path[..end])
+            .find(|parent| {
+                fs::symlink_metadata(worktree.join(parent)).is_ok_and(|meta| !meta.is_dir())
+            });
+        if let Some(parent) = in_the_way {
+            if !held.holds(parent) {
+                lost.insert(parent.to_owned());
+            }
+            continue;
+        }
+        let meta = match fs::symlink_metadata(worktree.join(path)) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if meta.is_dir() {
+            // The checkout removes a folder standing where a file goes, with all it holds.
+            match target {
+                Some(entry) if !entry.gitlink => {
+                    held.unheld_under(worktree, path, &mut lost)?;
+                }
+                Some(_) => {}
+                // A folder where a file is to be removed would stop the restore part way.
+                None => {
+                    lost.insert(path.clone());
+                }
+            }
+        } else if !held.holds(path) {
+            let same_content_is_safe = meta.is_file() && !path.starts_with('"');
+            if same_content_is_safe && !path.contains('\n') {
+                let backup = present.get(path);
+                let oids = target.into_iter().chain(backup).map(|e| e.oid.as_str());
+                compare.insert(path, oids.collect());
+            } else {
+                lost.insert(path.clone());
+            }
+        }
+    }
+    let compare: Vec<(&str, Vec<&str>)> = compare.into_iter().collect();
+    for chunk in compare.chunks(100) {
+        let input: String = chunk.iter().map(|(path, _)| format!("{path}\n")).collect();
+        let hashed = git.run_with_input(&["hash-object", "--stdin-paths"], input.as_bytes())?;
+        let mut hashes = hashed.lines();
+        for (path, safe) in chunk {
+            if !hashes.next().is_some_and(|oid| safe.contains(&oid)) {
+                lost.insert((*path).to_owned());
+            }
+        }
+    }
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let lost: Vec<&str> = lost.iter().map(String::as_str).collect();
+    Err(rejected(format!(
+        "Nothing was changed. Restoring would destroy content the backup cannot bring back (ignored, skip-worktree or assume-unchanged files). Move or copy these aside first. Affected: {}",
+        examples(&lost)
+    )))
+}
+
+/// The paths whose current content the backup tree holds.
+struct Held {
+    paths: BTreeSet<String>,
+    ignore_case: bool,
+}
+
+impl Held {
+    fn read(git: &Git, present: &BTreeMap<String, TreeEntry>) -> Result<Self, GitError> {
+        let ignore_case = match git.run(&["config", "--type=bool", "core.ignorecase"]) {
+            Ok(value) => value == "true",
+            Err(GitError::Failed { status: 1, .. }) => false,
+            Err(error) => return Err(error),
+        };
+        let mut held = Self {
+            paths: BTreeSet::new(),
+            ignore_case,
+        };
+        held.paths = present
+            .iter()
+            .filter(|(_, entry)| !entry.gitlink)
+            .map(|(path, _)| held.key(path))
+            .collect();
+        // `git add` does not read these from disk, so the backup has the index's older content.
+        for record in git.run_text(&["ls-files", "-v", "-z"])?.split('\0') {
+            if let Some((tag, path)) = record.split_once(' ') {
+                if tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase()) {
+                    let key = held.key(path);
+                    held.paths.remove(&key);
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    fn key(&self, path: &str) -> String {
+        if self.ignore_case {
+            path.to_lowercase()
+        } else {
+            path.to_owned()
+        }
+    }
+
+    fn holds(&self, path: &str) -> bool {
+        self.paths.contains(&self.key(path))
+    }
+
+    /// Adds the files below `folder` that the backup does not hold.
+    fn unheld_under(
+        &self,
+        worktree: &Path,
+        folder: &str,
+        lost: &mut BTreeSet<String>,
+    ) -> Result<(), GitError> {
+        for child in fs::read_dir(worktree.join(folder))? {
+            let child = child?;
+            let path = format!("{folder}/{}", child.file_name().to_string_lossy());
+            if child.file_type()?.is_dir() {
+                self.unheld_under(worktree, &path, lost)?;
+            } else if !self.holds(&path) {
+                lost.insert(path);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn examples(paths: &[&str]) -> String {

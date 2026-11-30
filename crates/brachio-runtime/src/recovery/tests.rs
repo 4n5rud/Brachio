@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brachio_runtime::protocol;
@@ -60,4 +61,58 @@ fn the_idle_tick_reaps_programs_that_exited_and_keeps_their_last_screen() {
         .iter()
         .any(|record| record.key == "task/exits" && record.exited));
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_stalled_journal_write_does_not_hold_up_requests_for_other_terminals() {
+    let directory = scratch("slow-disk");
+    let mut journal = Journal::open(&directory).expect("open journal");
+    let (entered_sender, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let hook = Mutex::new((entered_sender, released));
+    journal.before_save = Some(Box::new(move || {
+        let hook = hook.lock().expect("hook");
+        let _ = hook.0.send(());
+        let _ = hook.1.recv();
+    }));
+    let runtime = Arc::new(Runtime::new(Some(journal)));
+    let request = |action| Request {
+        version: protocol::CURRENT,
+        action,
+    };
+    let key = "task/slow".to_owned();
+    let cwd = std::env::temp_dir();
+    runtime
+        .execute(request(Action::Ensure {
+            key: key.clone(),
+            cwd,
+        }))
+        .expect("launch");
+    let writer = Arc::clone(&runtime);
+    let persisting = std::thread::spawn(move || writer.persist());
+    entered
+        .recv_timeout(Duration::from_secs(30))
+        .expect("journal write never started");
+
+    // Forgetting has to wait for the disk; nothing else may wait for it.
+    let forgetting = Arc::clone(&runtime);
+    let forget = Action::Forget {
+        key: "task/other".to_owned(),
+    };
+    let forgotten = std::thread::spawn(move || forgetting.execute(request(forget)));
+    std::thread::sleep(Duration::from_millis(500));
+    let (answered, answer) = mpsc::channel();
+    let inspecting = Arc::clone(&runtime);
+    let inspect = Action::Inspect { key: key.clone() };
+    std::thread::spawn(move || answered.send(inspecting.execute(request(inspect)).is_ok()));
+    let inspected = answer.recv_timeout(Duration::from_secs(10));
+
+    drop(release);
+    persisting.join().expect("persist");
+    forgotten.join().expect("join").expect("forget");
+    runtime
+        .execute(request(Action::Stop { key }))
+        .expect("stop");
+    let _ = std::fs::remove_dir_all(directory);
+    assert_eq!(inspected, Ok(true), "a request waited for the disk");
 }

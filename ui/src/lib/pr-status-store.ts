@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import { visibleInterval } from "./visible-interval";
 import { loadPrStatus, nextRefreshDelay, type PrStatusReport } from "./pr-status";
 
-/** How often the scheduler looks for a task that is due. One lookup runs at a time. */
+/** How often the scheduler looks for a task that is due. */
 const TICK_MS = 5_000;
 /** A branch without a pull request is checked less often than one with an open pull request. */
 const NO_PULL_REQUEST_MS = 5 * 60_000;
@@ -84,21 +84,26 @@ export function pickDue(ids: readonly string[], dueAt: ReadonlyMap<string, numbe
 }
 
 /**
- * Keeps the status of the given tasks fresh, one lookup at a time. Merged and closed pull
- * requests are read once. Returns a function that stops the scheduler.
+ * Keeps the status of the given tasks fresh, one background lookup at a time; a refresh the person
+ * asks for does not wait for it. Merged and closed pull requests are read once. Returns a function
+ * that stops the scheduler.
  */
 export function watchPrStatuses(ids: () => readonly string[]): () => void {
   const dueAt = new Map<string, number>();
+  let looking = false;
   const stop = visibleInterval(() => {
     const current = ids();
     const keep = new Set(current);
     for (const id of dueAt.keys()) if (!keep.has(id)) dueAt.delete(id);
     forgetPrStatusesExcept(keep);
+    if (looking) return;
     const id = pickDue(current, dueAt, Date.now());
     if (id === undefined) return;
     // Hold the task until its answer arrives, so a slow lookup is not started twice.
     dueAt.set(id, Number.POSITIVE_INFINITY);
+    looking = true;
     void refreshPrStatus(id).then(() => {
+      looking = false;
       if (!dueAt.has(id)) return;
       const delay = delayAfter(prReport(id), prFailure(id));
       dueAt.set(id, delay === null ? Number.POSITIVE_INFINITY : Date.now() + delay);

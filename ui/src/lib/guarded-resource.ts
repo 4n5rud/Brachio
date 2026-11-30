@@ -1,19 +1,29 @@
-import { createResource, createSignal, type Accessor, type Resource, type ResourceFetcherInfo } from "solid-js";
+import { createComputed, createResource, createSignal, type Accessor, type Resource, type ResourceFetcherInfo } from "solid-js";
 
-/** Wraps a fetcher so a failure becomes an error message and an empty result instead of a throw. */
+/**
+ * Wraps a fetcher so a failure becomes an error message and an empty result instead of a throw.
+ * Only the latest call may set the message; `invalidate` drops it and silences pending calls.
+ */
 export function guardFetcher<S, T>(
   fetcher: (source: S, info: ResourceFetcherInfo<T | undefined>) => Promise<T>,
   setError: (message: string | undefined) => void,
 ) {
-  return async (source: S, info: ResourceFetcherInfo<T | undefined>): Promise<T | undefined> => {
+  let latest = 0;
+  const invalidate = () => {
+    latest += 1;
     setError(undefined);
+  };
+  const load = async (source: S, info: ResourceFetcherInfo<T | undefined>): Promise<T | undefined> => {
+    invalidate();
+    const call = latest;
     try {
       return await fetcher(source, info);
     } catch (failure) {
-      setError(String(failure));
+      if (call === latest) setError(String(failure));
       return undefined;
     }
   };
+  return Object.assign(load, { invalidate });
 }
 
 /**
@@ -25,6 +35,12 @@ export function createGuardedResource<S, T>(
   fetcher: (source: S, info: ResourceFetcherInfo<T | undefined>) => Promise<T>,
 ): [Resource<T | undefined>, { refetch: () => unknown; error: Accessor<string | undefined> }] {
   const [error, setError] = createSignal<string>();
-  const [data, { refetch }] = createResource<T | undefined, S>(source, guardFetcher(fetcher, setError));
+  const load = guardFetcher(fetcher, setError);
+  // A disabled source starts no fetch, so nothing else would clear the old message.
+  createComputed(() => {
+    const next = source();
+    if (next === false || next === null || next === undefined) load.invalidate();
+  });
+  const [data, { refetch }] = createResource<T | undefined, S>(source, load);
   return [data, { refetch, error }];
 }

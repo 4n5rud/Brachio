@@ -41,13 +41,13 @@ impl Runtime {
         }
         let session = self.start_program(&spec)?;
         let id = session.id;
-        let result = (|| {
+        // The key stays reserved, so forgetting can wait for the disk before taking the lock.
+        let result = self.forget(&key).and_then(|()| {
             let mut sessions = lock(&self.sessions)?;
-            self.forget(&key)?;
             let info = session.describe(None)?;
             sessions.insert(key.clone(), session);
             Ok(info)
-        })();
+        });
         if result.is_err() {
             let _ = self.manager.kill(id);
         }

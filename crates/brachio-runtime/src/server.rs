@@ -53,6 +53,7 @@ async fn run(
     let mut check = tokio::time::interval(Duration::from_secs(1));
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut maintenance: Option<tokio::task::JoinHandle<()>> = None;
+    let mut connections = tokio::task::JoinSet::new();
     loop {
         let stream = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -71,14 +72,16 @@ async fn run(
             }
             _ = async { (&mut maintenance.as_mut().expect("guarded")).await }, if maintenance.is_some() => {
                 maintenance = None;
-                if runtime.finished() {
+                while connections.try_join_next().is_some() {}
+                // A program leaves the table before its followers have its last output and exit.
+                if runtime.finished() && connections.is_empty() {
                     return Ok(());
                 }
                 continue;
             }
         };
         let runtime = Arc::clone(&runtime);
-        tokio::spawn(async move {
+        connections.spawn(async move {
             if let Err(error) = respond(stream, runtime).await {
                 let disconnected = error
                     .downcast_ref::<std::io::Error>()
@@ -314,5 +317,101 @@ mod stalled_journal_tests {
             },
         });
         let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use brachio_pty::SpawnSpec;
+    use brachio_runtime::client::Client;
+    use brachio_runtime::transport;
+    use brachio_runtime::wire::{Action, ResponseResult};
+    use tokio::sync::watch;
+
+    use super::run;
+    use crate::launcher::shell_command;
+    use crate::runtime::Runtime;
+    use crate::session::{lock, Session};
+
+    /// A program can leave the manager before its last output and exit status are recorded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_draining_runtime_stays_until_followers_have_the_last_output_and_exit() {
+        let runtime = Arc::new(Runtime::new(None));
+        let (updates, receiver) = watch::channel(());
+        let output = Arc::new(Mutex::default());
+        // A real program holds the manager's table; its sink is silent so the test decides when
+        // the last output arrives.
+        let (program, args) = shell_command();
+        let spec = SpawnSpec {
+            program,
+            args,
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+        };
+        let id = runtime
+            .manager
+            .spawn(&spec, Arc::new(|_| {}))
+            .expect("spawn");
+        let session = Session {
+            id,
+            pid: 1,
+            cwd: PathBuf::new(),
+            output: Arc::clone(&output),
+            updates: receiver,
+        };
+        lock(&runtime.sessions)
+            .expect("sessions")
+            .insert("task:agent".to_owned(), session);
+        let pipe = format!("drain-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let listener = transport::listen(&pipe).expect("listen");
+        let mut server = tokio::spawn(run(listener, Arc::clone(&runtime)));
+        let (_, mut following) = Client::new(&pipe)
+            .follow(Action::Follow {
+                key: "task:agent".to_owned(),
+                after: 0,
+            })
+            .await
+            .expect("follow");
+
+        runtime.draining.store(true, Ordering::SeqCst);
+        runtime.manager.kill(id).expect("kill");
+        while !runtime.manager.ids().expect("ids").is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Several maintenance passes go by.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), &mut server)
+                .await
+                .is_err(),
+            "the runtime stopped under a follower"
+        );
+        {
+            let mut state = lock(&output).expect("output");
+            state.record(b"tail");
+            state.exited = true;
+        }
+        updates.send(()).expect("notify");
+        let reply = following.next().await.expect("reply").expect("open");
+        let ResponseResult::Success {
+            session,
+            output: Some(page),
+        } = reply.result
+        else {
+            panic!("expected output");
+        };
+        assert!(session.exited);
+        assert_eq!(page.bytes, b"tail");
+        tokio::time::timeout(Duration::from_secs(30), server)
+            .await
+            .expect("the drained runtime stops")
+            .expect("join")
+            .expect("run");
     }
 }
