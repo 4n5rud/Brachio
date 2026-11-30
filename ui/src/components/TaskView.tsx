@@ -41,6 +41,8 @@ import { markUnsaved } from "../lib/editor-settings";
 import { confirmDialog } from "./ui/ConfirmDialog";
 import { RenameDialog } from "./RenameDialog";
 import { HandoffSummaryDialog } from "./HandoffSummaryDialog";
+import { ReviewCommentsDialog } from "./ReviewCommentsDialog";
+import { listReviewComments } from "../lib/review-comments";
 import { createReorder, placeInOrder } from "../lib/drag-reorder";
 import "./ui/Reorder.css";
 import { onContentTabRequest, onNewTabRequest, type ContentTabRequest } from "../lib/tab-request";
@@ -133,6 +135,12 @@ export function TaskView(props: {
   onReportProblem?: (message: string) => void;
 }) {
   const [handingOver, setHandingOver] = createSignal(false);
+  const [choosingReview, setChoosingReview] = createSignal(false);
+  /** The comments a review task waits to have the person pick from; refreshed when mailbox state changes. */
+  const [pendingReview, { refetch: refetchReview }] = createResource(
+    () => ("__TAURI_INTERNALS__" in window ? [props.task.id, props.mailboxRevision] as const : undefined),
+    ([taskId]) => listReviewComments(taskId).catch(() => null),
+  );
   const [workerPreamble] = createResource(
     () => (props.task.parentTaskId ? props.task.id : undefined),
     (taskId) => invoke<string | null>("task_worker_preamble", { taskId }).catch(() => null),
@@ -755,6 +763,17 @@ export function TaskView(props: {
         </Show>
         <Show when={activeAgentTab() && props.workspaceTasks.length > 1}>
           <IconButton icon="mail" size="sm" class="tab-handoff" label={t("handoff.open")} hint={t("handoff.openHint")} onClick={() => setHandingOver(true)} />
+        </Show>
+        <Show when={pendingReview()?.comments.length ? pendingReview() : undefined}>
+          {(review) => <IconButton icon="mail" size="sm" class="tab-handoff" label={t("review.open")} hint={t("review.openHint")}
+            badge={review().comments.length} onClick={() => setChoosingReview(true)} />}
+        </Show>
+        <Show when={choosingReview() ? pendingReview() : undefined}>
+          {(review) => (
+            <ReviewCommentsDialog reviewerTaskId={props.task.id} review={review()}
+              onDone={() => { setChoosingReview(false); void refetchReview(); }}
+              onClose={() => setChoosingReview(false)} />
+          )}
         </Show>
         <Show when={handingOver() ? activeAgentTab() : undefined}>
           {(key) => (
