@@ -68,11 +68,21 @@ export function newFeedback(input: {
 const HISTORY_NAMES = 3;
 const NAME_CHARS = 30;
 
+// An item too long for any prompt is cut where the agent can see it, with the address of the rest.
+function fit(item: FeedbackItem): FeedbackItem {
+  if (item.text.length <= DRAFT_LIMIT) return item;
+  const note = `\n[Truncated: read the full text at ${item.url}]`;
+  let end = DRAFT_LIMIT - note.length;
+  const last = item.text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return { ...item, text: item.text.slice(0, end) + note };
+}
+
 /** Joins items into one prompt of the same lines the feedback panel inserts. Items past the limit wait. */
 export function composeFeedback(items: readonly FeedbackItem[]): FeedbackSend | undefined {
   const taken: FeedbackItem[] = [];
   let length = 0;
-  for (const item of items) {
+  for (const item of items.map(fit)) {
     const next = length + (taken.length ? 1 : 0) + item.text.length;
     if (taken.length && next > DRAFT_LIMIT) break;
     taken.push(item);
@@ -81,7 +91,7 @@ export function composeFeedback(items: readonly FeedbackItem[]): FeedbackSend | 
   if (!taken.length) return undefined;
   const checks = taken.filter((item) => item.kind === "check");
   return {
-    text: taken.map((item) => item.text).join("\n").slice(0, DRAFT_LIMIT),
+    text: taken.map((item) => item.text).join("\n"),
     items: taken,
     summary: {
       checks: checks.slice(0, HISTORY_NAMES).map((item) => item.label.slice(0, NAME_CHARS)),
@@ -152,16 +162,28 @@ export const setPrAutoFeedback = (taskId: string, on: boolean) =>
 export const prFeedbackBaselined = (taskId: string): boolean => states().get(taskId)?.baselined ?? false;
 export const sentFeedbackIds = (taskId: string): ReadonlySet<string> => new Set(states().get(taskId)?.sent);
 
-/** Marks ids as sent, or as seen without sending (the comments there already were when turned on). */
-export const markFeedbackSeen = (taskId: string, ids: readonly string[], baselined = true) =>
-  update(taskId, (state) => ({ ...state, baselined, sent: [...new Set([...state.sent, ...ids])].slice(-MAX_SENT_IDS) }));
+// Only ids the pull request no longer has are dropped: forgetting a present one would send it again.
+const remember = (sent: readonly string[], ids: readonly string[], present: ReadonlySet<string> | undefined) => {
+  const all = [...new Set([...sent, ...ids])];
+  let excess = all.length - MAX_SENT_IDS;
+  return present ? all.filter((id) => present.has(id) || excess-- <= 0) : all;
+};
+
+/**
+ * Marks ids as sent, or as seen without sending (the comments there already were when turned on). `present`
+ * is every id the pull request has now; leave it out after a partial read, so that nothing is dropped.
+ */
+export const markFeedbackSeen = (taskId: string, ids: readonly string[], present?: ReadonlySet<string>) =>
+  update(taskId, (state) => ({ ...state, baselined: true, sent: remember(state.sent, ids, present) }));
 
 /** Keeps the full text of a send, which the activity history shows on request. */
-export const recordFeedbackSent = (taskId: string, at: number, text: string, ids: readonly string[]) =>
+export const recordFeedbackSent = (
+  taskId: string, at: number, text: string, ids: readonly string[], present?: ReadonlySet<string>,
+) =>
   update(taskId, (state) => ({
     ...state,
     baselined: true,
-    sent: [...new Set([...state.sent, ...ids])].slice(-MAX_SENT_IDS),
+    sent: remember(state.sent, ids, present),
     log: [...state.log, { at, text }].slice(-MAX_LOG),
   }));
 

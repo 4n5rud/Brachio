@@ -56,3 +56,22 @@ describe("pull request status retention", () => {
     expect(prReport("slow")).toBeUndefined();
   });
 });
+
+describe("a forced refresh during a lookup", () => {
+  it("asks once more afterwards and resolves its callers with that answer, even when the first one fails", async () => {
+    vi.mocked(loadPrStatus).mockReset();
+    let fail: (error: Error) => void = () => {};
+    vi.mocked(loadPrStatus)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockResolvedValueOnce({ ...base, checkedAtMs: 7 });
+    const background = refreshPrStatus("busy");
+    const ordinary = refreshPrStatus("busy");
+    const forced = Promise.all([refreshPrStatus("busy", true), refreshPrStatus("busy", true)]);
+    fail(new Error("offline"));
+    await forced;
+
+    expect(vi.mocked(loadPrStatus).mock.calls).toEqual([["busy", false], ["busy", true]]);
+    expect(prReport("busy")?.checkedAtMs).toBe(7);
+    await Promise.all([background, ordinary]);
+  });
+});

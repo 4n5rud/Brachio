@@ -19,7 +19,7 @@ export const prReport = (taskId: string): PrStatusReport | undefined => reports(
 export const prFailure = (taskId: string): string | undefined => failures().get(taskId);
 export const prRefreshing = (taskId: string): boolean => running().has(taskId);
 
-const inFlight = new Set<string>();
+const inFlight = new Map<string, { again: boolean; done: Promise<void> }>();
 /** Tasks forgotten while a lookup was running; that lookup's answer is thrown away. */
 const discarded = new Set<string>();
 
@@ -28,17 +28,46 @@ const without = <V>(current: ReadonlyMap<string, V>, keep: ReadonlySet<string>):
 
 /** Drops everything remembered about tasks that are no longer tracked. */
 export function forgetPrStatusesExcept(keep: ReadonlySet<string>): void {
-  for (const id of inFlight) if (!keep.has(id)) discarded.add(id);
+  for (const id of inFlight.keys()) if (!keep.has(id)) discarded.add(id);
   setReports((current) => (current.size === 0 ? current : without(current, keep)));
   setFailures((current) => (current.size === 0 ? current : without(current, keep)));
 }
 
-/** Asks for a task's status. A task that is already being asked about is not asked twice. */
-export async function refreshPrStatus(taskId: string, force = false): Promise<void> {
-  if (inFlight.has(taskId)) return;
-  inFlight.add(taskId);
+/**
+ * Asks for a task's status. A task that is already being asked about is not asked twice at once; a
+ * forced refresh then asks again afterwards, because the running answer may predate what forced it.
+ */
+export function refreshPrStatus(taskId: string, force = false): Promise<void> {
+  const current = inFlight.get(taskId);
+  if (current) {
+    current.again ||= force;
+    return current.done;
+  }
+  const lookup = { again: false, done: Promise.resolve() };
+  inFlight.set(taskId, lookup);
   discarded.delete(taskId);
-  setRunning((current) => new Set(current).add(taskId));
+  setRunning((running) => new Set(running).add(taskId));
+  lookup.done = (async () => {
+    try {
+      await askOnce(taskId, force);
+      while (lookup.again && !discarded.has(taskId)) {
+        lookup.again = false;
+        await askOnce(taskId, true);
+      }
+    } finally {
+      inFlight.delete(taskId);
+      discarded.delete(taskId);
+      setRunning((running) => {
+        const next = new Set(running);
+        next.delete(taskId);
+        return next;
+      });
+    }
+  })();
+  return lookup.done;
+}
+
+async function askOnce(taskId: string, force: boolean): Promise<void> {
   try {
     const report = await loadPrStatus(taskId, force);
     if (discarded.has(taskId)) return;
@@ -50,14 +79,6 @@ export async function refreshPrStatus(taskId: string, force = false): Promise<vo
     });
   } catch (error) {
     if (!discarded.has(taskId)) setFailures((current) => new Map(current).set(taskId, String(error)));
-  } finally {
-    inFlight.delete(taskId);
-    discarded.delete(taskId);
-    setRunning((current) => {
-      const next = new Set(current);
-      next.delete(taskId);
-      return next;
-    });
   }
 }
 

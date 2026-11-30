@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { autoFeedbackBlock, composeFeedback, newFeedback, parseSummary, summaryDetail } from "./pr-auto-feedback";
+import {
+  autoFeedbackBlock, composeFeedback, markFeedbackSeen, newFeedback, parseSummary, sentFeedbackIds, summaryDetail,
+} from "./pr-auto-feedback";
 import { feedbackItemsOf, type Feedback, type FeedbackItem } from "./pr-feedback";
 import type { PullRequestSnapshot } from "./pr-status";
 import { describeActivity } from "./task-activity";
@@ -94,6 +96,17 @@ describe("the prompt", () => {
 
   test("an empty list makes no prompt", () => expect(composeFeedback([])).toBeUndefined());
 
+  test("an item longer than the limit says it was cut and where the rest is, without splitting a character", () => {
+    const note = "\n[Truncated: read the full text at https://x/1]";
+    const item = (text: string): FeedbackItem => ({ kind: "comment", id: "a", label: "x", url: "https://x/1", text });
+    expect(composeFeedback([item("x".repeat(6000))])?.text).toBe("x".repeat(6000));
+    expect(composeFeedback([item("x".repeat(6001))])?.text).toBe("x".repeat(6000 - note.length) + note);
+    const head = "x".repeat(6000 - note.length - 1);
+    const send = composeFeedback([item(`${head}\u{1f600}${"y".repeat(100)}`), { ...item("next"), id: "b" }]);
+    expect(send?.text).toBe(head + note);
+    expect(send?.items.map((taken) => taken.id)).toEqual(["a"]);
+  });
+
   test("the history line survives storage and stays short", () => {
     const send = composeFeedback(items);
     const detail = summaryDetail(send!.summary);
@@ -106,5 +119,18 @@ describe("the prompt", () => {
     const send = composeFeedback([...items, { kind: "conflict", id: "conflict:abc123", label: "main", url: "u", text: "x" }])!;
     const row = describeActivity({ id: 1, kind: "prompt_sent", detail: `pr:${summaryDetail(send.summary)}`, at: 5 });
     expect(row.detail).toBe("PR feedback · Failed checks: build · New comments: 2 · Merge conflict");
+  });
+});
+
+describe("what counts as sent", () => {
+  test("comments past the storage cap are not forgotten while the pull request still has them", () => {
+    const old: FeedbackItem[] = Array.from({ length: 501 }, (_, index) =>
+      ({ kind: "comment", id: `comment:${index}`, label: "x", url: "u", text: "x" }));
+    markFeedbackSeen("many", old.map((item) => item.id), new Set(old.map((item) => item.id)));
+    const now = [...old, { ...old[0]!, id: "comment:new" }];
+    const fresh = () => newFeedback({ enabled: true, items: now, snapshot: snapshot(), sent: sentFeedbackIds("many") });
+    expect(fresh().map((item) => item.id)).toEqual(["comment:new"]);
+    markFeedbackSeen("many", ["comment:new"], new Set(now.map((item) => item.id)));
+    expect(fresh()).toEqual([]);
   });
 });

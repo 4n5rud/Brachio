@@ -116,3 +116,33 @@ fn a_stalled_journal_write_does_not_hold_up_requests_for_other_terminals() {
     let _ = std::fs::remove_dir_all(directory);
     assert_eq!(inspected, Ok(true), "a request waited for the disk");
 }
+
+#[test]
+fn a_last_screen_that_could_not_be_written_stays_readable_and_is_written_later() {
+    let directory = scratch("retry");
+    let runtime = Runtime::new(Some(Journal::open(&directory).expect("open journal")));
+    // A folder where the record belongs makes every write of it fail.
+    let blocked = directory.join("task%2fexits.json");
+    launch_exiting(&runtime, "task/exits");
+    std::fs::create_dir(&blocked).expect("block");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !lock(&runtime.sessions).expect("sessions").is_empty() {
+        runtime.maintain();
+        assert!(Instant::now() < deadline, "ended program was never reaped");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(runtime.recover("task/exits").is_ok());
+
+    std::fs::remove_dir(&blocked).expect("unblock");
+    while !blocked.is_file() {
+        runtime.maintain();
+        assert!(Instant::now() < deadline, "the write was never retried");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let restarted = Runtime::new(Some(Journal::open(&directory).expect("reopen")));
+    assert!(lock(&restarted.lost)
+        .expect("lost")
+        .get("task/exits")
+        .is_some_and(|record| record.exited));
+    let _ = std::fs::remove_dir_all(directory);
+}
