@@ -599,6 +599,11 @@ export function TaskView(props: {
   };
   const approval = () => props.questions?.find((question) => question.key === activeAgentTab());
   const [sending, setSending] = createSignal<number>();
+  // A request restored after a failed answer comes back with the same id.
+  createEffect(() => {
+    const id = sending();
+    if (id !== undefined && !props.questions?.some((question) => question.id === id)) setSending(undefined);
+  });
   const answer = (id: number, allow: boolean) => {
     setSending(id);
     props.onAnswer?.(id, allow);
