@@ -1,5 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { SetupMarkerFilter, setupOutcome, wrapSetupCommand, wrapSetupCommands } from "./setup-signal";
+
+declare const process: { platform: string };
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -17,6 +20,29 @@ describe("wrapSetupCommand", () => {
       "make; printf '\\033]7502;brachio-setup;ab12;1;%s\\007' \"$?\"",
     );
     expect(wrapSetupCommand("posix", "server &", "ab12", 2)).toContain("server & printf");
+  });
+
+  it("keeps the marker out of reach of a comment in PowerShell", () => {
+    const line = wrapSetupCommand("powershell", "pnpm install # deps", "ab12", 0);
+    expect(line.startsWith("if ($true) { pnpm install # deps\r}; $__brachioOk = $?; ")).toBe(true);
+  });
+
+  // Typed into a shell reading its input, as the terminal does.
+  it.skipIf(process.platform === "win32")("reports commands that carry comments to a real shell", () => {
+    const commands = [
+      "kept=state # explanation",
+      "printf '%s|' \"$kept\" '# quoted' # trailing",
+      "false # expected failure",
+      "# only a comment",
+      "true; # after a semicolon",
+    ];
+    const input = `${wrapSetupCommands("posix", commands, "ab12").replaceAll("\r", "\n")}\n`;
+    for (const shell of ["sh", "bash"]) {
+      const output = spawnSync(shell, [], { input, encoding: "utf8" }).stdout;
+      const { results } = new SetupMarkerFilter().feed(encode(output));
+      expect(results.map((result) => result.code)).toEqual([0, 0, 1, 0, 0]);
+      expect(output.split("state|# quoted|")).toHaveLength(2);
+    }
   });
 
   it("reads the PowerShell exit status and writes the escape characters itself", () => {
