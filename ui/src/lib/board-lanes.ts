@@ -9,14 +9,16 @@ export const LANE_ORDER: readonly BoardLane[] = ["needs", "working", "review", "
 
 /**
  * Needs you: the agent waits on a person. Ready to merge: the pull request is open, not a draft,
- * approved, with passing checks and no conflict. In review: any other open pull request.
+ * approved, with passing checks and no conflict, as of a refresh that did not fail and for the commit the
+ * task has locally (when that is known). In review: any other open pull request.
  * Working: everything else, including finished tasks that have no pull request yet.
  */
 export function laneOf(task: Pick<TaskRow, "status">, report: PrStatusReport | undefined): BoardLane {
   if (attentionOf(task.status, false) === "blocked") return "needs";
   const pr = report?.snapshot;
   if (pr?.state !== "open") return "working";
-  const ready = !pr.draft && pr.review === "approved" && pr.checks.overall === "success" && pr.conflict === "clean";
+  const ready = report?.error === null && report.headMatchesLocal !== false
+    && !pr.draft && pr.review === "approved" && pr.checks.overall === "success" && pr.conflict === "clean";
   return ready ? "ready" : "review";
 }
 
