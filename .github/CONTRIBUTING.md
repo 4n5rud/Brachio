@@ -71,6 +71,9 @@ Everything in this repository is public. `node scripts/check-public-docs.mjs` ru
 - paths from a real machine in documents (write `/Users/you` or `C:\Users\you` instead),
 - notes, tool commands or IDs from private design or planning tools,
 - wording that compares Brachio feature by feature with another product,
-- README download links to a release that is a draft or does not exist (`--links`).
+- tracked text files that cannot be read,
+- README download links whose published release or named asset cannot be verified (`--links`).
+
+Git paths marked skip-worktree are excluded so sparse checkouts can run the check. An ordinary missing tracked file fails the check.
 
 Describe what Brachio does and how to use it. Keep plans, comparisons and work notes in issues or pull requests, and mark design documents as implemented or planned.
