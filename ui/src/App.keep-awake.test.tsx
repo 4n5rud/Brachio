@@ -31,7 +31,9 @@ test("agent status and setting changes control the actual app's awake request", 
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
   });
   const tasks = ["t1", "t2"].map((id) => ({ id, repoId: "r", title: id, branch: id, worktreePath: `C:/fake/${id}`, agentKind: "claude_code", createdAtMs: 1, archivedAtMs: null, agentSessionId: null }));
-  mocks.invoke.mockImplementation(async (command: string) => {
+  let refuseHold = false;
+  mocks.invoke.mockImplementation(async (command: string, args?: { on?: boolean }) => {
+    if (command === "keep_awake_set" && args?.on && refuseHold) throw new Error("power unavailable");
     if (command === "repo_list") return [{ id: "r", name: "Repo", path: "C:/fake", defaultBranch: "main", addedAtMs: 1, isGit: true }];
     if (command === "task_list") return tasks;
     if (command === "keep_awake_status") return { state: "supported" };
@@ -64,4 +66,7 @@ test("agent status and setting changes control the actual app's awake request", 
   await vi.waitFor(() => expect(requested()).toBe(true));
   mocks.taskView?.onStatus("t2", "t2:agent", { state: "idle" }, null);
   await vi.waitFor(() => expect(requested()).toBe(false));
+  refuseHold = true;
+  mocks.taskView?.onStatus("t1", "t1:agent", { state: "working" }, null);
+  await vi.waitFor(() => expect(root.textContent).toContain("Could not keep the computer awake."));
 }, 30000);
