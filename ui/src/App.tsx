@@ -50,7 +50,9 @@ import { StatusBar } from "./components/StatusBar";
 import type { SettingsPage } from "./components/settings/SettingsPanel";
 import { TaskList } from "./components/TaskList";
 import { listPinnedTasks, setTaskPinned } from "./lib/task-pins";
-import { detectKeepAwake, holdAwake, keepAwakeEnabled, keepAwakeSupported } from "./lib/keep-awake";
+import {
+  applyKeepAwake, detectKeepAwake, holdAwake, keepAwakeEnabled, keepAwakeSupported, wantsKeepAwake,
+} from "./lib/keep-awake";
 import { TaskView, type DraftTarget } from "./components/TaskView";
 import { TitleBar, type View } from "./components/TitleBar";
 import { loadColorTheme, loadThemeMode, resolveDataTheme, saveColorTheme, saveThemeMode, type ColorTheme, type ThemeMode } from "./lib/theme";
@@ -240,13 +242,15 @@ export function App() {
       return { ...task, status: report.status, note: report.message ?? undefined, updatedAt: report.at };
     }),
   );
-  const anyAgentWorking = createMemo(() => rows().some((task) => taskGroup(task.status) === "working"));
+  const holdWanted = createMemo(() => wantsKeepAwake({
+    enabled: keepAwakeEnabled(),
+    supported: keepAwakeSupported(),
+    taskStatuses: rows().map((task) => task.status),
+  }));
   createEffect(() => {
     if (!inTauri) return;
-    const on = keepAwakeEnabled() && keepAwakeSupported() && anyAgentWorking();
-    holdAwake(on).catch((failure) => {
-      if (on) pushToast({ tone: "error", title: t("settings.keepAwakeFailed"), message: String(failure) });
-    });
+    void applyKeepAwake(holdWanted(), holdAwake, (failure) =>
+      pushToast({ tone: "error", title: t("settings.keepAwakeFailed"), message: String(failure) }));
   });
   const [view, setView] = createSignal<View>("tasks");
   const [unreadFinish, setUnreadFinishMarks] = createSignal<ReadonlySet<string>>(new Set());
