@@ -102,8 +102,11 @@ export function watchApprovals(
         if (open.some((item) => item.id === question.id)) show(question);
       }, (error) => {
         if (disposed || checking.get(question.id) !== token) return;
-        if (attempt < 2) token.timer = setTimeout(() => check(attempt + 1), 100 * (attempt + 1));
-        else { cancelCheck(question.id); onError(error); }
+        // Keep reconciling while the question is live, with a capped interval and one warning.
+        if (attempt === 2) onError(error);
+        if (disposed || checking.get(question.id) !== token) return;
+        const delay = Math.min(100 * 2 ** Math.min(attempt, 6), 5000);
+        token.timer = setTimeout(() => check(attempt + 1), delay);
       });
     };
     check(0);
