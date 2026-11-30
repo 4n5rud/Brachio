@@ -34,7 +34,23 @@ interface CodexQuota {
   secondary: QuotaWindow | null;
 }
 
+/** Claude Code reports a 5-hour and a weekly window, without lengths. */
+interface ClaudeQuota {
+  session: { usedPercent: number; resetsAt: number | null } | null;
+  weekly: { usedPercent: number; resetsAt: number | null } | null;
+}
+
+/** The usage rows of one account, or why they could not be read. */
+interface UsageReading {
+  account?: string;
+  rows: UsageRow[];
+  error?: string;
+}
+
 const WEEK_MINUTES = 7 * 24 * 60;
+
+const resetText = (resetsAt: number | null) => resetsAt === null ? null
+  : new Date(resetsAt * 1000).toLocaleString(locale(), { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
 function usageRow(window: QuotaWindow): UsageRow {
   const minutes = window.windowDurationMins;
@@ -42,12 +58,17 @@ function usageRow(window: QuotaWindow): UsageRow {
     : minutes === WEEK_MINUTES ? t("settings.usageWeek")
     : minutes % 60 === 0 ? t("settings.usageHours").replace("{n}", String(minutes / 60))
     : t("settings.usageMinutes").replace("{n}", String(minutes));
-  const reset = window.resetsAt === null ? null
-    : new Date(window.resetsAt * 1000).toLocaleString(locale(), { weekday: "short", hour: "2-digit", minute: "2-digit" });
-  return { label, percent: window.usedPercent, reset };
+  return { label, percent: window.usedPercent, reset: resetText(window.resetsAt) };
 }
 
-/** One agent's accounts: each account's sign-in, the Codex usage of the chosen account, and the actions on them. */
+function claudeRows(quota: ClaudeQuota): UsageRow[] {
+  const rows: UsageRow[] = [];
+  if (quota.session) rows.push({ label: t("settings.usageHours").replace("{n}", "5"), percent: quota.session.usedPercent, reset: resetText(quota.session.resetsAt) });
+  if (quota.weekly) rows.push({ label: t("settings.usageWeek"), percent: quota.weekly.usedPercent, reset: resetText(quota.weekly.resetsAt) });
+  return rows;
+}
+
+/** One agent's accounts: each account's sign-in, the usage of the chosen account, and the actions on them. */
 function AgentAccounts(props: { agent: InstalledAgent }) {
   const kind = props.agent.kind;
   const [accounts, { refetch: refetchAccounts }] = createResource(
@@ -86,18 +107,30 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
   // Usage can be read for any account, and the choice does not change which account new tasks use.
   const [usagePick, setUsagePick] = createSignal<string | null>(null);
   const usageKey = (): string | undefined => {
-    if (kind !== "codex") return undefined;
+    if (kind !== "codex" && kind !== "claude_code") return undefined;
     const saved = list();
     const picked = usagePick();
     if (saved && picked !== null && saved.some((account) => accountSelection(account) === picked)) return picked;
     const account = defaultAccount();
     return account ? accountSelection(account) : undefined;
   };
-  const [usage, { refetch: refetchUsage }] = createResource<CodexQuota | undefined, string>(usageKey, async (key, info) => {
+  const [usage, { refetch: refetchUsage }] = createResource<UsageReading, string>(usageKey, async (key, info) => {
+    const accountId = key === "builtin" ? null : key;
+    const force = info.refetching === true;
+    if (kind === "claude_code") {
+      // Claude is read with the chosen account's own sign-in only; the reason is shown when that fails.
+      try {
+        return { rows: claudeRows(await readAgentReading<ClaudeQuota>("claude_usage", { accountId }, force)) };
+      } catch (reason) {
+        return { rows: [], error: typeof reason === "string" ? reason : undefined };
+      }
+    }
     try {
-      return await readAgentReading<CodexQuota>("codex_usage", { accountId: key === "builtin" ? null : key, includeAccount: true }, info.refetching === true);
+      const quota = await readAgentReading<CodexQuota>("codex_usage", { accountId, includeAccount: true }, force);
+      return { account: quota.account, rows: [quota.primary, quota.secondary]
+        .filter((entry): entry is QuotaWindow => entry !== null && entry !== undefined).map(usageRow) };
     } catch {
-      return undefined;
+      return { rows: [] };
     }
   });
   // Codex reports the signed-in address with its usage. Keep it per account, so choosing another usage account does not hide it.
@@ -107,17 +140,12 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
     const address = usage.loading ? undefined : usage()?.account;
     if (key && address) setAddresses((current) => current[key] === address ? current : { ...current, [key]: address });
   });
-  const usageRows = () => {
-    const quota = usage();
-    return quota && [quota.primary, quota.secondary]
-      .filter((entry): entry is QuotaWindow => entry !== null && entry !== undefined).map(usageRow);
-  };
 
   const [busy, setBusy] = createSignal(false);
   const [signingIn, setSigningIn] = createSignal<string | null>(null);
   const [error, setError] = createSignal("");
   const reload = useAsyncAction(async () => {
-    await Promise.all([...(list() ?? []).map((account) => loadStatus(account, true)), kind === "codex" ? refetchUsage() : undefined]);
+    await Promise.all([...(list() ?? []).map((account) => loadStatus(account, true)), usageKey() ? refetchUsage() : undefined]);
   });
 
   const accountName = (account: SavedAgentAccount) => account.id === null ? t("settings.accountBuiltin") : account.name;
@@ -190,8 +218,8 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
       accounts={kind === "grok" ? undefined : rows()} accountsError={accounts.error ? String(accounts.error) : undefined}
       busy={busy()} error={error()}
       usageChoice={usageKey()} onUsageChoice={setUsagePick}
-      usage={kind === "codex" ? (usage.loading ? undefined : usageRows()) : undefined}
-      usageUnavailable={kind === "claude_code" && defaultAccount()?.id ? t("settings.claudeAccountUsage") : undefined}
+      usage={usageKey() && !usage.loading ? usage()?.rows : undefined}
+      usageUnavailable={usage.loading ? undefined : usage()?.error}
       onRefresh={() => void reload.run()} onRetryAccounts={() => void refetchAccounts()}
       onAdd={(name) => change("agent_account_add", null, name, "settings.accountAdded")}
       onRename={(accountId, name) => change("agent_account_rename", accountId, name, "settings.accountRenamed")}

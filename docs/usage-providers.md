@@ -23,6 +23,11 @@ Claude Code, Codex and Grok are implemented. Gemini CLI and Antigravity are plan
 - **Unverified:** the session layout and the event and field names come from third-party descriptions. They have not been checked against an installed Grok, and only fixture tests cover the reader. If a real log differs, the reader counts nothing rather than guessing.
 - **Not done:** plan limit history. Plan usage is reachable through `grok agent stdio` (an `x.ai/billing` method); using it needs no network beyond xAI's own endpoint.
 
+## Claude Code plan usage per account
+- **What:** Settings > Agents shows the 5-hour and weekly windows for the chosen Claude Code account. The `claude_usage` command takes an optional `account_id`; none or the system login keeps the old behavior the status bar relies on.
+- **Which sign-in:** a Brachio-only account is read only from its own config folder (`CLAUDE_CONFIG_DIR`): first `.credentials.json`, then on macOS the Keychain entry `Claude Code-credentials-<first 8 hex digits of the SHA-256 of the folder path>` (the name Claude Code 2.1.332 derives for a custom config folder). It never falls back to the system login, and an unknown account id is an error. Answers are cached per account for a minute.
+- **Not read:** a config folder path with non-ASCII characters has no Keychain lookup (Claude Code hashes the Unicode-normalized path), so that account reports "not signed in" unless it has a credentials file.
+
 ## Sources
 - Gemini CLI telemetry docs: https://google-gemini.github.io/gemini-cli/docs/cli/telemetry.html
 - Antigravity storage reports: https://discuss.ai.google.dev/t/missing-chats-trajectories-in-new-antigravity-ide/176112

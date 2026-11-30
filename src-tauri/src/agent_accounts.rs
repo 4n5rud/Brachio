@@ -202,6 +202,22 @@ fn selected_environment(
     account_environment(&folder.0, kind, &account)
 }
 
+/// The config folder of a saved Claude Code account, as the environment would hand it to the CLI.
+/// Fails for an unknown id or an account of another agent.
+pub(crate) fn claude_account_folder(
+    database: &Database,
+    folder: &AccountsFolder,
+    account_id: &str,
+) -> Result<std::path::PathBuf, String> {
+    let environment =
+        selected_environment(database, folder, AgentKind::ClaudeCode, Some(account_id))?;
+    environment
+        .into_iter()
+        .find(|(name, _)| config_variable(AgentKind::ClaudeCode) == Some(name.as_str()))
+        .map(|(_, value)| value.into())
+        .ok_or_else(|| "This account has no configuration folder.".to_owned())
+}
+
 /// Lists the built-in login and the extra accounts for an agent.
 #[tauri::command]
 pub fn agent_accounts_list(

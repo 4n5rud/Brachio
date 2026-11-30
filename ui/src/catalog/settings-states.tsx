@@ -27,7 +27,11 @@ const withState = (rows: readonly AccountRowData[] | undefined, state: AccountSt
   rows?.map((row) => accountRow(row.id, { isDefault: row.isDefault, state }));
 const handlers = { onRefresh: none, onAdd: async () => true, onRename: async () => true, onMakeDefault: none, onSignIn: none, onSignOut: none, onRemove: none, onCancelSignIn: none, onUsageChoice: none, onRetryAccounts: none };
 const CLAUDE: AgentCardProps = { kind: "claude_code", version: "2.1.330", path: "/usr/local/bin/claude", account: signedIn("me@example.com"),
-  accounts: [SYSTEM, WORK, TEAM], onClaudeUsage: none, ...handlers };
+  accounts: [SYSTEM, WORK, TEAM], onClaudeUsage: none, usageChoice: "builtin", ...handlers,
+  usage: [
+    { get label() { return t("settings.usageHours").replace("{n}", "5"); }, percent: 34, reset: "Fri 15:10" },
+    { get label() { return t("settings.usageWeek"); }, percent: 71, reset: "Sun 23:00" },
+  ] };
 const CODEX: AgentCardProps = { kind: "codex", version: "0.171.0", path: "/Users/you/.local/bin/codex", account: signedIn("work@example.com"),
   accounts: [accountRow(null), accountRow("work", { isDefault: true })], usageChoice: "work", ...handlers,
   usage: [
@@ -67,7 +71,7 @@ export function SettingsStates() {
       <Cell cap="Agents, signed in with usage" width={820}><Frame page="agents" agents={agentList(CLAUDE, CODEX)} /></Cell>
       <Cell cap="Agents, checking" width={820}>
         <Frame page="agents" agents={agentList(
-          { ...CLAUDE, account: { state: "checking" }, accounts: withState(CLAUDE.accounts, { state: "checking" }) },
+          { ...CLAUDE, account: { state: "checking" }, accounts: withState(CLAUDE.accounts, { state: "checking" }), usage: undefined },
           { ...CODEX, account: { state: "checking" }, accounts: withState(CODEX.accounts, { state: "checking" }), usage: undefined })} />
       </Cell>
       <Cell cap="Agents, signing in to Codex in the browser" width={820}>
@@ -75,7 +79,7 @@ export function SettingsStates() {
       </Cell>
       <Cell cap="Agents, an account signed out and one that failed to read" width={820}>
         <Frame page="agents" agents={agentList(
-          { ...CLAUDE, accounts: [SYSTEM, TEAM, accountRow("work", { state: { state: "error", message: "The CLI did not answer." } })] }, CODEX)} />
+          { ...CLAUDE, accounts: [SYSTEM, TEAM, accountRow("work", { state: { state: "error", message: "The CLI did not answer." } })], usageChoice: "work", usage: [], usageUnavailable: "This account is not signed in to Claude Code, or its sign-in cannot be read." }, CODEX)} />
       </Cell>
       <Cell cap="Agents, none found" width={820}><Frame page="agents" agents={<AgentList agents={[]} onRefresh={none} card={() => null} />} /></Cell>
       <Cell cap="Agents, the list could not be read" width={820}>
