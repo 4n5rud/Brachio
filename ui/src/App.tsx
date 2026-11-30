@@ -1701,6 +1701,7 @@ export function App() {
               registerDraftTarget={registerDraftTarget}
               unreadForTab={inTauri ? unreadForTab : undefined}
               mailboxRevision={mailbox().revision}
+              onReview={inTauri ? (agent) => reviewTask(task().id, agent) : undefined}
               mailPromptReady={(id, key) => mailPromptReady().get(key) ?? live().get(id)?.get(key)?.status.state === "idle"}
               filesOver={filesOverTerminal()}
               onReportProblem={inTauri ? (message) => setIssueReport(message) : undefined}

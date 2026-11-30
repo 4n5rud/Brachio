@@ -42,6 +42,7 @@ import { confirmDialog } from "./ui/ConfirmDialog";
 import { RenameDialog } from "./RenameDialog";
 import { HandoffSummaryDialog } from "./HandoffSummaryDialog";
 import { ReviewCommentsDialog } from "./ReviewCommentsDialog";
+import { ReviewMenuButton } from "./ReviewMenuButton";
 import { listReviewComments } from "../lib/review-comments";
 import { createReorder, placeInOrder } from "../lib/drag-reorder";
 import "./ui/Reorder.css";
@@ -111,6 +112,8 @@ export function TaskView(props: {
   onArchive?: () => void;
   onAgentSettings?: () => void;
   onDraftOriginal?: (text: string) => Promise<boolean>;
+  /** Starts a reviewer agent on this task's changes; the header button is left out when missing. */
+  onReview?: (agent: AgentKind) => void;
   /** Files and images chosen in the picker; they go into the agent input as a draft. */
   onAttachPaths?: (paths: string[]) => Promise<boolean>;
   onAttachPastedImage?: (image: Blob) => Promise<boolean>;
@@ -763,6 +766,9 @@ export function TaskView(props: {
         </Show>
         <Show when={activeAgentTab() && props.workspaceTasks.length > 1}>
           <IconButton icon="mail" size="sm" class="tab-handoff" label={t("handoff.open")} hint={t("handoff.openHint")} onClick={() => setHandingOver(true)} />
+        </Show>
+        <Show when={props.onReview && props.task.worktreePath && !pendingReview()}>
+          <ReviewMenuButton taskId={props.task.id} agent={props.task.agent} onReview={(agent) => props.onReview?.(agent)} />
         </Show>
         <Show when={pendingReview()?.comments.length ? pendingReview() : undefined}>
           {(review) => <IconButton icon="mail" size="sm" class="tab-handoff" label={t("review.open")} hint={t("review.openHint")}
