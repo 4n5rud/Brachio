@@ -122,14 +122,14 @@ It is ignored by default, so `cargo test --workspace` skips it. The `Memory boun
 
 Installer sizes are the release assets as published. A MiB is 1,048,576 bytes.
 
-| Asset | 0.1.0 | 0.2.0-rc.2 | 0.2.0-rc.3 | 0.2.0-rc.4 |
-| --- | --- | --- | --- | --- |
-| Windows setup (`x64-setup.exe`) | 8.02 MiB | 8.76 MiB | 8.81 MiB | 9.20 MiB |
-| Windows `.msi` | 10.79 MiB | not published | not published | not published |
-| macOS disk image (`aarch64.dmg`) | 9.23 MiB | 10.00 MiB | 10.06 MiB | 10.49 MiB |
-| macOS `app.tar.gz` | 9.16 MiB | 9.92 MiB | 9.98 MiB | 10.41 MiB |
+| Asset | 0.1.0 | 0.2.0-rc.2 | 0.2.0-rc.3 | 0.2.0-rc.4 | 0.2.0-rc.5 |
+| --- | --- | --- | --- | --- | --- |
+| Windows setup (`x64-setup.exe`) | 8.02 MiB | 8.76 MiB | 8.81 MiB | 9.20 MiB | 9.22 MiB |
+| Windows `.msi` | 10.79 MiB | not published | not published | not published | not published |
+| macOS disk image (`aarch64.dmg`) | 9.23 MiB | 10.00 MiB | 10.06 MiB | 10.49 MiB | 10.53 MiB |
+| macOS `app.tar.gz` | 9.16 MiB | 9.92 MiB | 9.98 MiB | 10.41 MiB | 10.43 MiB |
 
-Read them with `gh release view v0.2.0-rc.4 --json assets --jq '.assets[] | "\(.name) \(.size)"'` and divide the bytes by 1,048,576.
+Read them with `gh release view v0.2.0-rc.5 --json assets --jq '.assets[] | "\(.name) \(.size)"'` and divide the bytes by 1,048,576.
 
 ### Release binary, macOS
 
@@ -147,17 +147,17 @@ The disk image is 0.08 MiB larger than the published 0.2.0-rc.3 one. The commits
 
 ### Dependencies
 
-Dependency counts at commit `f4313f5`, from `node scripts/size-baseline.mjs`:
+Dependency counts from `node scripts/size-baseline.mjs` at the listed commit and release tags.
 
-| Measure | Value |
-| --- | --- |
-| Rust crates in the app's normal and build graph, Windows (`x86_64-pc-windows-msvc`) | 345 |
-| Rust crates in the app's normal and build graph, macOS (`aarch64-apple-darwin`) | 336 |
-| Rust crates in the app's normal and build graph, Linux (`x86_64-unknown-linux-gnu`) | 425 |
-| Packages in `Cargo.lock` | 606 |
-| Packages in `ui/pnpm-lock.yaml` | 351 |
-| UI packages reachable from `dependencies` (production) | 14 |
-| UI packages reachable only from `devDependencies` | 337 |
+| Measure | f4313f5 | 0.2.0-rc.4 | 0.2.0-rc.5 |
+| --- | --- | --- | --- |
+| Rust crates in the app's normal and build graph, Windows (`x86_64-pc-windows-msvc`) | 345 | 335 | 324 |
+| Rust crates in the app's normal and build graph, macOS (`aarch64-apple-darwin`) | 336 | 335 | 324 |
+| Rust crates in the app's normal and build graph, Linux (`x86_64-unknown-linux-gnu`) | 425 | 424 | 418 |
+| Packages in `Cargo.lock` | 606 | 596 | 596 |
+| Packages in `ui/pnpm-lock.yaml` | 351 | 355 | 303 |
+| UI packages reachable from `dependencies` (production) | 14 | 46 | 46 |
+| UI packages reachable only from `devDependencies` | 337 | 309 | 257 |
 
 The crate count is the unique crates `cargo tree --locked -p brachio-app --target <target> -e normal,build --prefix none` lists for the target, including the app and workspace crates and excluding dev dependencies. It needs no installed target or cross toolchain. The Linux graph is larger because the web view there is WebKitGTK, reached through the GTK bindings; Brachio publishes no Linux build. The UI counts walk the `snapshots` section of the lock file from the `dependencies` and `devDependencies` of `ui/package.json`; a package is its name and version, so one resolved with different peers counts once, and the two UI counts add up to the lock file total. Only the production packages ship in the app, bundled into the UI scripts. A pull request that adds a dependency or a periodic job should state these figures before and after. The "Version files agree" job in CI prints the same table in its summary on every run. It only reports and never fails the check.
 
