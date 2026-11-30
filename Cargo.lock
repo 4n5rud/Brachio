@@ -396,7 +396,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "toml 0.8.2",
+ "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
@@ -477,7 +477,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "toml 0.8.2",
+ "toml 1.2.1+spec-1.1.0",
  "tracing",
 ]
 
@@ -526,7 +526,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror 2.0.21",
- "toml 0.8.2",
+ "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
