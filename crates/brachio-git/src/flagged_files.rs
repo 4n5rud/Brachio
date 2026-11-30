@@ -53,11 +53,11 @@ pub(crate) fn refuse_unrecorded_content(git: &Git) -> Result<(), GitError> {
             .max(1);
         let (chunk, left) = rest.split_at(take);
         rest = left;
-        let filtered = hashes(git, &[], chunk)?;
-        // Bytes identical to the index are safe even where line ending conversion says otherwise.
-        let raw = hashes(git, &["--no-filters"], chunk)?;
-        for (((path, oid), filtered), raw) in chunk.iter().zip(&filtered).zip(&raw) {
-            if filtered != oid && raw != oid {
+        // Clean filters can discard information. Only identical raw bytes prove that nothing
+        // will be lost, even though this conservatively rejects converted line endings.
+        let raw = hashes(git, chunk)?;
+        for ((path, oid), raw) in chunk.iter().zip(&raw) {
+            if raw != oid {
                 found.changed.push(path.clone());
             }
         }
@@ -76,14 +76,8 @@ pub(crate) fn refuse_unrecorded_content(git: &Git) -> Result<(), GitError> {
     )))
 }
 
-fn hashes(
-    git: &Git,
-    options: &[&str],
-    files: &[(String, String)],
-) -> Result<Vec<String>, GitError> {
-    let mut args = vec!["hash-object"];
-    args.extend(options);
-    args.push("--");
+fn hashes(git: &Git, files: &[(String, String)]) -> Result<Vec<String>, GitError> {
+    let mut args = vec!["hash-object", "--no-filters", "--"];
     args.extend(files.iter().map(|(path, _)| path.as_str()));
     let hashed: Vec<String> = git.run(&args)?.lines().map(str::to_owned).collect();
     if hashed.len() != files.len() {
@@ -143,7 +137,7 @@ impl Found {
         };
         if metadata.is_symlink() && mode == "120000" {
             self.links.push((path.to_owned(), oid));
-        } else if metadata.is_file() && mode != "160000" {
+        } else if metadata.is_file() && matches!(mode, "100644" | "100755") {
             self.bytes = self.bytes.saturating_add(metadata.len());
             if self.bytes > MAX_CONTENT_BYTES {
                 self.unverifiable = true;
