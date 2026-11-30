@@ -214,83 +214,51 @@ impl RuntimeTerminals {
             return Ok(None);
         };
         let _launch_guard = self.launch_lock.lock().await;
-        let pending = pending_launch(&key)?;
-        let (client, existing, attached) = if pending.is_some() {
-            (current.clone(), None, false)
-        } else {
-            let (client, existing) = self.locate_with_restart(&current, &key).await?;
-            let attached = existing.is_some();
-            (client, existing, attached)
+        let adopted = match pending_launch(&key)? {
+            Some(record) => {
+                settle_launch(&current, &record).await?;
+                true
+            }
+            None => false,
         };
-        if !attached {
+        let (client, existing) = self.locate_with_restart(&current, &key).await?;
+        // A launch adopted just now is new to the window, which has seen none of its output.
+        let attached = existing.is_some() && !adopted;
+        if existing.is_none() {
             show_last_screen(&client, &key, &channel).await;
         }
         let reply = match existing {
             Some(reply) => reply,
             None => {
-                let record = match pending {
-                    Some(record) => record,
-                    None => {
-                        let launch = launch.await?;
-                        let hello = client.call(Action::Hello).await?;
-                        let ResponseResult::Hello { runtime } = hello.result else {
-                            bail!("runtime did not provide its protocol version");
-                        };
-                        if runtime.current_version < 6 {
-                            bail!("the running terminal runtime cannot safely start a new session; update or restart the runtime");
-                        }
-                        let record = PendingLaunch {
-                            key: key.clone(),
-                            instance: hello.instance,
-                            operation_id: Uuid::new_v4().to_string(),
-                        };
-                        let action = launch_action(&key, launch, &record);
-                        ensure_request_fits(&action)?;
-                        save_pending_launch(&record)?;
-                        let result = match client.call(action).await {
-                            Ok(result) => result,
-                            Err(ClientError::Refused(message)) => {
-                                remove_pending_launch(&record)?;
-                                bail!("terminal launch refused: {message}");
-                            }
-                            Err(error) => return Err(error.into()),
-                        };
-                        let attached = self
-                            .attach_launch_reply(key, client, result, channel, agent, false)
-                            .await?;
+                let launch = launch.await?;
+                let hello = client.call(Action::Hello).await?;
+                let ResponseResult::Hello { runtime } = hello.result else {
+                    bail!("runtime did not provide its protocol version");
+                };
+                if runtime.current_version < 6 {
+                    bail!("the running terminal runtime cannot safely start a new session; update or restart the runtime");
+                }
+                let record = PendingLaunch {
+                    key: key.clone(),
+                    instance: hello.instance,
+                    operation_id: Uuid::new_v4().to_string(),
+                };
+                let action = launch_action(&key, launch, &record);
+                ensure_request_fits(&action)?;
+                save_pending_launch(&record)?;
+                let result = match client.call(action).await {
+                    Ok(result) => result,
+                    Err(ClientError::Refused(message)) => {
                         remove_pending_launch(&record)?;
-                        return Ok(attached);
+                        bail!("terminal launch refused: {message}");
                     }
+                    Err(error) => return Err(error.into()),
                 };
-                let looked_up = client
-                    .call(Action::LaunchOutcome {
-                        instance: record.instance.clone(),
-                        operation_id: record.operation_id.clone(),
-                    })
-                    .await;
-                let (outcome, reply_meta) = match looked_up {
-                    Ok(reply) => {
-                        let result = reply.result.clone();
-                        (Ok(result), Some(reply))
-                    }
-                    Err(error) => (Err(error), None),
-                };
-                let result = match reconcile_launch(&record, outcome)? {
-                    Reconciled::Attach(result) => result,
-                    Reconciled::NotStarted(error) => {
-                        remove_pending_launch(&record)?;
-                        bail!("terminal launch failed: {error}");
-                    }
-                };
-                let result = Reply {
-                    result,
-                    ..reply_meta.expect("outcome came from a reply")
-                };
-                let attached = self
-                    .attach_launch_reply(key, client, result, channel, agent, false)
-                    .await?;
+                // The outcome is known now; a failed attach finds the program again by its key.
                 remove_pending_launch(&record)?;
-                return Ok(attached);
+                return self
+                    .attach_launch_reply(key, client, result, channel, agent, false)
+                    .await;
             }
         };
         drop(_launch_guard);
@@ -583,6 +551,23 @@ async fn locate(current: &Client, key: &str) -> Result<(Client, Option<Reply>), 
     Ok((current.clone(), None))
 }
 
+/// Forgets a recorded launch once the runtime says what became of it.
+async fn settle_launch(client: &Client, record: &PendingLaunch) -> Result<()> {
+    let outcome = client
+        .call(Action::LaunchOutcome {
+            instance: record.instance.clone(),
+            operation_id: record.operation_id.clone(),
+        })
+        .await
+        .map(|reply| reply.result);
+    let reconciled = reconcile_launch(record, outcome)?;
+    remove_pending_launch(record)?;
+    match reconciled {
+        Reconciled::Started => Ok(()),
+        Reconciled::NotStarted(error) => bail!("terminal launch failed: {error}"),
+    }
+}
+
 /// Longest text sent in one write request; a typed-in first prompt can be far larger.
 const WRITE_CHUNK_BYTES: usize = 16 * 1024;
 
@@ -630,7 +615,7 @@ fn launch_action(key: &str, launch: Launch, pending: &PendingLaunch) -> Action {
 }
 
 enum Reconciled {
-    Attach(ResponseResult),
+    Started,
     NotStarted(String),
 }
 
@@ -643,7 +628,7 @@ fn reconcile_launch(
         Ok(ResponseResult::LaunchPending { .. }) => bail!("terminal launch is still in progress"),
         Ok(ResponseResult::LaunchCompleted { launch_outcome }) => match *launch_outcome {
             ResponseResult::Error { error } => Ok(Reconciled::NotStarted(error)),
-            result => Ok(Reconciled::Attach(result)),
+            _ => Ok(Reconciled::Started),
         },
         Ok(_) => bail!("terminal runtime sent an unexpected launch outcome"),
         Err(ClientError::Refused(message))
@@ -1274,7 +1259,7 @@ mod pending_launch_tests {
         };
         assert!(matches!(
             reconcile_launch(&record(), Ok(outcome)),
-            Ok(Reconciled::Attach(_))
+            Ok(Reconciled::Started)
         ));
     }
 
