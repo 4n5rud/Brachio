@@ -5,7 +5,7 @@ use std::path::Path;
 
 use brachio_git::{
     add_worktree, capture_checkpoint, checkpoint_diff, delete_checkpoints, latest_fork_point,
-    list_checkpoints, restore_checkpoint, AddWorktree, CaptureKind, Checkpoint, Git,
+    list_checkpoints, restore_checkpoint, review_patch, AddWorktree, CaptureKind, Checkpoint, Git,
 };
 
 fn run(git: &Git, args: &[&str]) -> String {
@@ -235,4 +235,32 @@ fn a_task_without_restore_points_cannot_be_forked() {
     let error = latest_fork_point(&git, "task-1").expect_err("no point");
 
     assert!(error.to_string().contains("no restore point"));
+}
+
+#[test]
+fn a_review_patch_holds_what_the_snapshot_adds_over_the_target() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let git = init_repo(dir.path());
+    run(&git, &["checkout", "-q", "-b", "task"]);
+    fs::write(dir.path().join("a.txt"), "reviewed\n").expect("write");
+    fs::write(dir.path().join("new.txt"), "new\n").expect("write");
+    let point = capture(&git, CaptureKind::TurnEnd).expect("point");
+
+    let (patch, cut) = review_patch(&git, &point.commit, "main", 1024 * 1024).expect("patch");
+
+    assert!(!cut);
+    assert!(patch.contains("+reviewed"));
+    assert!(patch.contains("b/new.txt"));
+    assert!(!patch.contains(".gitignore"));
+}
+
+#[test]
+fn a_snapshot_equal_to_the_target_has_an_empty_review_patch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let git = init_repo(dir.path());
+    let head = run(&git, &["rev-parse", "HEAD"]);
+
+    let (patch, _) = review_patch(&git, &head, "main", 1024).expect("patch");
+
+    assert!(patch.is_empty());
 }

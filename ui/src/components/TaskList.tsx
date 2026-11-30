@@ -56,6 +56,8 @@ export function TaskList(props: {
   onDuplicateTask?: (id: string, agent: AgentKind) => void;
   /** Starts a new task from the task's latest restore point. */
   onForkTask?: (id: string) => void;
+  /** Starts a reviewer agent on the task's changes. */
+  onReviewTask?: (id: string, agent: AgentKind) => void;
   /** Tells which tasks are on screen, in order, for the number shortcuts. */
   onVisibleChange?: (ids: string[]) => void;
   /** Saves the project order after a drag or Alt+arrow move. */
@@ -278,6 +280,7 @@ export function TaskList(props: {
                             onCompare={props.onCompareTask && task.repoId ? () => props.onCompareTask?.(task.id) : undefined}
                             duplicateAgents={otherAgents(task)}
                             onDuplicate={props.onDuplicateTask ? (agent) => props.onDuplicateTask?.(task.id, agent) : undefined}
+                            onReview={props.onReviewTask ? (agent) => props.onReviewTask?.(task.id, agent) : undefined}
                             onFork={props.onForkTask ? () => props.onForkTask?.(task.id) : undefined}
                             onArchive={task.worktreePath ? () => props.onArchiveTask?.(task.id) : undefined}
                             comparing={compareSiblings(props.tasks, task).length > 0}

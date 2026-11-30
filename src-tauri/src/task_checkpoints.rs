@@ -266,6 +266,119 @@ pub async fn fork_task(
     create_task(&database, &worktrees, request).await
 }
 
+/// The most of a task's changes a reviewer is handed in its prompt.
+const REVIEW_PATCH_BYTES: usize = 200 * 1024;
+
+/// The prompt of a review task. `template` carries `{title}`, `{task}`, `{commit}`, `{target}` and
+/// `{diff}`, in the language the app shows; `cut_note` is added after a diff that was cut short.
+fn review_prompt(template: &str, cut_note: &str, fields: &ReviewFields<'_>) -> String {
+    let diff = if fields.cut {
+        format!("{}\n{cut_note}", fields.diff.trim_end())
+    } else {
+        fields.diff.trim_end().to_owned()
+    };
+    let values = [
+        ("{commit}", fields.commit),
+        ("{target}", fields.target),
+        ("{title}", fields.title),
+        ("{task}", fields.task.trim()),
+        ("{diff}", diff.as_str()),
+    ];
+    // One pass, so a value that looks like a placeholder is kept as written.
+    let mut out = String::with_capacity(template.len() + diff.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        if let Some((key, value)) = values.iter().find(|(key, _)| rest.starts_with(key)) {
+            out.push_str(value);
+            rest = &rest[key.len()..];
+        } else {
+            out.push('{');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+struct ReviewFields<'a> {
+    title: &'a str,
+    task: &'a str,
+    commit: &'a str,
+    target: &'a str,
+    diff: &'a str,
+    cut: bool,
+}
+
+/// Starts a review of the task's changes: a new task for `agent` at the task's latest restore
+/// point, so it sees the files as they are now, whose prompt holds the original task prompt and
+/// the diff against the project's default branch. The prompt asks it to report comments and not
+/// to change files. The original task is not touched; nothing is applied to it.
+#[tauri::command]
+pub async fn review_task(
+    database: State<'_, Database>,
+    worktrees: State<'_, TaskWorktreeLocks>,
+    task_id: String,
+    agent: AgentKind,
+    title: String,
+    template: String,
+    cut_note: String,
+) -> Result<CreatedTask, String> {
+    let (task, default_branch) = {
+        let connection = database.lock()?;
+        let task = TaskRecord::get(&connection, &task_id).map_err(to_text)?;
+        let repo = RepoRecord::get(&connection, &task.repo_id).map_err(to_text)?;
+        (task, repo.default_branch)
+    };
+    let Some(worktree) = git_worktree(&database, &task_id)? else {
+        return Err("Only an open task in a git project can be reviewed.".to_owned());
+    };
+    let id = task_id.clone();
+    let (point, target, diff, cut) = blocking(move || {
+        let git = Git::new(&worktree);
+        let point = brachio_git::latest_fork_point(&git, &id)?;
+        let target = brachio_git::merge_target(&git, &default_branch).reference;
+        let (diff, cut) =
+            brachio_git::review_patch(&git, &point.commit, &target, REVIEW_PATCH_BYTES)?;
+        Ok((point, target, diff, cut))
+    })
+    .await?;
+    if diff.trim().is_empty() {
+        return Err("The task has no changes against the default branch to review.".to_owned());
+    }
+    let prompt = review_prompt(
+        &template,
+        &cut_note,
+        &ReviewFields {
+            title: &task.title,
+            task: &task.prompt,
+            commit: &point.short,
+            target: target
+                .trim_start_matches("refs/remotes/")
+                .trim_start_matches("refs/heads/"),
+            diff: &diff,
+            cut,
+        },
+    );
+    let request = CreateTaskRequest {
+        repo_id: task.repo_id,
+        parent_task_id: None,
+        title,
+        prompt,
+        agent,
+        account_id: None,
+        base: Some(point.commit),
+        codex_conversation_id: None,
+        compare_group: None,
+        profile: None,
+        max_open_children: None,
+        scheduled: false,
+        after: Vec::new(),
+    };
+    create_task(&database, &worktrees, request).await
+}
+
 /// Puts a restore point on the task's timeline; a failure only loses that line, so it is logged.
 fn record_restore_point(database: &Database, task_id: &str, detail: &str) {
     let Ok(connection) = database.lock() else {
@@ -301,7 +414,7 @@ pub(crate) fn forget_for_task(database: &Database, task_id: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::forked_prompt;
+    use super::{forked_prompt, review_prompt, ReviewFields};
 
     const TEMPLATE: &str = "Forked from {title} at {commit} ({time}).";
 
@@ -332,6 +445,43 @@ mod tests {
         assert_eq!(
             forked_prompt("p", "{title} / {commit}", "{commit}", "abc1234", "t"),
             "p\n\n{commit} / abc1234"
+        );
+    }
+
+    fn fields<'a>(task: &'a str, diff: &'a str, cut: bool) -> ReviewFields<'a> {
+        ReviewFields {
+            title: "Login",
+            task,
+            commit: "abc1234",
+            target: "origin/main",
+            diff,
+            cut,
+        }
+    }
+
+    const REVIEW: &str = "Review {title} at {commit} against {target}.\nTask: {task}\n{diff}";
+
+    #[test]
+    fn a_review_prompt_carries_the_task_and_the_diff() {
+        assert_eq!(
+            review_prompt(REVIEW, "(cut)", &fields("Add login\n", "+a\n", false)),
+            "Review Login at abc1234 against origin/main.\nTask: Add login\n+a"
+        );
+    }
+
+    #[test]
+    fn a_cut_diff_says_so() {
+        assert_eq!(
+            review_prompt("{diff}", "(cut)", &fields("t", "+a\n", true)),
+            "+a\n(cut)"
+        );
+    }
+
+    #[test]
+    fn task_text_that_looks_like_a_placeholder_is_kept_as_written() {
+        assert_eq!(
+            review_prompt("{task}|{diff}", "", &fields("{diff}", "+x", false)),
+            "{diff}|+x"
         );
     }
 }

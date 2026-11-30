@@ -56,6 +56,8 @@ export function TaskRowItem(props: {
   onArchive?: () => void;
   /** Starts a new task from this task's latest restore point; the item is left out when missing. */
   onFork?: () => void;
+  /** Starts a reviewer agent on the task's changes; the items are left out when missing. */
+  onReview?: (agent: AgentKind) => void;
   onError?: (failure: unknown) => void;
 }) {
   const [menu, setMenu] = createSignal<HTMLElement>();
@@ -63,7 +65,7 @@ export function TaskRowItem(props: {
   const [forkable, setForkable] = createSignal<boolean>();
   const openMenu = (anchor: HTMLElement) => {
     setMenu(anchor);
-    if (!props.onFork || !props.task.worktreePath) return;
+    if (!(props.onFork || props.onReview) || !props.task.worktreePath) return;
     setForkable(undefined);
     listCheckpoints(props.task.id).then((points) => setForkable(points.length > 0), () => setForkable(false));
   };
@@ -151,6 +153,16 @@ export function TaskRowItem(props: {
                 onSelect={() => act(() => props.onFork?.())}>
                 {t("taskMenu.fork")}
               </MenuItem>
+            </Show>
+            <Show when={props.onReview && props.task.worktreePath}>
+              <For each={props.duplicateAgents ?? []}>
+                {(agent) => (
+                  <MenuItem disabled={forkable() !== true} title={forkable() === false ? t("taskMenu.forkNone") : undefined}
+                    onSelect={() => act(() => props.onReview?.(agent))}>
+                    {t("taskMenu.review").replace("{agent}", () => AGENT_NAME[agent])}
+                  </MenuItem>
+                )}
+              </For>
             </Show>
             <MenuItem disabled={!props.task.branch}
               onSelect={() => act(async () => { await navigator.clipboard.writeText(props.task.branch ?? ""); pushToast({ tone: "success", message: t("taskMenu.branchCopied") }); })}>

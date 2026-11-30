@@ -92,7 +92,7 @@ import { trackPanelMotion } from "./lib/panel-motion";
 import { clampPanelWidth, loadInspectorWidth, loadSidebarWidth, saveInspectorWidth, saveSidebarWidth } from "./lib/panel-widths";
 import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen } from "./lib/panel-visibility";
 import { statusTone, type AgentState } from "./lib/status";
-import { forkTask as forkTaskFromPoint, recordTurnBoundary, turnActive } from "./lib/checkpoints";
+import { forkTask as forkTaskFromPoint, recordTurnBoundary, reviewTask as reviewTaskChanges, turnActive } from "./lib/checkpoints";
 import { openFileWatch } from "./lib/open-file-watch";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
 import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
@@ -1089,6 +1089,14 @@ export function App() {
       .then(async (record) => { await adoptCreated(record); open(record.id); })
       .catch((failure) => pushToast({ tone: "error", title: t("task.forkFailed"), message: String(failure) }));
   };
+  // Opens a reviewer task that is handed the task's prompt and its changes.
+  const reviewTask = (id: string, agent: AgentKind) => {
+    const task = findTask(id);
+    if (!task?.repoId) return;
+    reviewTaskChanges(id, agent, t("task.reviewTitle").replace("{title}", () => task.title), t("task.reviewPrompt"), t("task.reviewCut"))
+      .then(async (record) => { await adoptCreated(record); open(record.id); })
+      .catch((failure) => pushToast({ tone: "error", title: t("task.reviewFailed"), message: String(failure) }));
+  };
   const reorderProjects = (ids: string[]) => {
     const before = repos();
     setRepos((list) => placeInOrder(list, ids));
@@ -1628,6 +1636,7 @@ export function App() {
           onCompareTask={inTauri ? setComparingTask : undefined}
           onDuplicateTask={inTauri ? duplicateTask : undefined}
           onForkTask={inTauri ? forkTask : undefined}
+          onReviewTask={inTauri ? reviewTask : undefined}
           onVisibleChange={setVisibleTaskIds}
           onReorderProjects={inTauri ? reorderProjects : undefined}
           onReorderTasks={inTauri ? reorderProjectTasks : undefined}
