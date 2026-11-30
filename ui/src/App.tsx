@@ -14,6 +14,11 @@ import { alertSoundKind, playAlertSound } from "./lib/alert-sound";
 import { archiveIfMerged, autoArchiveMergedEnabled, mergedTasksToArchive } from "./lib/auto-archive";
 import { prReport } from "./lib/pr-status-store";
 import { quitConfirmEnabled, runningAgentKeys, setQuitConfirmEnabled } from "./lib/quit-confirm";
+import { confirmQuitUnsaved, unsavedTabs } from "./lib/editor-settings";
+import { registerTabSurface } from "./components/TabSurface";
+
+// The code editor and its dependencies load the first time a file tab is shown.
+registerTabSurface("file", () => import("./components/FileTab").then((module) => module.FileTab));
 import { EmptyRepo } from "./components/EmptyRepo";
 import { Button } from "./components/ui/Button";
 import { EmptyState } from "./components/ui/EmptyState";
@@ -23,6 +28,8 @@ import { clearOsDrop, dropOnTree, hoverOsDrop, overTree as overFilesTree } from 
 import { terminalAt } from "./lib/terminal-drop";
 import { dropIntoDialog } from "./lib/dialog-drop";
 import { openInEditor } from "./lib/editor";
+import { NewNoteHost } from "./components/NewNoteHost";
+import { requestNewNote } from "./lib/notes";
 import { noteRecentFile, recentFiles } from "./lib/recent-files";
 import { revealInTree } from "./lib/file-reveal";
 import { quoteShellPaths } from "./lib/shell-quote";
@@ -43,7 +50,9 @@ import { StatusBar } from "./components/StatusBar";
 import type { SettingsPage } from "./components/settings/SettingsPanel";
 import { TaskList } from "./components/TaskList";
 import { listPinnedTasks, setTaskPinned } from "./lib/task-pins";
-import { detectKeepAwake, holdAwake, keepAwakeEnabled, keepAwakeSupported } from "./lib/keep-awake";
+import {
+  applyKeepAwake, detectKeepAwake, holdAwake, keepAwakeEnabled, keepAwakeSupported, wantsKeepAwake,
+} from "./lib/keep-awake";
 import { TaskView, type DraftTarget } from "./components/TaskView";
 import { TitleBar, type View } from "./components/TitleBar";
 import { loadColorTheme, loadThemeMode, resolveDataTheme, saveColorTheme, saveThemeMode, type ColorTheme, type ThemeMode } from "./lib/theme";
@@ -60,7 +69,7 @@ import { notificationSettings } from "./lib/notification-settings";
 import { blockedFolder, openFolderAccessSettings } from "./lib/folder-access";
 import { adoptCreatedTask } from "./lib/created-task-adoption";
 import { watchCreatedTasks, watchStartedTasksThenSchedule } from "./lib/created-task-events";
-import { keysWithNewMail, MAILBOX_REMINDER, watchMailbox } from "./lib/mailbox";
+import { watchMailbox } from "./lib/mailbox";
 import { registerActions, registerGoToSource } from "./lib/actions";
 import { CuesDialog } from "./components/CuesDialog";
 import { canRunShellCues, cueManagerRepo, closeCueManager, cuesOf, loadCues, openCueManager, registerPromptCueSender, runCue } from "./lib/cues";
@@ -78,10 +87,15 @@ import { RecentTasksSwitcher } from "./components/RecentTasksSwitcher";
 import { firstSwitchIndex, recentTasks, stepSwitchIndex, touchRecent } from "./lib/recent-tasks";
 import { isNewTabShortcut, isNewTaskShortcut, isSettingsShortcut, isShortcutListShortcut, isQuickOpenShortcut, panelToggleShortcut, recentTasksShortcut, taskNumberShortcut, isNextAttentionShortcut, RECENT_TASKS_KEYS, RECENT_TASKS_TERMINAL_KEYS, NEW_TASK_KEYS, SETTINGS_KEYS, SHORTCUT_LIST_KEYS } from "./lib/shortcut";
 import { PanelResizer } from "./components/PanelResizer";
+import { CollapsiblePanel } from "./components/CollapsiblePanel";
+import { trackPanelMotion } from "./lib/panel-motion";
 import { clampPanelWidth, loadInspectorWidth, loadSidebarWidth, saveInspectorWidth, saveSidebarWidth } from "./lib/panel-widths";
 import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen } from "./lib/panel-visibility";
 import { statusTone, type AgentState } from "./lib/status";
-import { recordTurnBoundary, turnActive } from "./lib/checkpoints";
+import { forkTask as forkTaskFromPoint, recordTurnBoundary, reviewTask as reviewTaskChanges, turnActive } from "./lib/checkpoints";
+import { openFileWatch } from "./lib/open-file-watch";
+import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
+import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
 import { CORE_AGENT, shellKind } from "./lib/terminal";
 import { newSetupNonce, setupOutcome, wrapSetupCommands, type SetupOutcome, type SetupResult } from "./lib/setup-signal";
 import { sendShellInput } from "./lib/shell-input";
@@ -131,6 +145,8 @@ export function App() {
   onCleanup(() => narrowQuery.removeEventListener("change", closeWhenNarrow));
   const toggleSidebar = () => setSidebarOpen((open) => { saveSidebarOpen(!open); return !open; });
   const [inspectorWide, setInspectorWide] = createSignal(false);
+  // True while a resizer is dragged; the columns then follow the pointer without the collapse transition.
+  const [resizing, setResizing] = createSignal(false);
   const [windowWidth, setWindowWidth] = createSignal(window.innerWidth);
   const trackWindowWidth = () => setWindowWidth(window.innerWidth);
   window.addEventListener("resize", trackWindowWidth);
@@ -205,6 +221,7 @@ export function App() {
   const [live, setLive] = createSignal<ReadonlyMap<string, ReadonlyMap<string, LiveStatus>>>(new Map());
   const [questions, setQuestions] = createSignal<ApprovalQuestion[]>([]);
   const [secondaryKeys, setSecondaryKeys] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
+  const [mailPromptReady, setMailPromptReady] = createSignal<ReadonlyMap<string, boolean>>(new Map());
   const [mailbox, setMailbox] = createSignal<{ unread: ReadonlyMap<string, number>; revision: number }>({
     unread: new Map(),
     revision: 0,
@@ -230,13 +247,15 @@ export function App() {
       return { ...task, status: report.status, note: report.message ?? undefined, updatedAt: report.at };
     }),
   );
-  const anyAgentWorking = createMemo(() => rows().some((task) => taskGroup(task.status) === "working"));
+  const holdWanted = createMemo(() => wantsKeepAwake({
+    enabled: keepAwakeEnabled(),
+    supported: keepAwakeSupported(),
+    taskStatuses: rows().map((task) => task.status),
+  }));
   createEffect(() => {
     if (!inTauri) return;
-    const on = keepAwakeEnabled() && keepAwakeSupported() && anyAgentWorking();
-    holdAwake(on).catch((failure) => {
-      if (on) pushToast({ tone: "error", title: t("settings.keepAwakeFailed"), message: String(failure) });
-    });
+    void applyKeepAwake(holdWanted(), holdAwake, (failure) =>
+      pushToast({ tone: "error", title: t("settings.keepAwakeFailed"), message: String(failure) }));
   });
   const [view, setView] = createSignal<View>("tasks");
   const [unreadFinish, setUnreadFinishMarks] = createSignal<ReadonlySet<string>>(new Set());
@@ -294,6 +313,12 @@ export function App() {
   onCleanup(registerActions(
     { id: "app.newTask", label: () => t("quickOpen.cmd.newTask"), group: () => t("action.groupApp"), get keys() { return NEW_TASK_KEYS(); },
       run: () => { openNewTask(); } },
+    { id: "app.newNote", label: () => t("markdown.newNote"), group: () => t("action.groupApp"),
+      available: () => inTauri && !!selected()?.worktreePath,
+      run: () => { const task = selected(); if (task?.worktreePath) requestNewNote({ taskId: task.id }); } },
+    { id: "task.fork", label: () => t("taskMenu.fork"), group: () => t("action.groupTask"),
+      available: () => inTauri && !!selected()?.worktreePath,
+      run: () => { const task = selected(); if (task) forkTask(task.id); } },
     { id: "app.settings", label: () => t("quickOpen.cmd.settings"), group: () => t("action.groupApp"), get keys() { return SETTINGS_KEYS(); },
       run: () => { setWorkspacePanel("settings"); } },
     { id: "app.archived", label: () => t("quickOpen.cmd.archived"), group: () => t("action.groupApp"),
@@ -574,7 +599,7 @@ export function App() {
     if (inTauri && prompt) recordTaskActivity(taskId, "prompt_sent", "first", Date.now()).catch(report);
     return prompt;
   };
-  const draftComment = async (id: string, text: string, reminderFor?: string) => {
+  const draftComment = async (id: string, text: string) => {
     const task = selected();
     const getTarget = draftTargets.get(id);
     const target = getTarget?.();
@@ -588,7 +613,6 @@ export function App() {
       const current = getTarget();
       return selected()?.id === id && draftTargets.get(id) === getTarget
         && current?.key === target.key && current.prepare === target.prepare
-        && (!reminderFor || target.key === reminderFor && unreadForTab(reminderFor) > 0)
         && activeAgentKey(id, target.key)
         && !questions().some((question) => question.key === target.key);
     };
@@ -628,41 +652,40 @@ export function App() {
     return inserted;
   };
 
-  // Codex has no hook that can announce mail, so the notice is typed into its input, never submitted.
-  const noticeCodexMail = async (key: string) => {
-    const id = taskIdOf(key);
-    const target = draftTargets.get(id)?.();
-    if (selected()?.id !== id || target?.key !== key || target.agent !== AGENT_NAME.codex) return;
-    if (!activeAgentKey(id, key) || questions().some((question) => question.key === key)) return;
-    const prepared = target.prepare(pasteText(MAILBOX_REMINDER));
-    if (prepared && !prepared.userTyped) await prepared.insert();
-  };
-
-  // The backend refuses while any task, archived or not, is left; the words say which kind.
+  // Removing a project takes its tasks, archived ones too, out of the list and stops their
+  // terminals. Worktree folders and branches stay on disk.
   const removeProject = async (id: string) => {
     const repo = repos().find((item) => item.id === id);
     if (!repo) return;
     const name = repo.name;
-    if (tasks().some((task) => task.repoId === id)) {
-      pushToast({ tone: "error", message: t("project.removeHasTasks").replace("{name}", () => name) });
-      return;
-    }
+    const ownedIds = [...tasks(), ...archived()].filter((task) => task.repoId === id).map((task) => task.id);
+    const owned = ownedIds.length;
     const agreed = await confirmDialog({
       title: t("project.removeTitle").replace("{name}", () => name),
-      body: t("project.removeBody"),
+      body: owned === 0 ? t("project.removeBody") : t("project.removeWithTasksBody").replace("{count}", String(owned)),
       confirmLabel: t("project.remove"),
     });
     if (!agreed) return;
     try {
       await removeRepo(id);
-      setRepos((list) => list.filter((item) => item.id !== id));
     } catch (failure) {
       const text = String(failure);
       pushToast({
         tone: "error",
-        message: text.includes("still has") ? t("project.removeHasArchived").replace("{name}", () => name) : `${t("project.removeFailed")} ${text}`,
+        message: text.includes("waited on elsewhere:") ? t("project.removeWaitedOn").replace("{name}", () => name) : `${t("project.removeFailed")} ${text}`,
       });
+      return;
     }
+    // The project's tasks are gone for good, so their queued prompts go too.
+    for (const taskId of ownedIds) {
+      clearTaskQueues(taskId);
+      clearTaskPrFeedback(taskId);
+    }
+    batch(() => {
+      for (const task of tasks().filter((item) => item.repoId === id)) hideArchived(task);
+      setArchived((items) => items.filter((item) => item.repoId !== id));
+      setRepos((list) => list.filter((item) => item.id !== id));
+    });
   };
 
   const reportDraftProblem = () => {
@@ -727,6 +750,7 @@ export function App() {
     const taskActive = () => [...(live().get(taskId)?.values() ?? [])].some((report) => turnActive(report.status));
     const wasActive = taskActive();
     setLive((map) => new Map(map).set(taskId, new Map(map.get(taskId)).set(sessionKey, { status, message, at })));
+    if (inTauri) openFileWatch.recheck(taskId);
     if (inTauri && wasActive !== taskActive()) void recordTurnBoundary(taskId, taskActive());
     if (inTauri && previous.state !== status.state && TIMELINE_STATES.has(status.state)) {
       recordTaskActivity(taskId, "agent_status", status.state, at).catch(report);
@@ -743,6 +767,12 @@ export function App() {
   };
   /** Quits, asking first when agents are running. The runtime keeps hosted terminals across a quit. */
   const requestQuit = async () => {
+    const goAhead = await confirmQuitUnsaved((count) => confirmDialog({
+      title: t("quit.unsavedTitle"),
+      body: t("quit.unsavedBody").replace("{count}", String(count)),
+      confirmLabel: t("quit.unsavedConfirm"),
+    }));
+    if (!goAhead) return;
     const keys = runningAgentKeys(live());
     if (!quitConfirmEnabled() || keys.length === 0) {
       await invoke("app_quit", { stop: [] });
@@ -936,6 +966,7 @@ export function App() {
       codexConversationId: input.codexConversationId ?? null,
       compareGroup: compareGroup ?? null,
       profile: input.profile ?? null,
+      accountId: agent === input.agent ? input.accountId ?? null : null,
     }, input.requestId && `${input.requestId}:${agent}`);
     createdThisRun.add(record.id);
     const setupCopyError = record.setupCopyError;
@@ -1049,6 +1080,22 @@ export function App() {
     createOne(task.repoId, { prompt: task.prompt, title, agent, base: "" }, agent)
       .then((record) => open(record.id))
       .catch(report);
+  };
+  // Opens a new task that starts at the task's latest restore point, with the original prompt.
+  const forkTask = (id: string) => {
+    const task = findTask(id);
+    if (!task?.repoId) return;
+    forkTaskFromPoint(id, t("task.forkTitle").replace("{title}", () => task.title), t("task.forkHandoff"))
+      .then(async (record) => { await adoptCreated(record); open(record.id); })
+      .catch((failure) => pushToast({ tone: "error", title: t("task.forkFailed"), message: String(failure) }));
+  };
+  // Opens a reviewer task that is handed the task's prompt and its changes.
+  const reviewTask = (id: string, agent: AgentKind) => {
+    const task = findTask(id);
+    if (!task?.repoId) return;
+    reviewTaskChanges(id, agent, t("task.reviewTitle").replace("{title}", () => task.title), t("task.reviewPrompt"), t("task.reviewCut"))
+      .then(async (record) => { await adoptCreated(record); open(record.id); })
+      .catch((failure) => pushToast({ tone: "error", title: t("task.reviewFailed"), message: String(failure) }));
   };
   const reorderProjects = (ids: string[]) => {
     const before = repos();
@@ -1191,7 +1238,16 @@ export function App() {
   };
 
   // Shows what would be lost, and deletes the worktree and branch only after the user agrees.
+  // Queued prompts go with a task deleted for good, and only once the deletion went through.
   const deleteArchived = async (task: TaskRow) => {
+    await clearQueuesAfter(() => deleteArchivedTask(task), () => {
+      clearTaskQueues(task.id);
+      clearTaskPrFeedback(task.id);
+    });
+  };
+  /** True when the task was deleted; false when it was refused or cancelled. */
+  const deleteArchivedTask = async (task: TaskRow): Promise<boolean> => {
+    const queued = taskQueuedCount(task.id);
     const folderProject = repos().find((item) => item.id === task.repoId)?.isGit === false;
     const loss = await previewTaskDeletion(task.id);
     const block = deleteBlock(loss);
@@ -1205,13 +1261,14 @@ export function App() {
         blocked: true,
         tone: "danger",
       });
-      return;
+      return false;
     }
     // A folder is the user's own: only the task's entry goes, never the folder.
     const agreed = await confirmDialog(folderProject
       ? {
           title: t("task.deleteFolderTitle"),
           body: t("task.deleteFolderBody").replace("{path}", () => task.worktreePath ?? ""),
+          loss: queued > 0 ? [{ label: t("task.lossQueuedPrompts"), count: queued }] : undefined,
           confirmLabel: t("task.deleteConfirm"),
           tone: "danger",
         }
@@ -1229,12 +1286,13 @@ export function App() {
               plain: true,
             },
             { label: t("task.lossTerminals"), count: loss.runningTerminals },
+            ...(queued > 0 ? [{ label: t("task.lossQueuedPrompts"), count: queued }] : []),
           ],
           note: loss.ignoredEntries > 0 ? t("task.deleteIgnoredNote") : undefined,
           confirmLabel: t("task.deleteConfirm"),
           tone: "danger",
         });
-    if (!agreed) return;
+    if (!agreed) return false;
     for (;;) {
       try {
         await deleteTask(task.id, loss.fingerprint);
@@ -1243,8 +1301,7 @@ export function App() {
         const message = String(failure);
         if (message.includes("task changed:")) {
           report(message.replace(/^.*task changed:\s*/u, ""));
-          await deleteArchived(task);
-          return;
+          return deleteArchivedTask(task);
         }
         const busy = /file in use: (.*)$/u.exec(message);
         if (!await confirmDialog({
@@ -1255,10 +1312,11 @@ export function App() {
           body: busy ? t("task.deleteFileInUseBody") : t("task.deleteFailedBody"),
           confirmLabel: t("task.tryAgain"),
           tone: "danger",
-        })) return;
+        })) return false;
       }
     }
     setArchived((items) => items.filter((item) => item.id !== task.id));
+    return true;
   };
 
   const canCreate = () => inTauri && repo() !== undefined;
@@ -1305,11 +1363,13 @@ export function App() {
       void watchWindowState().then((stop) => { stopWindowWatch = stop; }, () => {});
       onCleanup(() => stopWindowWatch?.());
       detectKeepAwake();
+      const promptListener = listen<[string, boolean]>("mailbox://prompt", ({ payload: [key, ready] }) => {
+        setMailPromptReady((states) => new Map(states).set(key, ready));
+      });
+      onCleanup(() => { void promptListener.then((unlisten) => unlisten(), report); });
       onCleanup(watchMailbox((unread) => {
         const previous = mailbox();
         setMailbox({ unread, revision: previous.revision + 1 });
-        if (previous.revision === 0) return;
-        for (const key of keysWithNewMail(previous.unread, unread)) void noticeCodexMail(key).catch(report);
       }));
       onCleanup(watchCreatedTasks((record) => void adoptCreated(record).catch(report)));
       onCleanup(watchStartedTasksThenSchedule((record) => void adoptCreated(record, true).catch(report)));
@@ -1327,7 +1387,8 @@ export function App() {
       const quitListener = listen("quit-requested", () => void requestQuit().catch(report));
       onCleanup(() => { void quitListener.then((unlisten) => unlisten(), () => {}); });
       const closeListener = getCurrentWindow().onCloseRequested(async (event) => {
-        if (!quitConfirmEnabled() || runningAgentKeys(live()).length === 0) return;
+        const asks = unsavedTabs().size > 0 || (quitConfirmEnabled() && runningAgentKeys(live()).length > 0);
+        if (!asks) return;
         event.preventDefault();
         await requestQuit();
       });
@@ -1544,19 +1605,20 @@ export function App() {
           <Board tasks={rows()} repos={repos()} now={now()} onOpen={open} />
         </main>
       </Show>
-      <main class="layout" style={panelWidthStyle()} classList={{
+      <main class="layout" ref={(layout) => onCleanup(trackPanelMotion(layout))} style={panelWidthStyle()} classList={{
         "layout-no-inspector": !selected() || !inspectorOpen(),
         "layout-inspector-wide": inspectorWide() && inspectorWidth() === undefined && !!selected() && inspectorOpen(),
         "layout-no-sidebar": !sidebarOpen(),
+        "layout-resizing": resizing(),
         "view-hidden": view() !== "tasks",
       }}>
         <Show when={sidebarOpen() && view() === "tasks"}>
-          <PanelResizer panel="sidebar" onResize={(width) => resizePanel("sidebar", width)} onCommit={commitPanelWidths} />
+          <PanelResizer panel="sidebar" onResize={(width) => resizePanel("sidebar", width)} onCommit={commitPanelWidths} onDragChange={setResizing} />
         </Show>
         <Show when={!!selected() && inspectorOpen() && view() === "tasks"}>
-          <PanelResizer panel="inspector" onResize={(width) => resizePanel("inspector", width)} onCommit={commitPanelWidths} />
+          <PanelResizer panel="inspector" onResize={(width) => resizePanel("inspector", width)} onCommit={commitPanelWidths} onDragChange={setResizing} />
         </Show>
-        <Show when={sidebarOpen()}>
+        <CollapsiblePanel side="sidebar" open={sidebarOpen()}>
         <TaskList
           tasks={rows()}
           repos={repos()}
@@ -1573,6 +1635,8 @@ export function App() {
           onRenameTask={inTauri ? setRenamingTask : undefined}
           onCompareTask={inTauri ? setComparingTask : undefined}
           onDuplicateTask={inTauri ? duplicateTask : undefined}
+          onForkTask={inTauri ? forkTask : undefined}
+          onReviewTask={inTauri ? reviewTask : undefined}
           onVisibleChange={setVisibleTaskIds}
           onReorderProjects={inTauri ? reorderProjects : undefined}
           onReorderTasks={inTauri ? reorderProjectTasks : undefined}
@@ -1587,7 +1651,7 @@ export function App() {
           finishedUnread={(id) => unreadFinish().has(id)}
           now={now()}
         />
-        </Show>
+        </CollapsiblePanel>
         <Show when={heldHere() ? selected() : undefined}>
           {(task) => (
             <main class="task-view task-held">
@@ -1601,6 +1665,7 @@ export function App() {
           {(task) => (
             <TaskView
               task={task()}
+              onAgentSettings={() => openSettings("agents")}
               visible={view() === "tasks" && !!selected()}
               theme={dataTheme()}
               openIds={openIds()}
@@ -1636,19 +1701,17 @@ export function App() {
               registerDraftTarget={registerDraftTarget}
               unreadForTab={inTauri ? unreadForTab : undefined}
               mailboxRevision={mailbox().revision}
+              onReview={inTauri ? (agent) => reviewTask(task().id, agent) : undefined}
+              mailPromptReady={(id, key) => mailPromptReady().get(key) ?? live().get(id)?.get(key)?.status.state === "idle"}
               filesOver={filesOverTerminal()}
               onReportProblem={inTauri ? (message) => setIssueReport(message) : undefined}
-              onMailboxReminder={(key) => {
-                void draftComment(task().id, MAILBOX_REMINDER, key)
-                  .then((inserted) => { if (!inserted) reportDraftProblem(); })
-                  .catch(report);
-              }}
             />
           )}
         </Show>
-        <Show when={selected()} fallback={noTask()}>
-          {(task) => (
-            <Show when={inspectorOpen()}>
+        <Show when={!selected()}>{noTask()}</Show>
+        <CollapsiblePanel side="inspector" open={!!selected() && inspectorOpen()}>
+          <Show when={selected()}>
+            {(task) => (
               <Inspector
                 task={task()}
                 isGit={repos().find((item) => item.id === task().repoId)?.isGit !== false}
@@ -1657,9 +1720,9 @@ export function App() {
                 onDiffTotals={recordDiffTotals}
                 onWide={setInspectorWide}
               />
-            </Show>
-          )}
-        </Show>
+            )}
+          </Show>
+        </CollapsiblePanel>
       </main>
       <Show when={folderOverWindow()}><DropVeil /></Show>
       <StatusBar tokenRows={tokenRows()} sessions={inTauri ? openIds().length : tasks().length} onAgentSettings={() => openSettings("agents")}
@@ -1765,6 +1828,7 @@ export function App() {
           />
         )}
       </Show>
+      <NewNoteHost />
       <ConfirmHost />
       <QuitConfirmHost />
       <SystemCheckHost />

@@ -17,12 +17,19 @@ export function IconTabs<T extends string>(props: {
   label?: string;
 }) {
   let list!: HTMLDivElement;
+  let indicator!: HTMLSpanElement;
   createEffect(() => {
     props.value;
-    list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const selected = list.querySelector<HTMLElement>('[aria-selected="true"]');
+    selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (!selected) return;
+    // Every tab has the same width, so the underline only needs to move; it slides after the first placement.
+    indicator.style.transform = `translateX(${selected.offsetLeft}px)`;
+    requestAnimationFrame(() => indicator.setAttribute("data-ready", ""));
   });
   return (
     <div ref={list} class="icon-tabs" role="tablist" aria-label={props.label}>
+      <span ref={indicator} class="icon-tabs-indicator" aria-hidden="true" />
       <For each={props.tabs}>{(tab) => (
         <button type="button" role="tab" title={tab.label} aria-label={tab.label}
           aria-selected={props.value === tab.value} onClick={() => props.onChange(tab.value)}>

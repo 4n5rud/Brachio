@@ -62,6 +62,22 @@ pub struct SendMail {
 pub enum MailRequest {
     /// Send a message.
     Send(SendMail),
+    /// Report whether a Claude Code lifecycle hook is at a prompt boundary.
+    PromptReady {
+        /// The terminal reporting its state.
+        key: String,
+        /// Whether the prompt can take another turn.
+        ready: bool,
+    },
+    /// The `PreToolUse` hook refused a tool call, so the app can note it in the task's Activity.
+    ToolBlocked {
+        /// The terminal the agent runs in.
+        key: String,
+        /// The tool that was refused, such as `Read`.
+        tool: String,
+        /// Why, in words for a person.
+        reason: String,
+    },
     /// Take the oldest unread messages, or only look at them with `peek`.
     Check {
         /// The asking terminal.
@@ -214,6 +230,10 @@ pub struct ReportedChild {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum MailResponse {
+    /// A prompt readiness notification was accepted.
+    PromptReady,
+    /// A refused tool call was noted.
+    ToolBlocked,
     /// A message was stored.
     Sent {
         /// Its identifier.

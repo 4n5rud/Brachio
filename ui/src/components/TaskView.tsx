@@ -17,7 +17,7 @@ import { Icon } from "./Icon";
 import { ShellIcon } from "./BrandIcon";
 import { MailboxBadge } from "./MailboxBadge";
 import { ApprovalBar } from "./ApprovalBar";
-import { MailboxInbox } from "./MailboxInbox";
+import { TaskAccountLabel } from "./TaskAccountLabel";
 import { TaskHeader } from "./TaskHeader";
 import { StatusGlyph } from "./ui/StatusBadge";
 import { Notice } from "./ui/Notice";
@@ -35,20 +35,34 @@ import { installedShells, loadShells } from "../lib/shells";
 import { loadRecentSpec, saveRecentSpec, sameSpec, tabKey, tabLabels, type TabSpec,
   type TaskTab } from "../lib/task-tabs";
 import { agentOfKind, agentOfTab, hasTerminal, isAgentTab, isTabKind, type AgentTabKind } from "../lib/tab-kinds";
-import { TabSurfacePlaceholder } from "./TabSurface";
+import { TabContentHost } from "./TabSurface";
+import { forgetTabState, isContentKind, planContentOpen, tabToEvict } from "../lib/tab-content";
+import { markUnsaved } from "../lib/editor-settings";
+import { confirmDialog } from "./ui/ConfirmDialog";
 import { RenameDialog } from "./RenameDialog";
 import { HandoffSummaryDialog } from "./HandoffSummaryDialog";
+import { ReviewCommentsDialog } from "./ReviewCommentsDialog";
+import { ReviewMenuButton } from "./ReviewMenuButton";
+import { listReviewComments } from "../lib/review-comments";
 import { createReorder, placeInOrder } from "../lib/drag-reorder";
 import "./ui/Reorder.css";
-import { onNewTabRequest } from "../lib/tab-request";
+import { onContentTabRequest, onNewTabRequest, type ContentTabRequest } from "../lib/tab-request";
 import { registerGoToSource } from "../lib/actions";
 import { CueMenu } from "./CueMenu";
 import { PromptQueue } from "./PromptQueue";
-import { SEND_SETTLE_MS, autoSendOn, queueAction, queuedPrompts, removeQueuedPrompt, steerBlock } from "../lib/prompt-queue";
+import {
+  SEND_SETTLE_MS, autoSendOn, clearTabQueue, queueAction, queuedPrompts, removeQueuedPrompt, steerBlock,
+} from "../lib/prompt-queue";
 import { isMac } from "../lib/shortcut";
-import { clearSelectionRequest, fencedSelection, selectionRequest } from "../lib/selection-send";
+import { clearSelectionRequest, fencedSelection, selectionRequest, type SelectionRequest } from "../lib/selection-send";
 import { pushToast } from "../lib/toasts";
 import { recordTaskActivity } from "../lib/task-activity";
+import { prReport } from "../lib/pr-status-store";
+import { feedbackItemsOf, loadFeedback, type FeedbackItem } from "../lib/pr-feedback";
+import {
+  autoFeedbackBlock, composeFeedback, markFeedbackSeen, newFeedback, prAutoFeedbackOn, prFeedbackBaselined, recordFeedbackSent,
+  sentFeedbackIds, summaryDetail,
+} from "../lib/pr-auto-feedback";
 import type { AgentKind } from "../lib/agent-catalog";
 import { tokenUsage } from "../lib/token-usage";
 import { NEW_TAB_KEYS } from "../lib/shortcut";
@@ -96,7 +110,10 @@ export function TaskView(props: {
   hasSetupInput?: (taskId: string) => boolean;
   takeSetupInput?: (taskId: string) => string | undefined;
   onArchive?: () => void;
+  onAgentSettings?: () => void;
   onDraftOriginal?: (text: string) => Promise<boolean>;
+  /** Starts a reviewer agent on this task's changes; the header button is left out when missing. */
+  onReview?: (agent: AgentKind) => void;
   /** Files and images chosen in the picker; they go into the agent input as a draft. */
   onAttachPaths?: (paths: string[]) => Promise<boolean>;
   onAttachPastedImage?: (image: Blob) => Promise<boolean>;
@@ -114,14 +131,19 @@ export function TaskView(props: {
   registerDraftTarget: (taskId: string, target: () => DraftTarget | undefined) => () => void;
   unreadForTab?: (key: string | undefined) => number;
   mailboxRevision: number;
-  onMailboxReminder?: (tabKey: string) => void;
+  mailPromptReady?: (id: string, key: string) => boolean;
   /** Files are being dragged over the terminal. */
   filesOver?: boolean;
   /** Opens the problem report with the error text. */
   onReportProblem?: (message: string) => void;
 }) {
-  const [inboxTab, setInboxTab] = createSignal<string>();
   const [handingOver, setHandingOver] = createSignal(false);
+  const [choosingReview, setChoosingReview] = createSignal(false);
+  /** The comments a review task waits to have the person pick from; refreshed when mailbox state changes. */
+  const [pendingReview, { refetch: refetchReview }] = createResource(
+    () => ("__TAURI_INTERNALS__" in window ? [props.task.id, props.mailboxRevision] as const : undefined),
+    ([taskId]) => listReviewComments(taskId).catch(() => null),
+  );
   const [workerPreamble] = createResource(
     () => (props.task.parentTaskId ? props.task.id : undefined),
     (taskId) => invoke<string | null>("task_worker_preamble", { taskId }).catch(() => null),
@@ -148,7 +170,7 @@ export function TaskView(props: {
     const legacy = Object.fromEntries(loadSecondaryAgents());
     void invoke<Record<string, TaskTab[]>>("task_open_tabs", { legacy }).then((stored) => {
       if (disposed) return;
-      // A kind this window does not draw yet (a browser or file tab) is left out rather than breaking the bar.
+      // A kind this build does not know is left out rather than breaking the bar.
       const tabs = Object.fromEntries(Object.entries(stored).map(([id, list]) => [id, list.filter((tab) => isTabKind(tab.kind))]));
       for (const list of Object.values(tabs)) for (const tab of list) restoredTabs.add(tab.id);
       setTabsByTask(new Map(Object.entries(tabs)));
@@ -158,6 +180,36 @@ export function TaskView(props: {
   const [selectedSecondary, setSelectedSecondary] =
     createSignal<ReadonlyMap<string, string>>(loadSelectedSecondaryAgents());
   const tabsOf = (id: string): readonly TaskTab[] => tabsByTask().get(id) ?? [];
+  // When each tab was last shown in this run, so the tab limit closes the one left longest.
+  const lastUsed = new Map<string, number>();
+  let useClock = 0;
+  // Content tabs whose view reported edits that closing would lose.
+  const [dirtyTabs, setDirtyTabs] = createSignal<ReadonlySet<string>>(new Set());
+  const setTabDirty = (tabId: string, dirty: boolean) => setDirtyTabs((current) => {
+    if (current.has(tabId) === dirty) return current;
+    const next = new Set(current);
+    if (dirty) next.add(tabId); else next.delete(tabId);
+    return next;
+  });
+  // Each task's temporary file tab: a single click opened it and the next single click replaces it.
+  // Only this run knows it; a tab restored at start is always kept.
+  const [temporaryTabs, setTemporaryTabs] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const isTemporary = (id: string, tab: TaskTab) => temporaryTabs().get(id) === tab.id;
+  const setTemporary = (id: string, tabId: string | undefined) => setTemporaryTabs((current) => {
+    if (current.get(id) === tabId) return current;
+    const next = new Map(current);
+    if (tabId) next.set(id, tabId); else next.delete(id);
+    return next;
+  });
+  /** A double click or an edit keeps a temporary tab. */
+  const keepTab = (id: string, tab: TaskTab) => {
+    if (isTemporary(id, tab)) setTemporary(id, undefined);
+  };
+  const onContentDirty = (id: string, tab: TaskTab, dirty: boolean) => {
+    setTabDirty(tab.id, dirty);
+    markUnsaved(tabKey(id, tab), dirty);
+    if (dirty) keepTab(id, tab);
+  };
   const selectedTab = (id: string): TaskTab | undefined => {
     const wanted = selectedSecondary().get(id);
     return tabsOf(id).find((tab) => tab.id === wanted);
@@ -187,6 +239,7 @@ export function TaskView(props: {
       [id, list.filter(isAgentTab).map((tab) => tabKey(id, tab))])));
   });
   const selectTab = (id: string, tab: TaskTab | undefined) => {
+    if (tab) lastUsed.set(tab.id, ++useClock);
     setSelectedSecondary((current) => {
       const next = new Map(current);
       if (tab) next.set(id, tab.id);
@@ -200,28 +253,39 @@ export function TaskView(props: {
     const first = agentTabs(id)[0];
     selectTab(id, extra ? first : undefined);
   };
-  const openTab = async (spec: TabSpec) => {
+  const openTab = async (spec: TabSpec, target?: string): Promise<TaskTab | undefined> => {
     const id = props.task.id;
-    if (!tabsReady() || tabsSaving()) return;
-    const tab: TaskTab = { id: crypto.randomUUID(), kind: spec.kind, shell: spec.shell };
+    if (!tabsReady() || tabsSaving()) return undefined;
+    const tabId = crypto.randomUUID();
     setTabsSaving(true);
     setTabError("");
     try {
-      await invoke("task_add_tab", { taskId: id, tabId: tab.id, kind: tab.kind, shell: tab.shell });
-      if (disposed) return;
+      // The target is kept as the backend stored it, so a later lookup and a restart agree.
+      const stored = await invoke<string | null>("task_add_tab",
+        { taskId: id, tabId, kind: spec.kind, shell: spec.shell, target: target ?? null });
+      if (disposed) return undefined;
+      const tab: TaskTab = { id: tabId, kind: spec.kind, shell: spec.shell, target: stored ?? null };
       setTabsByTask((current) => new Map(current).set(id, [...tabsOf(id), tab]));
-      setRecentSpec(spec);
-      saveRecentSpec(spec);
+      // The shortcut reopens a terminal kind; a file or page is always opened from where it is listed.
+      if (!isContentKind(spec.kind)) {
+        setRecentSpec(spec);
+        saveRecentSpec(spec);
+      }
       selectTab(id, tab);
+      return tab;
     } catch (failure) {
       setTabError(String(failure));
+      return undefined;
     } finally {
       setTabsSaving(false);
     }
   };
-  const closeTab = async (tab: TaskTab) => {
+  const closeTab = async (tab: TaskTab, asked = false) => {
     const id = props.task.id;
     if (!tabsReady() || tabsSaving()) return;
+    if (!asked && dirtyTabs().has(tab.id) && !(await confirmUnsaved(tab))) return;
+    const queued = queuedPrompts(tabKey(id, tab)).length;
+    if (!asked && queued > 0 && !(await confirmQueued(tab, queued))) return;
     if (tabsOf(id).length === 1 && props.confirmCloseLastTab && !(await props.confirmCloseLastTab(id))) return;
     setTabsSaving(true);
     setTabError("");
@@ -230,6 +294,13 @@ export function TaskView(props: {
       if (disposed) return;
       const wasSelected = isTabSelected(id, tab);
       setTabsByTask((current) => new Map(current).set(id, tabsOf(id).filter((other) => other.id !== tab.id)));
+      forgetTabState(tabKey(id, tab));
+      // Only once the tab is really gone: a refused close keeps its queued prompts.
+      clearTabQueue(tabKey(id, tab));
+      setTabDirty(tab.id, false);
+      markUnsaved(tabKey(id, tab), false);
+      if (isTemporary(id, tab)) setTemporary(id, undefined);
+      lastUsed.delete(tab.id);
       props.onSecondaryClosed?.(id, tabKey(id, tab));
       if (wasSelected) selectTab(id, undefined);
     } catch (failure) {
@@ -238,6 +309,97 @@ export function TaskView(props: {
       setTabsSaving(false);
     }
   };
+  const confirmUnsaved = (tab: TaskTab) => confirmDialog({
+    title: t("tab.unsavedTitle").replace("{name}", () => labels().get(tab.id) ?? ""),
+    body: t("tab.unsavedBody"),
+    confirmLabel: t("tab.unsavedClose"),
+    cancelLabel: t("tab.unsavedKeep"),
+  });
+  const reorderTabs = (ids: readonly string[]) => {
+    const id = props.task.id;
+    const before = tabsOf(id);
+    setTabsByTask((current) => new Map(current).set(id, placeInOrder(before, ids)));
+    invoke("task_reorder_tabs", { taskId: id, tabIds: ids }).catch((failure) => {
+      setTabsByTask((current) => new Map(current).set(id, before));
+      setTabError(String(failure));
+    });
+  };
+  const confirmQueued = (tab: TaskTab, count: number) => confirmDialog({
+    title: t("tab.queuedTitle").replace("{name}", () => labels().get(tab.id) ?? ""),
+    body: t("tab.queuedBody"),
+    loss: [{ label: t("task.lossQueuedPrompts"), count }],
+    confirmLabel: t("tab.queuedClose"),
+    cancelLabel: t("tab.unsavedKeep"),
+    tone: "danger",
+  });
+  // Shows a file or page in a tab: the tab that already shows it, else a new one. At the limit the
+  // tab left longest closes first, after asking when it has unsaved edits. The target is checked
+  // and written the stored way before anything closes, so a refused one costs no tab.
+  const openContent = async (request: ContentTabRequest) => {
+    const id = props.task.id;
+    const stillHere = () => !disposed && props.task.id === id && tabsReady() && !tabsSaving();
+    if (request.taskId !== id || !props.task.worktreePath || !stillHere()) return;
+    let target: string;
+    try {
+      target = await invoke<string>("task_tab_target", { kind: request.kind, target: request.target });
+    } catch (failure) {
+      setTabError(String(failure));
+      return;
+    }
+    if (!stillHere()) return;
+    const temporary = request.temporary === true;
+    const plan = planContentOpen(tabsOf(id), request.kind, target,
+      { temporary, temporaryId: temporaryTabs().get(id), dirty: dirtyTabs() });
+    if (plan.action === "select") {
+      selectTab(id, plan.tab);
+      if (plan.keep) keepTab(id, plan.tab);
+      return;
+    }
+    if (plan.action === "replace") {
+      // The new tab takes the replaced one's place in the strip.
+      const at = tabsOf(id).findIndex((tab) => tab.id === plan.tab.id);
+      await closeTab(plan.tab, true);
+      if (!stillHere() || tabsOf(id).some((tab) => tab.id === plan.tab.id)) return;
+      const opened = await openTab({ kind: request.kind, shell: null }, target);
+      if (!opened) return;
+      setTemporary(id, opened.id);
+      const ids = tabsOf(id).map((tab) => tab.id).filter((tabId) => tabId !== opened.id);
+      ids.splice(Math.min(at, ids.length), 0, opened.id);
+      if (ids.some((tabId, index) => tabsOf(id)[index]?.id !== tabId)) reorderTabs(ids);
+      return;
+    }
+    // Restored tabs can be over the limit, so close until there is room.
+    for (;;) {
+      const evict = tabToEvict(tabsOf(id), request.kind, lastUsed, selectedTab(id)?.id);
+      if (!evict) break;
+      if (dirtyTabs().has(evict.id) && !(await confirmUnsaved(evict))) return;
+      if (!stillHere()) return;
+      await closeTab(evict, true);
+      if (!stillHere() || tabsOf(id).some((tab) => tab.id === evict.id)) return;
+    }
+    const opened = await openTab({ kind: request.kind, shell: null }, target);
+    if (opened && temporary) setTemporary(id, opened.id);
+  };
+  // One request at a time; the latest one that arrives meanwhile runs next, so the double click
+  // that follows a single click still keeps the tab the single click is opening.
+  let contentBusy = false;
+  let queuedContent: ContentTabRequest | undefined;
+  const requestContent = async (request: ContentTabRequest) => {
+    if (contentBusy) {
+      queuedContent = request;
+      return;
+    }
+    contentBusy = true;
+    try {
+      await openContent(request);
+    } finally {
+      contentBusy = false;
+    }
+    const next = queuedContent;
+    queuedContent = undefined;
+    if (next && !disposed) await requestContent(next);
+  };
+  onCleanup(onContentTabRequest((request) => void requestContent(request)));
   const [tabActions, setTabActions] = createSignal<{ anchor: HTMLElement; tab: TaskTab }>();
   const [renamingTab, setRenamingTab] = createSignal<TaskTab>();
   const renameTab = (tab: TaskTab, name: string) => {
@@ -263,15 +425,7 @@ export function TaskView(props: {
     container: () => tabRow,
     scroller: () => tabRow,
     label: (tabId) => labels().get(tabId) ?? "",
-    onReorder: (ids) => {
-      const id = props.task.id;
-      const before = tabsOf(id);
-      setTabsByTask((current) => new Map(current).set(id, placeInOrder(before, ids)));
-      invoke("task_reorder_tabs", { taskId: id, tabIds: ids }).catch((failure) => {
-        setTabsByTask((current) => new Map(current).set(id, before));
-        setTabError(String(failure));
-      });
-    },
+    onReorder: (ids) => reorderTabs(ids),
   });
   const quickSpec = (): TabSpec => recentSpec() ?? { kind: "shell", shell: null };
   onCleanup(onNewTabRequest((id) => {
@@ -310,12 +464,13 @@ export function TaskView(props: {
     }
     return targets.filter((target) => target.key !== sourceKey);
   };
-  const sendSelection = async (key: string, text: string) => {
+  const sendSelection = async (key: string, picked: SelectionRequest) => {
     selectKey(key);
     // The destination tab becomes active first; a hidden terminal refuses input.
     await new Promise((resolve) => setTimeout(resolve, 80));
-    const writer = key === terminalKey(props.task.id, "agent") ? primaryWriters.get(props.task.id) : secondaryWriters.get(key);
-    const prepared = writer?.(fencedSelection(text));
+    if (props.task.id !== picked.taskId || activeAgentTab() !== key) return;
+    const writer = key === terminalKey(picked.taskId, "agent") ? primaryWriters.get(picked.taskId) : secondaryWriters.get(key);
+    const prepared = writer?.(picked.format === "reference" ? picked.text : fencedSelection(picked.text));
     if (prepared && await prepared.insert()) pushToast({ tone: "success", message: t("selection.sent") });
     else pushToast({ tone: "error", message: t("selection.notReady") });
   };
@@ -355,6 +510,46 @@ export function TaskView(props: {
     if (!props.visible) return;
     for (const key of [terminalKey(id, "agent"), ...agentTabs(id).map((tab) => tabKey(id, tab))]) drainQueue(key);
   });
+  // With "send PR feedback automatically" on, new failed checks, review comments and a merge conflict go to the
+  // task's first agent as one prompt. The pull request is read by the task list's own refresh; this only looks at
+  // its latest answer, and tries again on the next tick when the agent is not idle or the input holds text.
+  const feedbackReads = new Map<string, { checkedAt: number | null; items: FeedbackItem[] } | "loading">();
+  const sendPrFeedback = () => {
+    const id = props.task.id;
+    if (!prAutoFeedbackOn(id)) return;
+    const key = terminalKey(id, "agent");
+    const heldAt = queueHolds.get(key);
+    if (tabTone(key) !== "ready" || (heldAt !== undefined && Date.now() - heldAt < SEND_SETTLE_MS)) return;
+    const report = prReport(id);
+    const snapshot = report?.snapshot;
+    if (!report || !snapshot || snapshot.state !== "open") return;
+    const read = feedbackReads.get(id);
+    if (read === "loading") return;
+    if (read === undefined || read.checkedAt !== report.checkedAtMs) {
+      feedbackReads.set(id, "loading");
+      void loadFeedback(id).then((feedback) => {
+        feedbackReads.set(id, { checkedAt: report.checkedAtMs, items: feedbackItemsOf(feedback) });
+      }).catch(() => feedbackReads.delete(id));
+      return;
+    }
+    // Comments that were there when the setting was turned on are not new.
+    if (!prFeedbackBaselined(id)) markFeedbackSeen(id, read.items.filter((item) => item.kind === "comment").map((item) => item.id));
+    const send = composeFeedback(newFeedback({ enabled: true, items: read.items, snapshot, sent: sentFeedbackIds(id) }));
+    if (!send) return;
+    const prepared = primaryWriters.get(id)?.(send.text);
+    if (!prepared || autoFeedbackBlock({ enabled: true, hasNew: true, tone: "ready", userTyped: prepared.userTyped })) return;
+    queueHolds.set(key, Date.now());
+    void prepared.insert(true).then((ok) => {
+      if (!ok) { queueHolds.delete(key); return; }
+      const at = Date.now();
+      recordFeedbackSent(id, at, send.text, send.items.map((item) => item.id));
+      if ("__TAURI_INTERNALS__" in window) void recordTaskActivity(id, "prompt_sent", `pr:${summaryDetail(send.summary)}`, at).catch(() => {});
+    }).catch(() => queueHolds.delete(key));
+  };
+  createEffect(() => {
+    queueTick();
+    if (props.visible) sendPrFeedback();
+  });
   const [queueOpen, setQueueOpen] = createSignal(false);
   const agentOfKey = (key: string): AgentKind => {
     const tab = agentTabs(props.task.id).find((candidate) => tabKey(props.task.id, candidate) === key);
@@ -363,7 +558,7 @@ export function TaskView(props: {
   // Typed into the working agent and sent with Enter, which is how the agent itself folds in a follow-up.
   const steerTab = async (key: string, text: string) => {
     const writer = key === terminalKey(props.task.id, "agent") ? primaryWriters.get(props.task.id) : secondaryWriters.get(key);
-    const prepared = writer?.(text, { steering: true });
+    const prepared = writer?.(text);
     if (prepared && steerBlock({ agent: agentOfKey(key), tone: tabTone(key), userTyped: prepared.userTyped, text }) === "typing") {
       pushToast({ tone: "error", message: t("queue.steer.typing") });
       return false;
@@ -485,6 +680,7 @@ export function TaskView(props: {
       <TaskHeader title={props.task.title} status={props.task.status}
         branch={props.task.branch} additions={props.task.additions} deletions={props.task.deletions}
         tokens={tokenUsage(props.task.id)}
+        account={<TaskAccountLabel taskId={props.task.id} onSettings={props.onAgentSettings} />}
         actions={<>
           <CueMenu taskId={props.task.id} repoId={props.task.repoId} />
           <Show when={props.task.worktreePath}>
@@ -508,10 +704,13 @@ export function TaskView(props: {
           {(tab) => (
             <div class="tab-item" role="presentation"
               data-selected={layout() !== "shell" && isTabSelected(props.task.id, tab)}
+              data-temporary={isTemporary(props.task.id, tab) || undefined}
               {...tabReorder.item(tab.id)}>
               <button class="tab" role="tab" type="button" aria-haspopup="menu"
                 aria-selected={layout() !== "shell" && isTabSelected(props.task.id, tab)}
+                title={isTemporary(props.task.id, tab) ? t("tab.temporaryHint") : undefined}
                 onClick={() => { selectTab(props.task.id, tab); }}
+                onDblClick={() => keepTab(props.task.id, tab)}
                 onContextMenu={(event) => { event.preventDefault(); setTabActions({ anchor: event.currentTarget, tab }); }}>
                 <Show when={agentOfTab(tab)} fallback={
                   <Show when={tab.kind === "shell"} fallback={<Icon name={tab.kind === "browser" ? "globe" : "file"} class="icon-sm" />}>
@@ -527,6 +726,9 @@ export function TaskView(props: {
                 {labels().get(tab.id)}
                 <Show when={isAgentTab(tab)}>
                   <MailboxBadge count={props.unreadForTab?.(tabKey(props.task.id, tab)) ?? 0} />
+                </Show>
+                <Show when={dirtyTabs().has(tab.id)}>
+                  <span class="tab-unsaved" role="img" aria-label={t("tab.unsaved")} title={t("tab.unsaved")} />
                 </Show>
               </button>
               <TabClose disabled={tabsSaving()} onClose={() => void closeTab(tab)} />
@@ -562,14 +764,22 @@ export function TaskView(props: {
             badge={queuedPrompts(key()).length} aria-expanded={queueOpen()}
             onClick={() => setQueueOpen(!queueOpen())} />}
         </Show>
-        <Show when={activeAgentTab() && props.unreadForTab && activeAgentTab()}>
-          {(key) => <IconButton icon="message" size="sm" class="tab-inbox" label={t("mailbox.inbox")} hint={t("mailbox.inboxHint")}
-            badge={props.unreadForTab?.(key()) ?? 0}
-            aria-expanded={inboxTab() === key()}
-            onClick={() => setInboxTab(inboxTab() === key() ? undefined : key())} />}
-        </Show>
         <Show when={activeAgentTab() && props.workspaceTasks.length > 1}>
-          <IconButton icon="mail" size="sm" class="tab-inbox" label={t("handoff.open")} hint={t("handoff.openHint")} onClick={() => setHandingOver(true)} />
+          <IconButton icon="mail" size="sm" class="tab-handoff" label={t("handoff.open")} hint={t("handoff.openHint")} onClick={() => setHandingOver(true)} />
+        </Show>
+        <Show when={props.onReview && props.task.worktreePath && !pendingReview()}>
+          <ReviewMenuButton taskId={props.task.id} agent={props.task.agent} onReview={(agent) => props.onReview?.(agent)} />
+        </Show>
+        <Show when={pendingReview()?.comments.length ? pendingReview() : undefined}>
+          {(review) => <IconButton icon="mail" size="sm" class="tab-handoff" label={t("review.open")} hint={t("review.openHint")}
+            badge={review().comments.length} onClick={() => setChoosingReview(true)} />}
+        </Show>
+        <Show when={choosingReview() ? pendingReview() : undefined}>
+          {(review) => (
+            <ReviewCommentsDialog reviewerTaskId={props.task.id} review={review()}
+              onDone={() => { setChoosingReview(false); void refetchReview(); }}
+              onClose={() => setChoosingReview(false)} />
+          )}
         </Show>
         <Show when={handingOver() ? activeAgentTab() : undefined}>
           {(key) => (
@@ -584,10 +794,14 @@ export function TaskView(props: {
           {(current) => (
             <Menu anchor={current().anchor} label={t("tabMenu.label")} onClose={() => setTabActions(undefined)}>
               <MenuItem onSelect={() => { setTabActions(undefined); setRenamingTab(current().tab); }}>{t("tabMenu.rename")}</MenuItem>
-              <MenuItem disabled={!tabsReady() || tabsSaving()}
-                onSelect={() => { setTabActions(undefined); void openTab({ kind: current().tab.kind, shell: current().tab.shell }); }}>
-                {t("tabMenu.duplicate")}
-              </MenuItem>
+              {/* A file or page is shown once per task: two tabs editing one file would each keep their own
+                  unsaved text, and a copy would skip the tab limit. Terminal tabs copy their kind and shell. */}
+              <Show when={!isContentKind(current().tab.kind)}>
+                <MenuItem disabled={!tabsReady() || tabsSaving()}
+                  onSelect={() => { setTabActions(undefined); void openTab({ kind: current().tab.kind, shell: current().tab.shell }); }}>
+                  {t("tabMenu.duplicate")}
+                </MenuItem>
+              </Show>
               <MenuSeparator />
               <MenuItem disabled={tabsSaving()} onSelect={() => { setTabActions(undefined); void closeTab(current().tab); }}>{t("tabMenu.close")}</MenuItem>
               <MenuItem disabled={tabsSaving() || tabsOf(props.task.id).length < 2}
@@ -614,7 +828,11 @@ export function TaskView(props: {
         <Show when={selectionRequest()?.taskId === props.task.id ? selectionRequest() : undefined}>
           {(request) => (
             <SelectionMenu request={request()} targets={selectionTargets(request().sourceKey)}
-              onPick={(key) => { clearSelectionRequest(); void sendSelection(key, request().text); }}
+              onPick={(key) => {
+                const picked = request();
+                clearSelectionRequest();
+                void sendSelection(key, picked).catch((error: unknown) => pushToast({ tone: "error", message: String(error) }));
+              }}
               onClose={clearSelectionRequest} />
           )}
         </Show>
@@ -750,11 +968,15 @@ export function TaskView(props: {
                         leave="park"
                         onHosted={(hosted) => noteHosted(id, hosted)}
                         onReport={props.onReportProblem}
+                        onAgentSettings={props.onAgentSettings}
                         onInsertPrompt={props.findTask(id)?.prompt
                           ? () => props.onDraftOriginal?.(props.findTask(id)?.prompt ?? "") ?? Promise.resolve(false)
                           : undefined}
                         active={selected() && mode() !== "shell" && !extraSelected()}
                         theme={props.theme}
+                        mailRevision={props.unreadForTab?.(terminalKey(id, "agent")) ? props.mailboxRevision : 0}
+                        mailReady={props.mailPromptReady?.(id, terminalKey(id, "agent"))
+                          && !props.questions?.some((question) => question.key === terminalKey(id, "agent"))}
                         onStatus={(status, message) => props.onStatus?.(id, terminalKey(id, "agent"), status, message)}
                         onPasteImage={props.onAttachPastedImage}
                         registerDraftWriter={(prepare) => {
@@ -790,7 +1012,9 @@ export function TaskView(props: {
                         if (!hasTerminal(tab.kind)) {
                           return (
                             <div class="terminal-cell" hidden={!tabSelected()}>
-                              <TabSurfacePlaceholder kind={tab.kind} name={labels().get(tab.id)} />
+                              <TabContentHost taskId={id} root={cwd} tab={tab} tabKey={key} name={labels().get(tab.id)}
+                                shown={selected() && mode() !== "shell" && tabSelected()} theme={props.theme}
+                                onDirty={(dirty) => onContentDirty(id, tab, dirty)} onClose={() => void closeTab(tab)} />
                             </div>
                           );
                         }
@@ -815,7 +1039,11 @@ export function TaskView(props: {
                                 leave="park"
                                 onHosted={(hosted) => noteHosted(id, hosted)}
                                 onReport={props.onReportProblem}
+                                onAgentSettings={props.onAgentSettings}
                                 theme={props.theme}
+                                mailRevision={props.unreadForTab?.(key) ? props.mailboxRevision : 0}
+                                mailReady={props.mailPromptReady?.(id, key)
+                                  && !props.questions?.some((question) => question.key === key)}
                                 onStatus={(status, message) => props.onStatus?.(id, key, status, message)}
                                 onPasteImage={props.onAttachPastedImage}
                         registerDraftWriter={(prepare) => {
@@ -854,12 +1082,6 @@ export function TaskView(props: {
         </div>
         <Show when={queueOpen() ? activeAgentTab() : undefined} keyed>
           {(key) => <PromptQueue tabKey={key} agent={agentOfKey(key)} tone={tabTone(key)} onSteer={(text) => steerTab(key, text)} />}
-        </Show>
-        <Show when={activeAgentTab() && activeAgentTab() === inboxTab() ? inboxTab() : undefined} keyed>
-          {(key) => <MailboxInbox tabKey={key} revision={props.mailboxRevision}
-            sourceTitle={(fromKey) => props.findTask(taskIdOf(fromKey))?.title ?? fromKey}
-            onReminder={() => props.onMailboxReminder?.(key)}
-            onClose={() => setInboxTab(undefined)} />}
         </Show>
         <Show when={otherApproval()}>
           {(pending) => (

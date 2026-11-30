@@ -46,6 +46,36 @@ pub fn run() {
     }
 }
 
+pub fn prompt_ready() {
+    let (Ok(endpoint), Ok(key)) = (
+        std::env::var(ENDPOINT_VARIABLE),
+        std::env::var(KEY_VARIABLE),
+    ) else {
+        return;
+    };
+    let Ok(input) = serde_json::from_reader::<_, serde_json::Value>(std::io::stdin().lock()) else {
+        return;
+    };
+    let ready = match input
+        .get("hook_event_name")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("SessionStart" | "Stop") => true,
+        Some("UserPromptSubmit") => false,
+        _ => return,
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let _ = runtime.block_on(mailbox::call(
+        &endpoint,
+        &MailRequest::PromptReady { key, ready },
+    ));
+}
+
 fn event_name(input: &str) -> Option<String> {
     let parsed: serde_json::Value = serde_json::from_str(input).ok()?;
     let event = parsed.get("hook_event_name")?.as_str()?.to_owned();

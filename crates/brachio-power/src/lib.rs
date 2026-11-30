@@ -18,7 +18,10 @@ impl KeepAwake {
         Self::with(acquire)
     }
 
-    fn with<Hold: Send + 'static>(
+    /// Starts the thread with a stand-in for the operating system call, so tests of the app can
+    /// count what is taken and released. The app itself uses [`KeepAwake::start`].
+    #[doc(hidden)]
+    pub fn with<Hold: Send + 'static>(
         acquire: impl Fn() -> Result<Hold, String> + Send + 'static,
     ) -> Self {
         let (sender, receiver) = mpsc::channel::<(bool, Reply)>();
@@ -135,6 +138,29 @@ mod tests {
         assert_eq!(released.load(Ordering::SeqCst), 1);
         keep.set(true).expect("hold after release");
         assert_eq!(taken.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn dropping_the_last_owner_releases_an_active_hold() {
+        struct SignalsDrop(mpsc::Sender<()>);
+
+        impl Drop for SignalsDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        let (released, signal) = mpsc::channel();
+        let keep = Arc::new(KeepAwake::with(move || Ok(SignalsDrop(released.clone()))));
+        let second_owner = Arc::clone(&keep);
+        keep.set(true).expect("hold");
+        drop(keep);
+        assert_eq!(signal.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        drop(second_owner);
+        signal
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("dropping the last owner releases the hold");
     }
 
     #[test]

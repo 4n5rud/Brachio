@@ -1,5 +1,6 @@
 //! App shell: window, tray, IPC commands. Domain logic stays in the crates.
 
+mod agent_account_env;
 mod agent_accounts;
 mod agent_profiles;
 mod always_allow;
@@ -31,10 +32,12 @@ mod qa_run;
 mod quit;
 mod request_receipts;
 mod resource_usage;
+mod review_comments;
 mod runtime_client;
 mod runtime_terminals;
 mod scratch_workspace;
 mod session_tokens;
+mod sha256;
 mod system_check;
 mod task_activity;
 mod task_attachments;
@@ -42,8 +45,10 @@ mod task_checkpoints;
 mod task_commits;
 mod task_file_actions;
 mod task_file_edit;
+mod task_file_media;
 mod task_file_ops;
 mod task_folder;
+mod task_notes;
 mod task_overlaps;
 mod task_pin;
 mod task_ports;
@@ -186,6 +191,34 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Opens an explicitly selected Markdown link in the system browser.
+#[tauri::command]
+async fn open_note_link(url: String) -> Result<(), String> {
+    let url = tauri::Url::parse(&url).map_err(|error| error.to_string())?;
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return Err("Unsupported link scheme.".to_owned());
+    }
+    #[cfg(windows)]
+    let program = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let program = "xdg-open";
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = std::process::Command::new(program)
+            .arg(url.as_str())
+            .status()
+            .map_err(|error| error.to_string())?;
+        if cfg!(windows) || status.success() {
+            Ok(())
+        } else {
+            Err(format!("Could not open the default app ({status})."))
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Opens a loopback development URL in the system browser.
 #[tauri::command]
 async fn open_local_port(port: std::num::NonZeroU16, secure: bool) -> Result<(), String> {
@@ -294,6 +327,7 @@ pub fn run() {
         .manage(task_overlaps::ChangedPathCache::default())
         .manage(task_checkpoints::TurnTracker::default())
         .manage(agent_accounts::SignInRun::default())
+        .manage(agent_accounts::AgentReadings::default())
         .manage(claude_usage::ClaudeUsageCache::default())
         .manage(Arc::new(qa_run::QaResults::default()))
         .manage(resource_usage::ResourceMonitor::default())
@@ -345,6 +379,7 @@ pub fn run() {
             task_activity::task_activity_record,
             task_tabs::task_open_tabs,
             task_tabs::task_add_tab,
+            task_tabs::task_tab_target,
             task_tabs::task_close_tab,
             task_tabs::task_rename_tab,
             workspace::task_rename,
@@ -361,8 +396,10 @@ pub fn run() {
             hook_socket::pending_approvals,
             hook_socket::approval_unavailable,
             mailbox::mailbox_unread,
-            mailbox::mailbox_inbox,
-            mailbox::mailbox_dismiss,
+            mailbox::mailbox_next,
+            mailbox::mailbox_ack,
+            review_comments::review_comments_list,
+            review_comments::review_comments_send,
             orchestration::orchestration_view,
             child_escalation::child_agent_stopped,
             decision_gate::decision_gate_answer,
@@ -386,6 +423,12 @@ pub fn run() {
             workspace::repo_branches,
             workspace::repo_remove,
             workspace::folder_source_repos,
+            agent_accounts::agent_accounts_list,
+            agent_accounts::task_agent_account_info,
+            agent_accounts::agent_account_add,
+            agent_accounts::agent_account_rename,
+            agent_accounts::agent_account_remove,
+            agent_accounts::agent_account_set_default,
             agent_accounts::agent_auth_status,
             agent_accounts::codex_auth_action,
             agent_accounts::codex_auth_cancel,
@@ -404,7 +447,13 @@ pub fn run() {
             workspace::task_files,
             task_attachments::task_attach_images,
             task_file_edit::task_file_read,
+            task_notes::task_note_sources,
+            task_file_edit::task_file_editor_changes,
+            task_file_edit::task_file_read_head,
+            task_file_edit::task_file_check,
             task_file_edit::task_file_write,
+            task_file_edit::task_file_save_copy,
+            task_file_media::task_file_media,
             task_attachments::task_attach_pasted_image,
             task_file_ops::task_move_path,
             task_file_ops::task_copy_conflicts,
@@ -436,6 +485,8 @@ pub fn run() {
             task_checkpoints::task_checkpoint_list,
             task_checkpoints::task_checkpoint_diff,
             task_checkpoints::task_checkpoint_restore,
+            task_checkpoints::fork_task,
+            task_checkpoints::review_task,
             task_commits::task_commit_list,
             task_commits::task_commit_diff,
             task_ports::task_assign_port,
@@ -447,6 +498,7 @@ pub fn run() {
             project_permissions::repo_permissions,
             workspace::task_git_action,
             open_local_port,
+            open_note_link,
             task_folder::task_reveal,
             task_folder::path_reveal,
             task_folder::task_open_folder,
@@ -462,9 +514,6 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = runtime_client::hooks_endpoint();
     let hooks_folder = app.path().app_data_dir()?.join("hooks");
     let hook = hook_setup::HookSetup::prepare(&hooks_folder, endpoint.clone());
-    // Without a token anything on this machine could answer for the user, so approval stays off.
-    let token = brachio_runtime::hook_token::issue(&endpoint);
-
     let knows = app.handle().clone();
     let notify = app.handle().clone();
     let mail_app = app.handle().clone();
@@ -476,6 +525,22 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         move |ids| mailbox::mark_delivered(&delivered_app, ids),
         child_task_request::AppChildTasks(app.handle().clone()),
     );
+    // Only the process that owns the socket may replace the token, or it would lock out the
+    // hooks of the owner that is already answering.
+    let listener = match tauri::async_runtime::block_on(brachio_runtime::transport::take(&endpoint))
+    {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::warn!(%error, "in-app approval is off");
+            app.manage(hook);
+            app.manage(hook_socket::ApprovalOff(None));
+            app.manage(approvals);
+            return Ok(());
+        }
+    };
+    // Without a token anything on this machine could answer for the user, so approval stays off.
+    let token = brachio_runtime::hook_token::issue(&endpoint);
+
     let token = match token {
         Ok(token) => token,
         Err(error) => {
@@ -494,12 +559,7 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         project_permissions::answer(&policy_app, key, tool, input)
     });
     app.manage(Arc::clone(&approvals));
-    tauri::async_runtime::spawn(async move {
-        match brachio_runtime::transport::listen(&endpoint) {
-            Ok(listener) => approvals.serve(listener).await,
-            Err(error) => tracing::warn!(%error, "in-app approval is off"),
-        }
-    });
+    tauri::async_runtime::spawn(approvals.serve(listener));
     Ok(())
 }
 
@@ -653,6 +713,9 @@ fn open_database(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let folder = app.path().app_data_dir()?;
     fs::create_dir_all(&folder)?;
     let connection = brachio_store::open(&folder.join("brachio.db"))?;
+    app.manage(agent_account_env::AccountsFolder(
+        folder.join("agent-accounts"),
+    ));
     const READ_MAIL_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
     let cutoff = pr_status::now_ms() - READ_MAIL_KEPT_MS;
     if let Err(error) = brachio_store::expire_read_messages(&connection, cutoff) {

@@ -9,16 +9,21 @@
 use std::fs;
 use std::path::Path;
 
+use brachio_git::Git;
 use brachio_store::TaskRecord;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::State;
 
+use crate::task_file_ops::{canonical_root, clean_relative, resolve_dir};
 use crate::workspace::{resolve_preview_path, Database};
 
 /// Largest file the editor opens or saves.
 const EDIT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const BOM: &[u8] = b"\xEF\xBB\xBF";
+/// Files up to this size are hashed on every re-check: two writes of the same length within one
+/// tick of the file system's clock leave size and time alike, and hashing this much is cheap.
+const ALWAYS_HASH_BYTES: u64 = 64 * 1024;
 
 /// The content a file had when it was read; `modified_ms` is for display, the hash decides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +65,7 @@ fn version_of(bytes: &[u8], modified_ms: i64) -> FileVersion {
     FileVersion {
         size: bytes.len() as u64,
         modified_ms,
-        hash: format!("{:x}", Sha256::digest(bytes)),
+        hash: crate::sha256::hex(&Sha256::digest(bytes)),
     }
 }
 
@@ -122,6 +127,52 @@ pub fn read_editable(root: &Path, path: &str) -> Result<EditableFile, String> {
     })
 }
 
+/// The start of a file the editor cannot edit, shown read-only.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileHead {
+    /// Up to the first 2 MiB as UTF-8, line ends as they are on disk, without a byte order mark.
+    text: String,
+    /// The file is longer than `text`.
+    truncated: bool,
+    size: u64,
+}
+
+/// Reads the start of a text file for a read-only view: one too large to edit, or one whose lines
+/// do not all end the same way. A cut that falls inside a character ends before it.
+///
+/// # Errors
+/// Refuses a path outside the task, and a file that is not UTF-8 text (`not_text`).
+pub fn read_head(root: &Path, path: &str) -> Result<FileHead, String> {
+    use std::io::Read;
+
+    let file = resolve_preview_path(root, path)?;
+    let size = fs::metadata(&file).map_err(to_text)?.len();
+    let mut bytes = Vec::new();
+    fs::File::open(&file)
+        .and_then(|opened| opened.take(EDIT_MAX_BYTES).read_to_end(&mut bytes))
+        .map_err(to_text)?;
+    let truncated = size > bytes.len() as u64;
+    let body = bytes.strip_prefix(BOM).unwrap_or(&bytes);
+    let not_text = || refuse("not_text", "The file is not UTF-8 text.");
+    if body.contains(&0) {
+        return Err(not_text());
+    }
+    let text = match std::str::from_utf8(body) {
+        Ok(text) => text,
+        // Only a character cut in two at the end of a truncated read is allowed.
+        Err(error) if truncated && error.error_len().is_none() => {
+            std::str::from_utf8(&body[..error.valid_up_to()]).map_err(|_| not_text())?
+        }
+        Err(_) => return Err(not_text()),
+    };
+    Ok(FileHead {
+        text: text.to_owned(),
+        truncated,
+        size,
+    })
+}
+
 /// Why a save stopped, as the message the interface shows.
 struct SaveFailure(String);
 
@@ -153,24 +204,8 @@ pub fn write_editable(
     line_ending: LineEnding,
     bom: bool,
 ) -> Result<FileVersion, String> {
-    if text.contains('\r') {
-        return Err(refuse(
-            "invalid_text",
-            "The text has a carriage return; line ends must be plain.",
-        ));
-    }
+    let content = encode_edit(text, line_ending, bom)?;
     let file = resolve_preview_path(root, path)?;
-    let mut content = Vec::with_capacity(text.len() + 3);
-    if bom {
-        content.extend_from_slice(BOM);
-    }
-    match line_ending {
-        LineEnding::Lf => content.extend_from_slice(text.as_bytes()),
-        LineEnding::Crlf => content.extend_from_slice(text.replace('\n', "\r\n").as_bytes()),
-    }
-    if content.len() as u64 > EDIT_MAX_BYTES {
-        return Err(refuse("too_large", "The text is too large to save here."));
-    }
     let conflict = || {
         refuse(
             "conflict",
@@ -192,6 +227,267 @@ pub fn write_editable(
     Ok(version_of(&content, modified_ms(&file)))
 }
 
+fn encode_edit(text: &str, line_ending: LineEnding, bom: bool) -> Result<Vec<u8>, String> {
+    if text.contains('\r') {
+        return Err(refuse(
+            "invalid_text",
+            "The text has a carriage return; line ends must be plain.",
+        ));
+    }
+    let mut content = Vec::with_capacity(text.len() + 3);
+    if bom {
+        content.extend_from_slice(BOM);
+    }
+    match line_ending {
+        LineEnding::Lf => content.extend_from_slice(text.as_bytes()),
+        LineEnding::Crlf => content.extend_from_slice(text.replace('\n', "\r\n").as_bytes()),
+    }
+    if content.len() as u64 > EDIT_MAX_BYTES {
+        return Err(refuse("too_large", "The text is too large to save here."));
+    }
+    Ok(content)
+}
+
+fn save_copy(
+    root: &Path,
+    path: &str,
+    text: &str,
+    line_ending: LineEnding,
+    bom: bool,
+) -> Result<(), String> {
+    let relative = clean_relative(path)?;
+    let name = relative
+        .file_name()
+        .ok_or_else(|| "Choose a file name.".to_owned())?;
+    let root = canonical_root(root)?;
+    let parent = resolve_dir(
+        &root,
+        relative.parent().and_then(Path::to_str).unwrap_or(""),
+    )?;
+    if parent
+        .strip_prefix(&root)
+        .map_err(to_text)?
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+    {
+        return Err("Choose a file inside the task's worktree.".to_owned());
+    }
+    let bytes = encode_edit(text, line_ending, bom)?;
+    brachio_fs::write_atomic_new(&parent.join(name), &bytes).map_err(to_text)
+}
+
+/// Saves the editor's text as a new task file. An existing destination is left intact.
+#[tauri::command]
+pub async fn task_file_save_copy(
+    database: State<'_, Database>,
+    id: String,
+    path: String,
+    text: String,
+    line_ending: LineEnding,
+    bom: bool,
+) -> Result<(), String> {
+    let task = TaskRecord::get(&*database.lock()?, &id).map_err(to_text)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        save_copy(&task.worktree_path, &path, &text, line_ending, bom)
+    })
+    .await
+    .map_err(to_text)?
+}
+
+/// What a re-check found for an open file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileCheckStatus {
+    Unchanged,
+    Changed,
+    Missing,
+}
+
+/// The result of re-checking a file against the version an editor last read.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileCheck {
+    status: FileCheckStatus,
+    /// The file's current version; absent when it is missing.
+    version: Option<FileVersion>,
+}
+
+/// Tells whether a file still has the version an editor last read.
+///
+/// Size and modified time are compared first. The content is read and hashed when either differs,
+/// when the file is at most 64 KiB, or when `verify` asks for it: a same-length edit within one
+/// tick of the file system's clock keeps both alike. Larger files are hashed only on `verify`, which
+/// the window sends now and then, so a check stays cheap. A file whose time changed but whose
+/// content did not is `Unchanged`, with the new time in `version` so the next check is cheap again.
+///
+/// # Errors
+/// Refuses a path outside the task, and a file over 2 MiB (`too_large`).
+pub fn check_editable(
+    root: &Path,
+    path: &str,
+    expected: &FileVersion,
+    verify: bool,
+) -> Result<FileCheck, String> {
+    let file = match resolve_preview_path(root, path) {
+        Ok(file) => file,
+        Err(failure) => {
+            let plain = Path::new(path)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+            if plain && !path.is_empty() && !root.join(path).exists() {
+                return Ok(FileCheck {
+                    status: FileCheckStatus::Missing,
+                    version: None,
+                });
+            }
+            return Err(failure);
+        }
+    };
+    let size = fs::metadata(&file).map_err(to_text)?.len();
+    let modified = modified_ms(&file);
+    if size == expected.size
+        && modified == expected.modified_ms
+        && size > ALWAYS_HASH_BYTES
+        && !verify
+    {
+        return Ok(FileCheck {
+            status: FileCheckStatus::Unchanged,
+            version: Some(expected.clone()),
+        });
+    }
+    let version = version_of(&read_limited(&file)?, modified);
+    let status = if version.hash == expected.hash {
+        FileCheckStatus::Unchanged
+    } else {
+        FileCheckStatus::Changed
+    };
+    Ok(FileCheck {
+        status,
+        version: Some(version),
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorChanges {
+    head_patch: String,
+    untracked: bool,
+    turn: Option<TurnChanges>,
+}
+
+#[derive(Serialize)]
+struct TurnChanges {
+    id: String,
+    patch: String,
+}
+
+fn file_patch(
+    git: &Git,
+    base: &str,
+    end: Option<&str>,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--unified=0",
+        "--inter-hunk-context=0",
+        base,
+    ];
+    args.extend(end);
+    args.extend(["--", path]);
+    let (patch, truncated) = git.run_text_capped(&args, 256 * 1024).map_err(to_text)?;
+    Ok((!truncated).then_some(patch))
+}
+
+fn tree_has_file(git: &Git, tree: &str, path: &str) -> Result<bool, String> {
+    git.run(&[
+        "--literal-pathspecs",
+        "ls-tree",
+        "--name-only",
+        tree,
+        "--",
+        path,
+    ])
+    .map(|entry| !entry.is_empty())
+    .map_err(to_text)
+}
+
+fn editor_changes(
+    root: &Path,
+    id: &str,
+    path: &str,
+    version: &FileVersion,
+) -> Result<Option<EditorChanges>, String> {
+    let file = resolve_preview_path(root, path)?;
+    let canonical = root.canonicalize().map_err(to_text)?;
+    let relative = file.strip_prefix(&canonical).map_err(to_text)?;
+    let relative = relative
+        .components()
+        .map(|part| {
+            part.as_os_str()
+                .to_str()
+                .ok_or_else(|| "Path is not UTF-8.".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .join("/");
+    let git = Git::new(root);
+    let untracked = if git.run(&["rev-parse", "--verify", "HEAD"]).is_ok() {
+        !tree_has_file(&git, "HEAD", &relative)?
+    } else {
+        true
+    };
+    let head_patch = if untracked {
+        String::new()
+    } else {
+        file_patch(&git, "HEAD", None, &relative)?.unwrap_or_default()
+    };
+    let mut changes = EditorChanges {
+        head_patch,
+        untracked,
+        turn: None,
+    };
+    let checkpoints = brachio_git::list_checkpoints(&git, id).map_err(to_text)?;
+    if let Some([.., before, after]) = checkpoints
+        .rsplit(|point| point.kind == "before_restore")
+        .next()
+    {
+        if after.kind == "turn_end"
+            && tree_has_file(&git, &after.commit, &relative)?
+            && file_patch(&git, &after.commit, None, &relative)?.as_deref() == Some("")
+        {
+            if let Some(patch) = file_patch(&git, &before.commit, Some(&after.commit), &relative)? {
+                changes.turn = Some(TurnChanges {
+                    id: after.commit.clone(),
+                    patch,
+                });
+            }
+        }
+    }
+    let unchanged = check_editable(root, path, version, true)?.status == FileCheckStatus::Unchanged;
+    Ok(unchanged.then_some(changes))
+}
+
+/// Reads Git markers for exactly the disk version this editor has loaded.
+#[tauri::command]
+pub async fn task_file_editor_changes(
+    database: State<'_, Database>,
+    id: String,
+    path: String,
+    version: FileVersion,
+) -> Result<Option<EditorChanges>, String> {
+    let Some(root) = crate::task_checkpoints::git_worktree(&database, &id)? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || editor_changes(&root, &id, &path, &version))
+        .await
+        .map_err(to_text)?
+}
+
 /// Reads a task's text file for the editor.
 #[tauri::command]
 pub async fn task_file_read(
@@ -203,6 +499,41 @@ pub async fn task_file_read(
     tauri::async_runtime::spawn_blocking(move || read_editable(&task.worktree_path, &path))
         .await
         .map_err(to_text)?
+}
+
+/// Reads the start of a task's file for a read-only view.
+#[tauri::command]
+pub async fn task_file_read_head(
+    database: State<'_, Database>,
+    id: String,
+    path: String,
+) -> Result<FileHead, String> {
+    let task = TaskRecord::get(&*database.lock()?, &id).map_err(to_text)?;
+    tauri::async_runtime::spawn_blocking(move || read_head(&task.worktree_path, &path))
+        .await
+        .map_err(to_text)?
+}
+
+/// Re-checks an open file against the version its tab last read; `verify` always hashes it.
+#[tauri::command]
+pub async fn task_file_check(
+    database: State<'_, Database>,
+    id: String,
+    path: String,
+    expected: FileVersion,
+    verify: Option<bool>,
+) -> Result<FileCheck, String> {
+    let task = TaskRecord::get(&*database.lock()?, &id).map_err(to_text)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        check_editable(
+            &task.worktree_path,
+            &path,
+            &expected,
+            verify.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(to_text)?
 }
 
 /// Saves the editor's text over a task's file, unless the file changed since it was read.
@@ -239,6 +570,70 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         fs::write(folder.path().join(name), bytes).expect("file");
         folder
+    }
+
+    fn set_modified(file: &Path, time: std::time::SystemTime) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .expect("open")
+            .set_modified(time)
+            .expect("set time");
+    }
+
+    #[test]
+    fn a_check_of_a_small_file_sees_a_same_size_same_time_edit_and_reports_what_changed() {
+        let folder = folder_with("a.txt", b"aaaa");
+        let file = folder.path().join("a.txt");
+        let read = read_editable(folder.path(), "a.txt").expect("read");
+        let then = fs::metadata(&file).expect("meta").modified().expect("time");
+
+        // Same size and time, different bytes: a small file is hashed on every check, so it is seen.
+        fs::write(&file, b"bbbb").expect("edit");
+        set_modified(&file, then);
+        let check = check_editable(folder.path(), "a.txt", &read.version, false).expect("check");
+        assert_eq!(check.status, FileCheckStatus::Changed);
+        fs::write(&file, b"aaaa").expect("restore");
+        set_modified(&file, then);
+
+        // A new time with the same bytes is unchanged, and hands back the new time.
+        fs::write(&file, b"aaaa").expect("restore");
+        set_modified(&file, then + std::time::Duration::from_secs(5));
+        let check = check_editable(folder.path(), "a.txt", &read.version, false).expect("check");
+        assert_eq!(check.status, FileCheckStatus::Unchanged);
+        assert_ne!(
+            check.version.expect("version").modified_ms,
+            read.version.modified_ms
+        );
+
+        // Different bytes with a different time are a change.
+        fs::write(&file, b"cccc").expect("edit");
+        set_modified(&file, then + std::time::Duration::from_secs(9));
+        let check = check_editable(folder.path(), "a.txt", &read.version, false).expect("check");
+        assert_eq!(check.status, FileCheckStatus::Changed);
+
+        fs::remove_file(&file).expect("remove");
+        let check = check_editable(folder.path(), "a.txt", &read.version, false).expect("check");
+        assert_eq!(check.status, FileCheckStatus::Missing);
+        assert!(check_editable(folder.path(), "../a.txt", &read.version, false).is_err());
+    }
+
+    #[test]
+    fn a_large_file_with_the_same_size_and_time_is_hashed_when_verify_asks() {
+        let size = usize::try_from(ALWAYS_HASH_BYTES).expect("size") + 1;
+        let folder = folder_with("big.txt", &vec![b'a'; size]);
+        let file = folder.path().join("big.txt");
+        let read = read_editable(folder.path(), "big.txt").expect("read");
+        let then = fs::metadata(&file).expect("meta").modified().expect("time");
+
+        fs::write(&file, vec![b'b'; size]).expect("edit");
+        set_modified(&file, then);
+        // A plain check of a large file compares only size and time, so it stays cheap.
+        let check = check_editable(folder.path(), "big.txt", &read.version, false).expect("check");
+        assert_eq!(check.status, FileCheckStatus::Unchanged);
+        // The periodic verification hashes it and finds the edit.
+        let check = check_editable(folder.path(), "big.txt", &read.version, true).expect("check");
+        assert_eq!(check.status, FileCheckStatus::Changed);
     }
 
     fn code(error: &str) -> &str {
@@ -288,6 +683,77 @@ mod tests {
             fs::read(folder.path().join("a.md")).expect("bytes"),
             b"\xEF\xBB\xBF# Title\nbody!"
         );
+    }
+
+    #[test]
+    fn editor_git_marks_track_head_and_the_latest_completed_turn() {
+        let folder = tempfile::tempdir().expect("git working directory");
+        let root = folder.path();
+        let git = Git::new(root);
+        let path = "a[b].txt";
+        git.run(&["init", "-q", "-b", "main"])
+            .expect("initialise Git");
+        fs::write(root.join(path), "original\n").expect("initial text");
+        git.run(&["--literal-pathspecs", "add", "--", path])
+            .expect("stage initial text");
+        git.run(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+        ])
+        .expect("commit initial text");
+        brachio_git::capture_checkpoint(&git, "fixture", brachio_git::CaptureKind::TurnStart)
+            .expect("start checkpoint");
+        fs::write(root.join(path), "changed\nadded\n").expect("agent edit");
+        brachio_git::capture_checkpoint(&git, "fixture", brachio_git::CaptureKind::TurnEnd)
+            .expect("end checkpoint");
+        let version = read_editable(root, path).expect("edited version").version;
+        let changes = editor_changes(root, "fixture", path, &version)
+            .expect("Git changes")
+            .expect("same version");
+        assert!(changes.head_patch.contains("+changed\n+added\n"));
+        assert!(changes
+            .turn
+            .expect("completed turn")
+            .patch
+            .contains("+changed\n+added\n"));
+        fs::write(root.join(path), "person edit\n").expect("later edit");
+        assert!(editor_changes(root, "fixture", path, &version)
+            .expect("discard stale marks")
+            .is_none());
+        let latest = read_editable(root, path).expect("latest version").version;
+        let marked = editor_changes(root, "fixture", path, &latest)
+            .expect("Git changes")
+            .expect("same version");
+        assert!(
+            marked.turn.is_none(),
+            "turn line numbers no longer refer to the shown file"
+        );
+    }
+
+    #[test]
+    fn saving_a_copy_preserves_bytes_and_refuses_to_replace_any_file() {
+        let folder = tempfile::tempdir().expect("task folder");
+        let root = folder.path();
+        save_copy(root, "draft.txt", "draft\n", LineEnding::Crlf, true).expect("save copy");
+        let path = root.join("draft.txt");
+        assert_eq!(
+            fs::read(&path).expect("saved file"),
+            b"\xef\xbb\xbfdraft\r\n"
+        );
+        assert!(save_copy(root, "draft.txt", "other", LineEnding::Lf, false).is_err());
+        assert_eq!(
+            fs::read(path).expect("original copy"),
+            b"\xef\xbb\xbfdraft\r\n"
+        );
+        assert!(save_copy(root, "../outside.txt", "other", LineEnding::Lf, false).is_err());
+        assert!(save_copy(root, ".git/config", "other", LineEnding::Lf, false).is_err());
     }
 
     #[test]
@@ -357,6 +823,34 @@ mod tests {
                 .expect_err(name);
             assert_eq!(code(&error), wanted, "{name}: {error}");
         }
+    }
+
+    #[test]
+    fn a_file_the_editor_refuses_can_still_be_read_from_the_start() {
+        let folder = tempfile::tempdir().expect("folder");
+        let put =
+            |name: &str, bytes: &[u8]| fs::write(folder.path().join(name), bytes).expect("file");
+        // A two-byte character straddles the 2 MiB cut.
+        let mut big = vec![b'x'; 2 * 1024 * 1024 - 1];
+        big.extend_from_slice("\u{e9}tail".as_bytes());
+        put("big.txt", &big);
+        put("mixed.txt", b"\xEF\xBB\xBFa\r\nb\nc");
+        put("binary.bin", b"ab\0cd");
+        put("latin1.txt", b"caf\xE9");
+
+        let head = read_head(folder.path(), "big.txt").expect("big");
+        assert!(head.truncated);
+        assert_eq!(head.size, big.len() as u64);
+        assert_eq!(head.text.len(), 2 * 1024 * 1024 - 1);
+
+        let head = read_head(folder.path(), "mixed.txt").expect("mixed");
+        assert_eq!((head.text.as_str(), head.truncated), ("a\r\nb\nc", false));
+
+        for name in ["binary.bin", "latin1.txt"] {
+            let error = read_head(folder.path(), name).map(|_| ()).expect_err(name);
+            assert_eq!(code(&error), "not_text", "{name}");
+        }
+        assert!(read_head(folder.path(), "../big.txt").is_err());
     }
 
     #[test]

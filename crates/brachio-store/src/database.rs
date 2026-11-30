@@ -33,6 +33,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0026_task_profile.sql"),
     include_str!("../migrations/0027_task_linked_prs.sql"),
     include_str!("../migrations/0028_task_tab_target.sql"),
+    include_str!("../migrations/0029_agent_accounts.sql"),
+    include_str!("../migrations/0030_task_tab_conversation.sql"),
+    include_str!("../migrations/0031_task_reviews.sql"),
 ];
 
 /// Why a storage call failed.
@@ -148,39 +151,190 @@ mod tests {
         assert!(matches!(error, StoreError::NewerSchema { .. }), "{error}");
     }
 
-    #[test]
-    fn qa_results_arrive_on_a_database_at_the_previous_version() {
-        let mut connection = Connection::open_in_memory().expect("open");
+    const HISTORICAL_TASK: &str =
+        "INSERT INTO repos (id, path, default_branch) VALUES ('r', '/project', 'main');
+         INSERT INTO tasks (id, repo_id, title, prompt, branch, worktree_path, state, created_at_ms, agent_kind)
+         VALUES ('t', 'r', 'Historical task', 'Review', 'feature', '/worktree', 'active', 42, 'codex');";
+
+    const HISTORICAL_QA: &str =
+        "INSERT INTO qa_results (id, task_id, command, cwd, outcome, exit_code, duration_ms, commit_sha,
+           verified_by_brachio, stdout, stderr, truncated, retry_allowed, created_at_ms)
+         VALUES (17, 't', 'test command', '/worktree', 'passed', 0, 13, 'abc', 1, 'passed', '', 0, 1, 50);";
+
+    fn historical_database(path: &Path, version: usize) -> Connection {
+        let connection = Connection::open(path).expect("create historical file");
         connection
             .pragma_update(None, "foreign_keys", "ON")
             .expect("enable foreign keys");
-        let previous = MIGRATIONS.len() - 1;
-        for sql in &MIGRATIONS[..previous] {
-            connection.execute_batch(sql).expect("old migration");
+        for sql in &MIGRATIONS[..version] {
+            connection.execute_batch(sql).expect("historical migration");
         }
         connection
             .pragma_update(
                 None,
                 "user_version",
-                i64::try_from(previous).unwrap_or(i64::MAX),
+                i64::try_from(version).expect("fixture version fits SQLite integer"),
             )
-            .expect("set old version");
+            .expect("set historical schema version");
         connection
+            .execute_batch(HISTORICAL_TASK)
+            .expect("insert historical task");
+        connection
+    }
+
+    #[test]
+    fn qa_results_arrive_after_upgrading_schema_10() {
+        let folder = tempfile::tempdir().expect("temporary fixture directory");
+        let path = folder.path().join("schema-10.sqlite");
+        let previous = historical_database(&path, 10);
+        previous
             .execute_batch(
-                "INSERT INTO repos (id, path, default_branch) VALUES ('r', '/x', 'main');
-                 INSERT INTO tasks (id, repo_id, title, prompt, branch, worktree_path, state, created_at_ms)
-                 VALUES ('t', 'r', 'T', 'p', 'b', '/w', 'new', 0);",
+                "INSERT INTO task_secondary_tabs (task_id, tab_id) VALUES ('t', 'reviewer');",
             )
-            .expect("insert an existing task");
-        migrate(&mut connection).expect("upgrade");
-        connection
-            .execute(
-                "INSERT INTO qa_results (task_id, command, cwd, outcome, exit_code, duration_ms, commit_sha,
-                    verified_by_brachio, stdout, stderr, truncated, retry_allowed, created_at_ms)
-                 VALUES ('t', 'c', '/w', 'passed', 0, 1, 'a', 1, '', '', 0, 1, 0)",
+            .expect("save legacy secondary tab");
+        drop(previous);
+
+        let upgraded = open(&path).expect("upgrade historical task");
+        upgraded
+            .execute_batch(HISTORICAL_QA)
+            .expect("old task accepts a QA result");
+        drop(upgraded);
+
+        let reopened = open(&path).expect("reopen upgraded file");
+        assert_eq!(
+            user_version(&reopened).expect("read upgraded schema version"),
+            MIGRATIONS.len()
+        );
+        assert_eq!(
+            crate::TaskRecord::get(&reopened, "t")
+                .expect("load preserved task")
+                .title,
+            "Historical task"
+        );
+        let tabs = crate::task_tabs(&reopened, "t").expect("load migrated tab");
+        assert_eq!(tabs[0].tab_id, "reviewer");
+        assert_eq!(tabs[0].kind.as_str(), "claude_code");
+        assert_eq!(
+            crate::latest_qa_result(&reopened, "t")
+                .expect("read QA results")
+                .expect("find stored QA result")
+                .id,
+            17
+        );
+        assert_eq!(
+            crate::task_agent_account(&reopened, "t").expect("read task account binding"),
+            None
+        );
+    }
+
+    #[test]
+    fn upgrading_schema_29_preserves_tabs_qa_and_account_associations() {
+        let folder = tempfile::tempdir().expect("temporary fixture directory");
+        let path = folder.path().join("schema-29.sqlite");
+        let previous = historical_database(&path, 29);
+        previous
+            .execute_batch(HISTORICAL_QA)
+            .expect("insert historical QA result");
+        previous.execute_batch(
+            "INSERT INTO task_tabs (task_id, tab_id, kind, target) VALUES ('t', 'extra', 'codex', 'account');
+             INSERT INTO agent_accounts (id, agent, name, is_default, created_at_ms)
+             VALUES ('account', 'codex', 'Saved account', 1, 45);
+             INSERT INTO task_agent_account (task_id, account_id) VALUES ('t', 'account');",
+        ).expect("save tab and account associations");
+        drop(previous);
+
+        drop(open(&path).expect("upgrade account-aware database"));
+        let reopened = open(&path).expect("reopen upgraded file");
+        assert_eq!(
+            user_version(&reopened).expect("read upgraded schema version"),
+            MIGRATIONS.len()
+        );
+        assert_eq!(
+            crate::TaskRecord::get(&reopened, "t")
+                .expect("load preserved task")
+                .title,
+            "Historical task"
+        );
+        let tabs = crate::task_tabs(&reopened, "t").expect("load migrated tab");
+        assert_eq!(tabs[0].tab_id, "extra");
+        assert_eq!(tabs[0].target.as_deref(), Some("account"));
+        assert_eq!(
+            crate::task_tab_conversation(&reopened, "t", "extra").expect("read Codex conversation"),
+            None
+        );
+        let qa = crate::latest_qa_result(&reopened, "t")
+            .expect("read QA results")
+            .expect("find stored QA result");
+        assert_eq!(
+            (qa.id, qa.commit_sha.as_str(), qa.stdout.as_str()),
+            (17, "abc", "passed")
+        );
+        let account_id = crate::task_agent_account(&reopened, "t")
+            .expect("read task account binding")
+            .expect("find saved account binding");
+        assert_eq!(
+            crate::agent_account(&reopened, &account_id)
+                .expect("load saved account")
+                .name,
+            "Saved account"
+        );
+    }
+
+    #[test]
+    fn the_failed_account_upgrade_rolls_back_and_can_be_retried() {
+        let folder = tempfile::tempdir().expect("temporary fixture directory");
+        let path = folder.path().join("schema-28.sqlite");
+        let previous = historical_database(&path, 28);
+        previous
+            .execute_batch(HISTORICAL_QA)
+            .expect("insert historical QA result");
+        // The last statement of migration 29 fails after it has created a table and indexes.
+        previous
+            .execute_batch("CREATE TABLE task_agent_account (blocker TEXT);")
+            .expect("install migration blocker");
+        drop(previous);
+
+        assert!(matches!(open(&path), Err(StoreError::Sqlite(_))));
+        let after_failure = Connection::open(&path).expect("open file after failed upgrade");
+        assert_eq!(
+            user_version(&after_failure).expect("read schema after failure"),
+            28
+        );
+        let account_objects: i64 = after_failure
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE tbl_name = 'agent_accounts'",
                 [],
+                |row| row.get(0),
             )
-            .expect("existing task accepts a QA result");
+            .expect("count rolled-back tables and indexes");
+        assert_eq!(account_objects, 0);
+        after_failure
+            .execute_batch("DROP TABLE task_agent_account;")
+            .expect("remove migration blocker");
+        drop(after_failure);
+
+        let recovered = open(&path).expect("retry migration");
+        assert_eq!(
+            user_version(&recovered).expect("read recovered schema version"),
+            MIGRATIONS.len()
+        );
+        assert_eq!(
+            crate::TaskRecord::get(&recovered, "t")
+                .expect("load preserved task")
+                .title,
+            "Historical task"
+        );
+        assert_eq!(
+            crate::latest_qa_result(&recovered, "t")
+                .expect("read QA results")
+                .expect("find stored QA result")
+                .id,
+            17
+        );
+        assert_eq!(
+            crate::task_agent_account(&recovered, "t").expect("read task account binding"),
+            None
+        );
     }
 
     #[test]

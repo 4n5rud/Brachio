@@ -10,15 +10,51 @@ use interprocess::local_socket::tokio::{Listener, Stream};
 /// # Errors
 /// Fails when no runtime accepts the connection.
 pub async fn connect(endpoint: &str) -> io::Result<Stream> {
-    Stream::connect(name(endpoint)?).await
+    let primary = Stream::connect(name(endpoint)?).await;
+    match primary {
+        Ok(stream) => Ok(stream),
+        // A runtime started by an earlier version may still hold a socket at an older place.
+        Err(error) => platform::connect_older(endpoint).await.ok_or(error),
+    }
 }
 
-/// Start listening, failing when another runtime already holds the endpoint.
+/// Start listening, failing when another runtime already holds the endpoint, including one that
+/// an earlier version started at an older socket place.
 ///
 /// # Errors
 /// Fails when the endpoint is taken or cannot be created.
 pub fn listen(endpoint: &str) -> io::Result<Listener> {
     platform::listen(endpoint)
+}
+
+/// Start listening on an endpoint that an earlier process of the same app may have left behind.
+///
+/// A leftover socket that refuses connections belongs to a dead process and is replaced. One
+/// that accepts a connection has a live owner and stays untouched, and this fails with
+/// [`io::ErrorKind::AddrInUse`]. The check, the removal and the bind happen under a lock, so
+/// two processes starting together cannot both take the endpoint.
+///
+/// # Errors
+/// Fails when another process owns the endpoint, when the owner cannot be told, or when the
+/// endpoint cannot be created.
+pub async fn take(endpoint: &str) -> io::Result<Listener> {
+    let _lock = platform::lock(endpoint).await?;
+    let first = match listen(endpoint) {
+        Ok(listener) => return Ok(listener),
+        Err(error) => error,
+    };
+    let probe = connect(endpoint).await;
+    match crate::endpoint::classify(&probe) {
+        crate::endpoint::Liveness::Serving => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "another process already serves this endpoint",
+        )),
+        crate::endpoint::Liveness::Unknown => Err(first),
+        crate::endpoint::Liveness::Dead => {
+            reclaim(endpoint)?;
+            listen(endpoint)
+        }
+    }
 }
 
 /// Remove the leftover of a runtime that has been shown to be dead.
@@ -60,6 +96,19 @@ mod platform {
             .create_tokio()
     }
 
+    /// A pipe name is created or refused atomically, so no lock is needed.
+    /// Held while a pipe is taken. A pipe name cannot be left behind, so there is nothing to lock.
+    pub(super) struct Lock;
+
+    pub(super) async fn lock(_endpoint: &str) -> io::Result<Lock> {
+        Ok(Lock)
+    }
+
+    /// Pipe names never moved, so there is no older place to look at.
+    pub(super) async fn connect_older(_endpoint: &str) -> Option<super::Stream> {
+        None
+    }
+
     /// A pipe name vanishes with its process, so nothing is left to clean up.
     pub(super) fn reclaim(_endpoint: &str) -> io::Result<()> {
         Ok(())
@@ -70,10 +119,14 @@ mod platform {
 mod platform {
     use std::fs::{self, DirBuilder, Permissions};
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{
+        DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    };
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use interprocess::local_socket::tokio::Listener;
+    use interprocess::local_socket::traits::tokio::Stream as StreamTrait;
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
     #[cfg(target_os = "linux")]
     use interprocess::os::unix::local_socket::ListenerOptionsExt;
@@ -86,9 +139,127 @@ mod platform {
     /// for most endpoint names.
     const SHORT_ROOT: &str = "/tmp";
 
+    /// On macOS the socket never depends on `TMPDIR`: an app opened from Finder and one opened
+    /// from a terminal get different temporary folders, and would otherwise look for the same
+    /// runtime at different files.
     pub(super) fn socket_path(endpoint: &str) -> io::Result<PathBuf> {
         let uid = rustix::process::geteuid().as_raw();
+        if cfg!(target_os = "macos") {
+            return short_socket_path_in(endpoint, Path::new(SHORT_ROOT), uid);
+        }
         socket_path_in(endpoint, &std::env::temp_dir(), Path::new(SHORT_ROOT), uid)
+    }
+
+    /// Where earlier versions put the socket on macOS, other than the place used now. Only
+    /// places that pass the same owner checks are returned, and nothing is created.
+    #[cfg(target_os = "macos")]
+    fn older_socket_paths(endpoint: &str) -> Vec<PathBuf> {
+        let uid = rustix::process::geteuid().as_raw();
+        let current = socket_path(endpoint).ok();
+        let temp = std::env::temp_dir();
+        let mut paths = Vec::new();
+        for base in std::iter::once(temp.as_path()).chain(mac_user_temp_dir()) {
+            if let Some(path) = older_socket_path_in(endpoint, base, uid) {
+                if Some(&path) != current.as_ref() && !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn older_socket_paths(_endpoint: &str) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Finder used the macOS per-user directory even when this launch has a different TMPDIR.
+    #[cfg(target_os = "macos")]
+    pub(super) fn mac_user_temp_dir() -> Option<&'static Path> {
+        static SYSTEM_TEMP: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        SYSTEM_TEMP
+            .get_or_init(|| {
+                let result = std::process::Command::new("/usr/bin/getconf")
+                    .arg("DARWIN_USER_TEMP_DIR")
+                    .output()
+                    .ok()?;
+                if !result.status.success() {
+                    return None;
+                }
+                let path = PathBuf::from(
+                    std::str::from_utf8(&result.stdout)
+                        .ok()?
+                        .trim_end_matches(['\n', '\r']),
+                );
+                path.is_absolute().then_some(path)
+            })
+            .as_deref()
+    }
+
+    /// The `brachio-runtime` socket under a temporary folder, when that folder and the socket
+    /// folder inside it are the user's own and closed to others.
+    #[cfg(any(target_os = "macos", test))]
+    fn older_socket_path_in(endpoint: &str, temp_dir: &Path, uid: u32) -> Option<PathBuf> {
+        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
+            return None;
+        }
+        let directory = trusted_temp_directory(temp_dir, uid)
+            .ok()?
+            .join("brachio-runtime");
+        let metadata = fs::symlink_metadata(&directory).ok()?;
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+            return None;
+        }
+        let path = directory.join(format!("{endpoint}.sock"));
+        (path.as_os_str().len() <= LONGEST_PATH).then_some(path)
+    }
+
+    pub(super) async fn connect_older(endpoint: &str) -> Option<super::Stream> {
+        for path in older_socket_paths(endpoint) {
+            let Ok(name) = path.to_fs_name::<GenericFilePath>() else {
+                continue;
+            };
+            if let Ok(stream) = <super::Stream as StreamTrait>::connect(name).await {
+                return Some(stream);
+            }
+        }
+        None
+    }
+
+    /// How long to wait for another process that is taking the same endpoint.
+    const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+    /// Holds the lock beside the socket until dropped. The lock file stays, so its inode never
+    /// changes under a waiting process.
+    pub(super) async fn lock(endpoint: &str) -> io::Result<fs::File> {
+        let mut path = socket_path(endpoint)?.into_os_string();
+        path.push(".lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        let deadline = tokio::time::Instant::now() + LOCK_WAIT;
+        loop {
+            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => return Ok(file),
+                Err(error)
+                    if error == rustix::io::Errno::WOULDBLOCK
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Whether a runtime answers at an older place. Only a connection counts.
+    fn older_runtime_answers(endpoint: &str) -> bool {
+        older_socket_paths(endpoint)
+            .iter()
+            .any(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
     }
 
     /// The socket of an endpoint, chosen only from the endpoint, the folders and the user, so the
@@ -102,13 +273,7 @@ mod platform {
         short_root: &Path,
         uid: u32,
     ) -> io::Result<PathBuf> {
-        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "endpoint must be a plain name",
-            ));
-        }
-        let file = format!("{endpoint}.sock");
+        let file = socket_file(endpoint)?;
         let parent = trusted_temp_directory(temp_dir, uid)?;
         let directory = parent.join("brachio-runtime");
         let path = directory.join(&file);
@@ -116,6 +281,23 @@ mod platform {
             ensure_private_directory(&directory, uid)?;
             return Ok(path);
         }
+        short_socket_path_in(endpoint, short_root, uid)
+    }
+
+    fn socket_file(endpoint: &str) -> io::Result<String> {
+        if endpoint.is_empty() || endpoint.contains(['/', '\\']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "endpoint must be a plain name",
+            ));
+        }
+        Ok(format!("{endpoint}.sock"))
+    }
+
+    /// The socket in the private `brachio-<uid>` folder under the short root, whatever the
+    /// temporary folder is.
+    fn short_socket_path_in(endpoint: &str, short_root: &Path, uid: u32) -> io::Result<PathBuf> {
+        let file = socket_file(endpoint)?;
         // The root is resolved and checked like the temporary folder; `/tmp` is a link on macOS.
         let root = trusted_temp_directory(short_root, uid)?;
         let directory = root.join(format!("brachio-{uid}"));
@@ -168,6 +350,12 @@ mod platform {
 
     pub(super) fn listen(endpoint: &str) -> io::Result<Listener> {
         let path = socket_path(endpoint)?;
+        if older_runtime_answers(endpoint) {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "a runtime started by an earlier version already serves this endpoint",
+            ));
+        }
         let options = ListenerOptions::new().name(path.clone().to_fs_name::<GenericFilePath>()?);
         // Linux supports setting the socket mode before binding. On other Unix targets the
         // private directory already prevents access during the interval before chmod.
@@ -202,8 +390,8 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::{
-            ensure_private_directory, socket_path_in, trusted_temp_directory, LONGEST_PATH,
-            SHORT_ROOT,
+            ensure_private_directory, older_socket_path_in, short_socket_path_in, socket_path_in,
+            trusted_temp_directory, LONGEST_PATH, SHORT_ROOT,
         };
         use std::fs::{self, DirBuilder, Permissions};
         use std::io;
@@ -376,6 +564,59 @@ mod platform {
         }
 
         #[test]
+        fn the_stable_path_ignores_the_temporary_folder() {
+            let uid = rustix::process::geteuid().as_raw();
+            let root = fs::canonicalize(SHORT_ROOT).expect("resolve short root");
+            let path = short_socket_path_in("bs-stable", Path::new(SHORT_ROOT), uid)
+                .expect("resolve stable path");
+            assert_eq!(
+                path,
+                root.join(format!("brachio-{uid}")).join("bs-stable.sock")
+            );
+            // The folder a client was started with decides the older place, never the new one.
+            let other = socket_path_in(
+                "bs-stable",
+                Path::new(SHORT_ROOT),
+                Path::new(SHORT_ROOT),
+                uid,
+            )
+            .expect("resolve path in another folder");
+            assert_ne!(path, other);
+            if cfg!(target_os = "macos") {
+                assert_eq!(super::socket_path("bs-stable").expect("resolve"), path);
+            }
+        }
+
+        #[test]
+        fn an_older_place_must_pass_the_owner_checks() {
+            // A short folder, so the socket path fits as it does in a real temporary folder.
+            let fixture = Fixture(PathBuf::from(format!(
+                "{SHORT_ROOT}/bd-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            )));
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&fixture.0)
+                .expect("create fixture");
+            let uid = rustix::process::geteuid().as_raw();
+            assert_eq!(older_socket_path_in("bs-old", &fixture.0, uid), None);
+            let directory = fs::canonicalize(&fixture.0)
+                .expect("resolve fixture")
+                .join("brachio-runtime");
+            DirBuilder::new()
+                .mode(0o755)
+                .create(&directory)
+                .expect("create open folder");
+            assert_eq!(older_socket_path_in("bs-old", &fixture.0, uid), None);
+            fs::set_permissions(&directory, Permissions::from_mode(0o700)).expect("close folder");
+            assert_eq!(
+                older_socket_path_in("bs-old", &fixture.0, uid),
+                Some(directory.join("bs-old.sock"))
+            );
+            assert_eq!(older_socket_path_in("../bs", &fixture.0, uid), None);
+        }
+
+        #[test]
         fn rejects_a_nonsticky_writable_parent() {
             let fixture = Fixture::new();
             fs::set_permissions(&fixture.0, Permissions::from_mode(0o777))
@@ -394,7 +635,7 @@ mod tests {
 
     use interprocess::local_socket::traits::tokio::Listener as _;
 
-    use super::{connect, listen, platform, reclaim};
+    use super::{connect, listen, platform, reclaim, take};
     use std::io;
 
     #[test]
@@ -422,5 +663,191 @@ mod tests {
         drop(server);
         drop(listener);
         reclaim(&endpoint).expect("reclaim socket");
+    }
+
+    fn unique_endpoint() -> String {
+        format!("bt-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+    }
+
+    #[tokio::test]
+    async fn take_reuses_the_socket_a_dead_process_left() {
+        let endpoint = unique_endpoint();
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        // A killed process leaves its socket file behind; a plain bind does the same.
+        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+        assert!(path.exists());
+        let listener = take(&endpoint).await.expect("take over the dead socket");
+        let client = connect(&endpoint).await.expect("connect to the new owner");
+        drop(client);
+        drop(listener);
+        let _ = reclaim(&endpoint);
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
+
+    #[tokio::test]
+    async fn take_leaves_the_socket_of_a_live_owner_alone() {
+        let endpoint = unique_endpoint();
+        let owner = listen(&endpoint).expect("listen as the owner");
+        let error = take(&endpoint).await.expect_err("refuse a second owner");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        let client = connect(&endpoint).await.expect("the owner still answers");
+        let server = owner.accept().await.expect("accept");
+        drop((client, server, owner));
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
+
+    #[tokio::test]
+    async fn take_leaves_one_listener_when_two_processes_start_together() {
+        let endpoint = unique_endpoint();
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+        let (first, second) = tokio::join!(take(&endpoint), take(&endpoint));
+        let winners = [&first, &second]
+            .iter()
+            .filter(|result| result.is_ok())
+            .count();
+        assert_eq!(winners, 1, "{first:?} {second:?}");
+        let loser = if first.is_ok() { &second } else { &first };
+        assert_eq!(
+            loser.as_ref().err().map(io::Error::kind),
+            Some(io::ErrorKind::AddrInUse)
+        );
+        drop((first, second));
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
+
+    /// A runtime that an earlier version started under `TMPDIR` is still found and still blocks a
+    /// second runtime for the same endpoint.
+    #[cfg(target_os = "macos")]
+    mod older_place {
+        use std::os::unix::fs::DirBuilderExt;
+
+        use interprocess::local_socket::tokio::prelude::*;
+        use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
+
+        use super::super::{connect, listen, platform};
+
+        struct Older {
+            endpoint: String,
+            listener: Option<interprocess::local_socket::tokio::Listener>,
+            path: std::path::PathBuf,
+        }
+
+        impl Older {
+            fn start() -> Self {
+                Self::start_in(&std::env::temp_dir())
+            }
+
+            fn start_in(folder: &std::path::Path) -> Self {
+                let endpoint = format!("bo-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+                let directory = std::fs::canonicalize(folder)
+                    .expect("resolve temp folder")
+                    .join("brachio-runtime");
+                let _ = std::fs::DirBuilder::new().mode(0o700).create(&directory);
+                let path = directory.join(format!("{endpoint}.sock"));
+                let listener = ListenerOptions::new()
+                    .name(path.clone().to_fs_name::<GenericFilePath>().expect("name"))
+                    .create_tokio()
+                    .expect("listen at the older place");
+                Self {
+                    endpoint,
+                    listener: Some(listener),
+                    path,
+                }
+            }
+        }
+
+        impl Drop for Older {
+            fn drop(&mut self) {
+                self.listener = None;
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_client_reaches_a_runtime_at_the_older_place() {
+            let older = Older::start();
+            let current = platform::socket_path(&older.endpoint).expect("resolve");
+            assert_ne!(current, older.path);
+            let client = connect(&older.endpoint)
+                .await
+                .expect("connect to older runtime");
+            let server = older
+                .listener
+                .as_ref()
+                .expect("listener")
+                .accept()
+                .await
+                .expect("accept");
+            drop((client, server));
+        }
+
+        #[tokio::test]
+        async fn changed_tmpdir_still_reaches_a_finder_runtime() {
+            const TARGET: &str = "BRACHIO_TEST_FINDER_ENDPOINT";
+            if let Ok(endpoint) = std::env::var(TARGET) {
+                assert_ne!(
+                    std::fs::canonicalize(std::env::temp_dir()).expect("test TMPDIR"),
+                    std::fs::canonicalize(
+                        platform::mac_user_temp_dir().expect("Finder temp directory")
+                    )
+                    .expect("Finder temp directory exists"),
+                );
+                connect(&endpoint)
+                    .await
+                    .expect("connect with different TMPDIR");
+                return;
+            }
+            let older =
+                Older::start_in(platform::mac_user_temp_dir().expect("Finder temp directory"));
+            let module = module_path!().split_once("::").expect("test module").1;
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    &format!("{module}::changed_tmpdir_still_reaches_a_finder_runtime"),
+                ])
+                .env("TMPDIR", "/tmp")
+                .env(TARGET, &older.endpoint)
+                .status()
+                .expect("run test client");
+            assert!(status.success());
+        }
+
+        #[tokio::test]
+        async fn the_path_and_the_lock_work_while_an_older_runtime_serves() {
+            let older = Older::start();
+            let path = platform::socket_path(&older.endpoint).expect("resolve path");
+            let lock = platform::lock(&older.endpoint)
+                .await
+                .expect("take the lock");
+            drop(lock);
+            let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+        }
+
+        #[tokio::test]
+        async fn a_new_runtime_is_refused_while_one_serves_the_older_place() {
+            let older = Older::start();
+            let error = listen(&older.endpoint).expect_err("refuse a second runtime");
+            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+            assert!(!platform::socket_path(&older.endpoint)
+                .expect("resolve")
+                .exists());
+        }
+
+        #[tokio::test]
+        async fn a_dead_socket_at_the_older_place_does_not_block_a_new_runtime() {
+            let older = Older::start();
+            let path = older.path.clone();
+            let endpoint = older.endpoint.clone();
+            drop(older);
+            // A killed runtime leaves its socket file behind; a plain bind does the same.
+            drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+            assert!(path.exists());
+            let listener = listen(&endpoint).expect("listen despite the dead leftover");
+            drop(listener);
+            let _ = super::super::reclaim(&endpoint);
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }

@@ -42,6 +42,9 @@ pub struct AgentSpec {
     pub approval_relay: bool,
     /// The icon the window draws for it.
     pub brand_icon: &'static str,
+    /// Whether the first prompt can be passed as the one positional argument. When it cannot, the
+    /// agent starts empty and the prompt is typed into its terminal.
+    pub prompt_argument: bool,
 }
 
 pub const CLAUDE_CODE: AgentSpec = AgentSpec {
@@ -53,6 +56,7 @@ pub const CLAUDE_CODE: AgentSpec = AgentSpec {
     status: StatusChannel::Hooks,
     approval_relay: true,
     brand_icon: "claude",
+    prompt_argument: true,
 };
 
 pub const CODEX: AgentSpec = AgentSpec {
@@ -64,6 +68,7 @@ pub const CODEX: AgentSpec = AgentSpec {
     status: StatusChannel::Osc7501,
     approval_relay: false,
     brand_icon: "codex",
+    prompt_argument: true,
 };
 
 pub const GROK: AgentSpec = AgentSpec {
@@ -75,4 +80,53 @@ pub const GROK: AgentSpec = AgentSpec {
     status: StatusChannel::Osc7501,
     approval_relay: false,
     brand_icon: "grok",
+    prompt_argument: true,
+};
+
+pub const GEMINI: AgentSpec = AgentSpec {
+    id: "gemini",
+    name: "Gemini",
+    program: "gemini",
+    resume: ResumeSupport::None,
+    chooses_session_id: false,
+    status: StatusChannel::None,
+    approval_relay: false,
+    brand_icon: "gemini",
+    prompt_argument: true,
+};
+
+pub const OPENCODE: AgentSpec = AgentSpec {
+    id: "opencode",
+    name: "OpenCode",
+    program: "opencode",
+    resume: ResumeSupport::None,
+    chooses_session_id: false,
+    status: StatusChannel::None,
+    approval_relay: false,
+    brand_icon: "opencode",
+    prompt_argument: false,
+};
+
+pub const CURSOR: AgentSpec = AgentSpec {
+    id: "cursor",
+    name: "Cursor",
+    program: "agent",
+    resume: ResumeSupport::None,
+    chooses_session_id: false,
+    status: StatusChannel::None,
+    approval_relay: false,
+    brand_icon: "cursor",
+    prompt_argument: true,
+};
+
+pub const COPILOT: AgentSpec = AgentSpec {
+    id: "copilot",
+    name: "Copilot",
+    program: "copilot",
+    resume: ResumeSupport::None,
+    chooses_session_id: false,
+    status: StatusChannel::None,
+    approval_relay: false,
+    brand_icon: "copilot",
+    prompt_argument: false,
 };

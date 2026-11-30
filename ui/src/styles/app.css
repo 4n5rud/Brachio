@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./motion.css";
 @import "@xterm/xterm/css/xterm.css";
 @import "pretendard/dist/web/variable/pretendardvariable.css";
 @import "@fontsource-variable/jetbrains-mono";
@@ -126,27 +127,59 @@ p {
   grid-template-rows: var(--size-titlebar) minmax(0, 1fr) var(--size-statusbar);
 }
 
+/* Each side panel is a fixed column whose width is its size times an open factor (1 or 0). The factor is
+   what animates, so dragging a resizer or resizing the window still moves the columns at once. */
+@property --sidebar-open {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --inspector-open {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
 .layout {
   --inspector-now: var(--size-inspector);
   position: relative;
   display: grid;
-  grid-template-columns: var(--size-sidebar) minmax(0, 1fr) var(--inspector-now);
+  grid-template-columns:
+    calc(var(--size-sidebar) * var(--sidebar-open))
+    minmax(0, 1fr)
+    calc(var(--inspector-now) * var(--inspector-open));
   min-height: 0;
 }
 .layout-no-inspector {
-  grid-template-columns: var(--size-sidebar) minmax(0, 1fr);
+  --inspector-open: 0;
 }
 .layout-no-sidebar {
-  grid-template-columns: minmax(0, 1fr) var(--inspector-now);
+  --sidebar-open: 0;
 }
 .layout-inspector-wide {
-  --inspector-now: clamp(var(--size-inspector), calc(100vw - var(--size-sidebar) - 352px), var(--size-inspector-wide));
+  --inspector-now: clamp(var(--size-inspector), calc(100vw - var(--size-sidebar) * var(--sidebar-open) - 352px), var(--size-inspector-wide));
 }
-.layout-inspector-wide.layout-no-sidebar {
-  --inspector-now: clamp(var(--size-inspector), calc(100vw - 352px), var(--size-inspector-wide));
+/* A collapsed panel keeps its shell in its column; the content stays at full width and is clipped. */
+.panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  grid-row: 1;
 }
-.layout-no-sidebar.layout-no-inspector {
-  grid-template-columns: minmax(0, 1fr);
+.panel-sidebar {
+  grid-column: 1;
+}
+.panel-inspector {
+  grid-column: 3;
+  justify-content: flex-end;
+}
+.panel-sidebar > .sidebar {
+  flex: none;
+  width: var(--size-sidebar);
+}
+.panel-inspector > .inspector {
+  flex: none;
+  width: var(--inspector-now);
 }
 .layout-full {
   grid-template-columns: minmax(0, 1fr);
@@ -590,7 +623,7 @@ p {
   box-shadow: 0 0 0 1px var(--color-accent-text);
 }
 
-/* A tab whose surface is not built yet */
+/* A file or browser tab whose view is missing, loading or failed */
 .tab-surface-placeholder {
   display: grid;
   place-content: center;
@@ -602,4 +635,10 @@ p {
 }
 .tab-surface-placeholder strong {
   color: var(--color-text-2);
+}
+.tab-surface-placeholder code {
+  max-width: 60ch;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  text-align: center;
 }

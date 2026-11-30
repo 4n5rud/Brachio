@@ -10,6 +10,8 @@ export function PanelResizer(props: {
   /** Receives the wanted width; the owner clamps it. */
   onResize: (width: number) => void;
   onCommit: () => void;
+  /** Called with true when a pointer drag starts and false when it ends. */
+  onDragChange?: (dragging: boolean) => void;
 }) {
   // The sidebar grows as the pointer moves right, the inspector as it moves left.
   const direction = () => (props.panel === "sidebar" ? 1 : -1);
@@ -26,11 +28,13 @@ export function PanelResizer(props: {
     const startX = event.clientX;
     const startWidth = measure(handle);
     handle.setPointerCapture(event.pointerId);
+    props.onDragChange?.(true);
     const move = (next: PointerEvent) => props.onResize(startWidth + (next.clientX - startX) * direction());
     const end = () => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", end);
       handle.removeEventListener("pointercancel", end);
+      props.onDragChange?.(false);
       props.onCommit();
     };
     handle.addEventListener("pointermove", move);

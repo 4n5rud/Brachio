@@ -1,5 +1,6 @@
 import { For, Show, createSignal } from "solid-js";
 import { t } from "../i18n";
+import { listCheckpoints } from "../lib/checkpoints";
 import { isMac } from "../lib/shortcut";
 import { pushToast } from "../lib/toasts";
 import { openTaskFolder, revealTask } from "../lib/workspace";
@@ -26,6 +27,8 @@ export function TaskRowItem(props: {
   selected: boolean;
   now: number;
   unread: number;
+  /** The row was added after the list was first shown, so it opens into place. */
+  entering?: boolean;
   /** The agent finished while the task was not open. */
   finished?: boolean;
   /** The pull request chip to show; read from the pull request store when left out. */
@@ -51,9 +54,21 @@ export function TaskRowItem(props: {
   onTogglePin?: () => void;
   /** Archives the task; the item is left out when the row cannot be archived. */
   onArchive?: () => void;
+  /** Starts a new task from this task's latest restore point; the item is left out when missing. */
+  onFork?: () => void;
+  /** Starts a reviewer agent on the task's changes; the items are left out when missing. */
+  onReview?: (agent: AgentKind) => void;
   onError?: (failure: unknown) => void;
 }) {
   const [menu, setMenu] = createSignal<HTMLElement>();
+  /** Whether the task has a restore point to fork from; unknown until the menu has asked. */
+  const [forkable, setForkable] = createSignal<boolean>();
+  const openMenu = (anchor: HTMLElement) => {
+    setMenu(anchor);
+    if (!(props.onFork || props.onReview) || !props.task.worktreePath) return;
+    setForkable(undefined);
+    listCheckpoints(props.task.id).then((points) => setForkable(points.length > 0), () => setForkable(false));
+  };
   const inApp = "__TAURI_INTERNALS__" in window;
   const act = (action: () => void | Promise<void>) => {
     setMenu(undefined);
@@ -69,14 +84,14 @@ export function TaskRowItem(props: {
   return (
     <button
       class="task-item"
-      classList={{ "task-item-child": props.child }}
+      classList={{ "task-item-child": props.child, "task-item-enter": props.entering }}
       data-current={props.selected || undefined}
       type="button"
       title={props.task.title}
       aria-current={props.selected ? "true" : undefined}
       aria-haspopup="menu"
       onClick={() => props.onSelect()}
-      onContextMenu={(event) => { event.preventDefault(); setMenu(event.currentTarget); }}
+      onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget); }}
       {...props.reorder}
     >
       <Show when={prGlyph()} fallback={<StatusGlyph tone={tone()} />}>
@@ -132,6 +147,22 @@ export function TaskRowItem(props: {
             </Show>
             <Show when={props.onCompare && props.task.prompt}>
               <MenuItem onSelect={() => act(() => props.onCompare?.())}>{t("taskMenu.compare")}</MenuItem>
+            </Show>
+            <Show when={props.onFork && props.task.worktreePath}>
+              <MenuItem disabled={forkable() !== true} title={forkable() === false ? t("taskMenu.forkNone") : undefined}
+                onSelect={() => act(() => props.onFork?.())}>
+                {t("taskMenu.fork")}
+              </MenuItem>
+            </Show>
+            <Show when={props.onReview && props.task.worktreePath}>
+              <For each={props.duplicateAgents ?? []}>
+                {(agent) => (
+                  <MenuItem disabled={forkable() !== true} title={forkable() === false ? t("taskMenu.forkNone") : undefined}
+                    onSelect={() => act(() => props.onReview?.(agent))}>
+                    {t("taskMenu.review").replace("{agent}", () => AGENT_NAME[agent])}
+                  </MenuItem>
+                )}
+              </For>
             </Show>
             <MenuItem disabled={!props.task.branch}
               onSelect={() => act(async () => { await navigator.clipboard.writeText(props.task.branch ?? ""); pushToast({ tone: "success", message: t("taskMenu.branchCopied") }); })}>

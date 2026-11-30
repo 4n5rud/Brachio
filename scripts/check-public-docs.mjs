@@ -3,6 +3,7 @@
 // links to releases that are not published. Run: node scripts/check-public-docs.mjs [--links]
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const TEXT = /\.(md|html|json|toml|ya?ml|txt|ts|tsx|js|mjs|rs|css)$/i;
 const SKIP = /(^|\/)(node_modules|target|dist)\/|pnpm-lock\.yaml$|Cargo\.lock$|^scripts\/check-public-docs\.mjs$/;
@@ -26,47 +27,90 @@ const rules = [
   ...privateTerms.map((term) => ({ name: "private term", re: new RegExp(escape(term), "i") })),
 ];
 
-const files = execFileSync("git", ["ls-files"], { encoding: "utf8" })
-  .split("\n")
-  .filter((file) => file && TEXT.test(file) && !SKIP.test(file));
+const README = /^(?:README\.md|docs\/readme\/README\.[\w-]+\.md)$/;
+const DOWNLOAD = /releases\/download\/(v[\w.-]+)\/([^\s<>()\]"'#?]+)/g;
 
-const problems = [];
-for (const file of files) {
-  let text;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    continue;
-  }
-  text.split(/\r?\n/).forEach((line, index) => {
-    for (const rule of rules) {
-      if (rule.docsOnly && !DOC.test(file)) continue;
-      if (rule.re.test(line)) problems.push(`${file}:${index + 1}: ${rule.name}`);
-    }
-  });
-}
+export function checkPublicDocs({ tracked, read, release }) {
+  // Git marks sparse-checkout and manually excluded paths with S (skip-worktree).
+  const files = tracked.split("\0")
+    .filter((entry) => entry && !entry.startsWith("S "))
+    .map((entry) => entry.slice(2))
+    .filter((file) => TEXT.test(file) && !SKIP.test(file));
 
-if (process.argv.includes("--links")) {
-  const readmes = files.filter((file) => file === "README.md" || /^docs\/readme\/README\.[\w-]+\.md$/.test(file));
-  const tags = new Set();
-  for (const file of readmes) {
-    for (const match of readFileSync(file, "utf8").matchAll(/releases\/download\/(v[\w.-]+)\//g)) tags.add(match[1]);
-  }
-  for (const tag of tags) {
-    let release;
+  const problems = [];
+  const releases = new Map();
+  for (const file of files) {
+    let text;
     try {
-      release = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "isDraft"], { encoding: "utf8" }));
-    } catch {
-      problems.push(`README download links: release ${tag} does not exist`);
+      text = read(file);
+    } catch (error) {
+      const code = error.code ?? "read failed";
+      problems.push(`${file}: could not read tracked file (${code})`);
       continue;
     }
-    if (release.isDraft) problems.push(`README download links: release ${tag} is still a draft`);
+    const checkDownloads = release && README.test(file);
+    text.split(/\r?\n/).forEach((line, index) => {
+      const location = `${file}:${index + 1}`;
+      for (const rule of rules) {
+        if (rule.docsOnly && !DOC.test(file)) continue;
+        if (rule.re.test(line)) problems.push(`${location}: ${rule.name}`);
+      }
+      if (!checkDownloads) return;
+      for (const [, tag, encodedAsset] of line.matchAll(DOWNLOAD)) {
+        if (!releases.has(tag)) {
+          try {
+            releases.set(tag, release(tag));
+          } catch {
+            releases.set(tag, null);
+          }
+        }
+        const result = releases.get(tag);
+        if (!result) {
+          problems.push(`${location}: release ${tag}: could not verify that it exists`);
+          continue;
+        }
+        if (result.isDraft) {
+          problems.push(`${location}: release ${tag} is still a draft`);
+          continue;
+        }
+        let asset;
+        try {
+          asset = decodeURIComponent(encodedAsset);
+        } catch {
+          problems.push(`${location}: release ${tag} has an invalid asset URL`);
+          continue;
+        }
+        if (!result.assets.some(({ name }) => name === asset)) {
+          problems.push(`${location}: release ${tag} is missing asset ${JSON.stringify(asset)}`);
+        }
+      }
+    });
   }
+  return { count: files.length, problems };
 }
 
-if (problems.length) {
-  console.error(problems.join("\n"));
-  console.error(`\n${problems.length} problem(s). See .github/CONTRIBUTING.md, "Public documents".`);
-  process.exit(1);
+function readRelease(tag) {
+  const result = JSON.parse(execFileSync("gh", ["release", "view", tag, "--json", "isDraft,assets"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }));
+  if (typeof result.isDraft !== "boolean" || !Array.isArray(result.assets)) {
+    throw new Error("invalid release response");
+  }
+  return result;
 }
-console.log(`Public document check passed (${files.length} files).`);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { count, problems } = checkPublicDocs({
+    tracked: execFileSync("git", ["ls-files", "-t", "-z"], { encoding: "utf8" }),
+    read: (file) => readFileSync(file, "utf8"),
+    release: process.argv.includes("--links") ? readRelease : undefined,
+  });
+  if (problems.length) {
+    console.error(problems.join("\n"));
+    console.error(`\n${problems.length} problem(s). See .github/CONTRIBUTING.md, "Public documents".`);
+    process.exitCode = 1;
+  } else {
+    console.log(`Public document check passed (${count} files).`);
+  }
+}

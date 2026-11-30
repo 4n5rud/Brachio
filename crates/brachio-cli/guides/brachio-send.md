@@ -1,5 +1,5 @@
 Brachio runs several agents side by side. A task can have several agent tabs, so more than one agent may share a task and a worktree. Use `brachio` to talk to the others.
-Messages wait until the receiver asks; nothing interrupts anyone.
+Messages go to the receiving agent’s conversation when its terminal is ready. Messages for a closed or busy terminal wait.
 
 Send when you finish something others depend on, are blocked, or need a decision:
 
@@ -17,8 +17,7 @@ Send when you finish something others depend on, are blocked, or need a decision
 - `ask` sends a question (type question) and returns. `reply` needs no `--to`; it goes to the
   other participant of that message's thread. `--body -` reads the body from stdin.
 
-Read your mail when told "Brachio message: run brachio check", and when you are about to start
-or finish a step:
+You can also check for waiting messages from the CLI:
 
     brachio check                      # new messages, marked read
     brachio check --wait               # block until one arrives, 90s by default (--timeout-secs N); for

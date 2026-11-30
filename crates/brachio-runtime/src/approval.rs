@@ -137,6 +137,19 @@ pub fn hook_output(decision: &Decision) -> Option<String> {
     )
 }
 
+/// The text the `PreToolUse` hook prints to stop a tool call and tell the agent why.
+#[must_use]
+pub fn pre_tool_use_deny(reason: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason
+        }
+    })
+    .to_string()
+}
+
 /// Asks the app and waits for the user. `None` means there is no answer, for whatever reason: the
 /// app is not running, it closed the connection, or the wait ran out.
 pub async fn ask(endpoint: &str, request: &ApprovalRequest, wait: Duration) -> Option<Decision> {
@@ -249,5 +262,21 @@ mod tests {
         );
 
         assert!(hook_output(&Decision::Ask).is_none());
+    }
+
+    #[test]
+    fn a_blocked_call_prints_the_pre_tool_use_deny_format_with_the_reason() {
+        let output: serde_json::Value =
+            serde_json::from_str(&super::pre_tool_use_deny("not this file")).expect("json");
+        assert_eq!(
+            output,
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "not this file"
+                }
+            })
+        );
     }
 }

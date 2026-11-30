@@ -42,3 +42,32 @@ export const readEditableFile = (id: string, path: string) => invoke<EditableFil
 /** Saves over the file read as `expected`; rejects with a `conflict` problem when the file changed since. */
 export const writeEditableFile = (id: string, path: string, text: string, expected: FileVersion, lineEnding: LineEnding, bom: boolean) =>
   invoke<FileVersion>("task_file_write", { id, path, text, expected, lineEnding, bom });
+
+/** Saves the text to a new task file, failing if the destination already exists. */
+export const saveEditableCopy = (id: string, path: string, text: string, lineEnding: LineEnding, bom: boolean) =>
+  invoke<void>("task_file_save_copy", { id, path, text, lineEnding, bom });
+
+/** The start of a file the editor cannot edit, for a read-only view. */
+export interface FileHead {
+  /** Up to the edit limit as UTF-8, line ends as on disk, without a byte order mark. */
+  text: string;
+  /** The file is longer than `text`. */
+  truncated: boolean;
+  size: number;
+}
+
+/** Reads the start of a file too large to edit or with mixed line ends; rejects `not_text` for binary files. */
+export const readFileHead = (id: string, path: string) => invoke<FileHead>("task_file_read_head", { id, path });
+
+export interface FileCheck {
+  status: "unchanged" | "changed" | "missing";
+  /** The file's current version; absent when it is missing. */
+  version?: FileVersion;
+}
+
+/**
+ * Compares the file with the version a tab last read. The backend hashes it when size or time
+ * differ, when it is small, or when `verify` is set, so a same-length edit within one clock tick is seen.
+ */
+export const checkEditableFile = (id: string, path: string, expected: FileVersion, verify = false) =>
+  invoke<FileCheck>("task_file_check", { id, path, expected, verify });

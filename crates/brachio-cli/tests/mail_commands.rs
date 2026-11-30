@@ -3,7 +3,7 @@
 use brachio_runtime::mailbox::{MailMessage, MailRequest, MailResponse};
 use brachio_runtime::transport;
 use brachio_runtime::wire::{read_message, write_message, MAX_MESSAGE, MAX_RESPONSE};
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -131,6 +131,42 @@ async fn send_puts_the_sender_the_receiver_and_the_text_in_one_request() {
 }
 
 #[tokio::test]
+async fn send_refuses_a_body_from_standard_input_that_is_too_large_to_send() {
+    use tokio::io::AsyncWriteExt as _;
+    let mut child = Command::new(BRACHIO)
+        .args([
+            "send",
+            "--to",
+            "Write docs",
+            "--subject",
+            "Log",
+            "--body",
+            "-",
+        ])
+        .env("BRACHIO_HOOK_ENDPOINT", name())
+        .env("BRACHIO_TERMINAL_KEY", "task1:agent")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start brachio");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let writer = tokio::spawn(async move {
+        // The command stops reading early, so a failed write is expected here.
+        let huge = vec![b'x'; usize::try_from(MAX_MESSAGE).expect("fits") * 16];
+        let _ = stdin.write_all(&huge).await;
+    });
+    let output = child.wait_with_output().await.expect("finish");
+    writer.await.expect("writer task");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        error.contains(&format!("larger than {MAX_MESSAGE} bytes")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn ask_and_reply_send_one_request_each() {
     for (args, expected_kind, expected_to, expected_parent) in [
         (
@@ -205,10 +241,10 @@ async fn check_prints_one_line_per_message_and_what_is_left() {
     ));
 }
 
-async fn mail_hook(endpoint: &str, state: &std::path::Path, event: &str) -> String {
+async fn run_hook(hook: &str, endpoint: &str, state: &std::path::Path, event: &str) -> String {
     use tokio::io::AsyncWriteExt as _;
     let mut child = Command::new(BRACHIO)
-        .args(["hook", "mail"])
+        .args(["hook", hook])
         .env("BRACHIO_HOOK_ENDPOINT", endpoint)
         .env("BRACHIO_TERMINAL_KEY", "task1:agent")
         .env("BRACHIO_MAIL_STATE_DIR", state)
@@ -238,27 +274,51 @@ async fn the_mail_hook_speaks_once_per_new_message_and_otherwise_stays_silent() 
 
     let endpoint = name();
     let served = app(&endpoint, waiting(2));
-    let first = mail_hook(&endpoint, state.path(), "PostToolUse").await;
+    let first = run_hook("mail", &endpoint, state.path(), "PostToolUse").await;
     served.await.expect("app task");
     assert!(first.contains("\"PostToolUse\""), "{first}");
     assert!(first.contains("2 unread messages"), "{first}");
 
     let endpoint = name();
     let served = app(&endpoint, waiting(2));
-    assert_eq!(mail_hook(&endpoint, state.path(), "PostToolUse").await, "");
+    assert_eq!(
+        run_hook("mail", &endpoint, state.path(), "PostToolUse").await,
+        ""
+    );
     served.await.expect("app task");
 
     let endpoint = name();
     let served = app(&endpoint, waiting(3));
-    let more = mail_hook(&endpoint, state.path(), "UserPromptSubmit").await;
+    let more = run_hook("mail", &endpoint, state.path(), "UserPromptSubmit").await;
     served.await.expect("app task");
     assert!(more.contains("3 unread messages"), "{more}");
 
     assert_eq!(
-        mail_hook(&name(), state.path(), "PostToolUse").await,
+        run_hook("mail", &name(), state.path(), "PostToolUse").await,
         "",
         "no app, no output"
     );
+}
+
+#[tokio::test]
+async fn the_prompt_hook_reports_turn_boundaries_without_adding_agent_output() {
+    let state = tempfile::tempdir().expect("state dir");
+    for (event, ready) in [
+        ("SessionStart", true),
+        ("UserPromptSubmit", false),
+        ("Stop", true),
+    ] {
+        let endpoint = name();
+        let served = app(&endpoint, MailResponse::PromptReady);
+        assert_eq!(run_hook("prompt", &endpoint, state.path(), event).await, "");
+        assert_eq!(
+            served.await.expect("app task"),
+            MailRequest::PromptReady {
+                key: "task1:agent".into(),
+                ready
+            }
+        );
+    }
 }
 
 #[tokio::test]
@@ -465,12 +525,21 @@ async fn mcp_lists_child_status_using_the_cli_terminal_identity() {
         .write_all(requests.as_bytes())
         .await
         .expect("send MCP requests");
+    // Keep input open until the call is answered: calls not started when input ends are dropped.
+    let mut replies = BufReader::new(process.stdout.take().expect("stdout")).lines();
+    let last: serde_json::Value = loop {
+        let line = replies
+            .next_line()
+            .await
+            .expect("read MCP reply")
+            .expect("tool response");
+        let reply: serde_json::Value = serde_json::from_str(&line).expect("JSON response");
+        if reply["id"] == 2 {
+            break reply;
+        }
+    };
     drop(input);
-    let output = process.wait_with_output().await.expect("MCP response");
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8 protocol");
-    let last: serde_json::Value =
-        serde_json::from_str(stdout.lines().last().expect("tool response")).expect("JSON response");
+    assert!(process.wait().await.expect("MCP exit").success());
     assert_eq!(last["result"]["content"][0]["text"], "[]");
     let observed = request.await.expect("receive socket request");
     assert!(matches!(observed, MailRequest::ListTasks { key } if key == "task1:agent"));

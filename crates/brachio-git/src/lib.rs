@@ -25,8 +25,9 @@ pub use branch_list::{list_branches, BranchEntry, MAX_BRANCHES};
 pub use change_ops::{discard_hunk, discard_tracked, in_head};
 pub use changed_paths::{changed_paths, shared_paths};
 pub use checkpoint::{
-    capture_checkpoint, checkpoint_diff, delete_checkpoints, list_checkpoints, restore_checkpoint,
-    CaptureKind, Checkpoint, CheckpointDiff, Restored, MAX_CHECKPOINTS,
+    capture_checkpoint, checkpoint_diff, delete_checkpoints, latest_fork_point, list_checkpoints,
+    restore_checkpoint, review_patch, CaptureKind, Checkpoint, CheckpointDiff, ForkPoint, Restored,
+    MAX_CHECKPOINTS,
 };
 pub use commit_log::{commit_patch, list_commits, CommitEntry, CommitPatch, MAX_COMMITS};
 pub use conflict_report::{merge_target, predict_conflict, ConflictReport, MergeTarget};

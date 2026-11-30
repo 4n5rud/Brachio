@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use brachio_git::{
-    capture_checkpoint, checkpoint_diff, delete_checkpoints, list_checkpoints, restore_checkpoint,
-    CaptureKind, Checkpoint, Git,
+    add_worktree, capture_checkpoint, checkpoint_diff, delete_checkpoints, latest_fork_point,
+    list_checkpoints, restore_checkpoint, review_patch, AddWorktree, CaptureKind, Checkpoint, Git,
 };
 
 fn run(git: &Git, args: &[&str]) -> String {
@@ -182,4 +182,85 @@ fn deleting_a_task_removes_only_its_restore_points() {
 
     assert!(list_checkpoints(&git, "task-1").expect("list").is_empty());
     assert_eq!(list_checkpoints(&git, "task-2").expect("list").len(), 1);
+}
+
+#[test]
+fn a_fork_starts_at_the_latest_restore_point_and_leaves_the_original_alone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let git = init_repo(dir.path());
+    fs::write(dir.path().join("a.txt"), "first\n").expect("write");
+    capture(&git, CaptureKind::TurnEnd).expect("first point");
+    fs::write(dir.path().join("a.txt"), "second\n").expect("write");
+    let latest = capture(&git, CaptureKind::TurnEnd).expect("second point");
+    fs::write(dir.path().join("a.txt"), "after the point\n").expect("write");
+    let points_before = list_checkpoints(&git, "task-1").expect("list");
+    let head_before = run(&git, &["rev-parse", "HEAD"]);
+
+    let point = latest_fork_point(&git, "task-1").expect("fork point");
+    assert_eq!(point.number, 2);
+    assert_eq!(point.commit, latest.commit);
+    assert!(latest.commit.starts_with(&point.short));
+    assert_eq!(point.taken_at.len(), "2026-01-01 00:00".len());
+
+    let fork_dir = tempfile::tempdir().expect("temp dir");
+    let fork_path = fork_dir.path().join("fork");
+    add_worktree(
+        &git,
+        &AddWorktree {
+            branch: "fork-branch".to_owned(),
+            path: fork_path.clone(),
+            base: point.commit,
+        },
+    )
+    .expect("fork worktree");
+
+    assert_eq!(
+        run(&Git::new(&fork_path), &["rev-parse", "HEAD"]),
+        latest.commit
+    );
+    assert_eq!(read(&fork_path, "a.txt"), "second\n");
+    assert_eq!(read(dir.path(), "a.txt"), "after the point\n");
+    assert_eq!(run(&git, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(
+        list_checkpoints(&git, "task-1").expect("list"),
+        points_before
+    );
+}
+
+#[test]
+fn a_task_without_restore_points_cannot_be_forked() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let git = init_repo(dir.path());
+
+    let error = latest_fork_point(&git, "task-1").expect_err("no point");
+
+    assert!(error.to_string().contains("no restore point"));
+}
+
+#[test]
+fn a_review_patch_holds_what_the_snapshot_adds_over_the_target() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let git = init_repo(dir.path());
+    run(&git, &["checkout", "-q", "-b", "task"]);
+    fs::write(dir.path().join("a.txt"), "reviewed\n").expect("write");
+    fs::write(dir.path().join("new.txt"), "new\n").expect("write");
+    let point = capture(&git, CaptureKind::TurnEnd).expect("point");
+
+    let (patch, cut) = review_patch(&git, &point.commit, "main", 1024 * 1024).expect("patch");
+
+    assert!(!cut);
+    assert!(patch.contains("+reviewed"));
+    assert!(patch.contains("b/new.txt"));
+    assert!(!patch.contains(".gitignore"));
+}
+
+#[test]
+fn a_snapshot_equal_to_the_target_has_an_empty_review_patch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let git = init_repo(dir.path());
+    let head = run(&git, &["rev-parse", "HEAD"]);
+
+    let (patch, _) = review_patch(&git, &head, "main", 1024).expect("patch");
+
+    assert!(patch.is_empty());
 }

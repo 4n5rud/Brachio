@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { AGENT_CATALOG, agentOfCore } from "./agent-catalog";
 import type { InstalledAgent } from "./terminal";
 
 const TITLE_CHARS = 80;
@@ -30,13 +31,12 @@ export interface IssueEnvironment {
   agents: readonly InstalledAgent[];
 }
 
-const AGENT_LABEL = { claude_code: "Claude Code", codex: "Codex", grok: "Grok" } as const;
 
 // The body is written in English because it is read by the project's maintainers.
 export function issueBody(error: string, environment: IssueEnvironment): string {
   const system = /\(([^)]+)\)/.exec(navigator.userAgent)?.[1] ?? navigator.platform;
   const agents = environment.agents.map((agent) =>
-    `- ${AGENT_LABEL[agent.kind]}: ${agent.version ?? "unknown version"}`);
+    `- ${AGENT_CATALOG[agentOfCore(agent.kind)].name}: ${agent.version ?? "unknown version"}`);
   return redactPrivate([
     "## What happened",
     error.trim() || "<!-- Describe the problem. -->",

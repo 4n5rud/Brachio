@@ -50,6 +50,19 @@ pub fn port_for_terminal(
 }
 
 fn assign(database: &Database, id: &str) -> Result<u16, String> {
+    // Loopback is enough to see a busy port and does not raise a firewall prompt.
+    assign_with(database, id, |port| {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    })
+}
+
+/// Same as `assign`, with the "is this port free on the machine" check supplied by the caller so
+/// tests do not depend on which ports other processes hold.
+fn assign_with(
+    database: &Database,
+    id: &str,
+    is_free: impl Fn(u16) -> bool,
+) -> Result<u16, String> {
     let sql_error = |error: rusqlite::Error| error.to_string();
     let mut connection = database.lock()?;
     let transaction = connection
@@ -96,8 +109,7 @@ fn assign(database: &Database, id: &str) -> Result<u16, String> {
         }
     }
     let assigned = pool
-        // Loopback is enough to see a busy port and does not raise a firewall prompt.
-        .allocate(|block| TcpListener::bind((Ipv4Addr::LOCALHOST, block.base)).is_ok())
+        .allocate(|block| is_free(block.base))
         .ok_or_else(|| "No free development port is available.".to_owned())?
         .base;
     transaction
@@ -115,15 +127,13 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// Both tests use the first port of the pool; one holds it busy on purpose, so they must not
-    /// run at the same time.
-    static FIRST_PORT_TESTS: Mutex<()> = Mutex::new(());
+    /// Every port is free, whatever else is running on the machine.
+    fn all_free(_port: u16) -> bool {
+        true
+    }
 
     #[test]
     fn assignment_skips_busy_ports_and_remembers_task_reservations() {
-        let _serial = FIRST_PORT_TESTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let connection = brachio_store::open_in_memory().expect("open test database");
         connection.execute_batch(
             "INSERT INTO repos (id, path, default_branch) VALUES ('r', 'repo', 'main');
@@ -132,13 +142,11 @@ mod tests {
                     ('second', 'r', 'Second', '', 'second', 'second', 'active', 2);"
         ).expect("insert test tasks");
         let database = Database(Mutex::new(connection));
-        let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, FIRST_PORT)).ok();
-        let first = assign(&database, "first").expect("assign first");
-        let second = assign(&database, "second").expect("assign second");
-        if busy.is_some() {
-            assert_ne!(first, FIRST_PORT);
-            assert_ne!(second, FIRST_PORT);
-        }
+        let first_port_busy = |port: u16| port != FIRST_PORT;
+        let first = assign_with(&database, "first", first_port_busy).expect("assign first");
+        let second = assign_with(&database, "second", first_port_busy).expect("assign second");
+        assert_ne!(first, FIRST_PORT);
+        assert_ne!(second, FIRST_PORT);
         assert_ne!(first, second);
         assert_eq!(
             assign(&database, "first").expect("read saved assignment"),
@@ -152,9 +160,6 @@ mod tests {
 
     #[test]
     fn an_archived_task_gives_its_port_back_and_a_restored_one_never_shares_it() {
-        let _serial = FIRST_PORT_TESTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let connection = brachio_store::open_in_memory().expect("open test database");
         connection.execute_batch(
             "INSERT INTO repos (id, path, default_branch) VALUES ('r', 'repo', 'main');
@@ -163,14 +168,14 @@ mod tests {
                     ('third', 'r', 'Third', '', 'third', 'third', 'active', 3);"
         ).expect("insert test tasks");
         let database = Database(Mutex::new(connection));
-        let first = assign(&database, "first").expect("assign first");
+        let first = assign_with(&database, "first", all_free).expect("assign first");
 
         database
             .lock()
             .expect("lock")
             .execute("UPDATE tasks SET archived_at_ms = 5 WHERE id = 'first'", [])
             .expect("archive");
-        let third = assign(&database, "third").expect("assign third");
+        let third = assign_with(&database, "third", all_free).expect("assign third");
         assert_eq!(third, first, "the archived task's port is free again");
 
         database
@@ -181,7 +186,7 @@ mod tests {
                 [],
             )
             .expect("restore");
-        let again = assign(&database, "first").expect("assign restored task");
+        let again = assign_with(&database, "first", all_free).expect("assign restored task");
         assert_ne!(
             again, third,
             "a restored task must not share a port with an open one"

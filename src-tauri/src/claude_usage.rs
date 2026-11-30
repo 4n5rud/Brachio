@@ -4,18 +4,28 @@
 //! access token Claude Code already stored for this user. The token is read from the credentials
 //! file (or, on macOS, the login Keychain entry Claude Code writes), handed to `curl` on stdin (never on the command line), and sent to that one HTTPS host.
 //! It is not refreshed, logged or returned to the UI. Results are cached for a minute.
+//!
+//! A Brachio-only account is read from its own `CLAUDE_CONFIG_DIR` folder, and only from there:
+//! its credentials file, then (macOS) the Keychain entry Claude Code keys by that folder. It never
+//! falls back to the system login.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tauri::State;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
+
+use crate::agent_account_env::{AccountsFolder, BUILT_IN};
+use crate::agent_accounts::claude_account_folder;
+use crate::workspace::Database;
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CACHE_TTL: Duration = Duration::from_secs(60);
@@ -23,8 +33,6 @@ const FORCE_FLOOR: Duration = Duration::from_secs(5);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_LIMIT: u64 = 64 * 1024;
 const CREDENTIALS_LIMIT: u64 = 256 * 1024;
-#[cfg(target_os = "macos")]
-const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(windows)]
@@ -55,9 +63,19 @@ struct Credentials {
     expires_at_ms: Option<i64>,
 }
 
-/// Last answer, kept so the bar never asks more than once a minute.
+/// Where the sign-in is read from: the system login, or one account's own config folder.
+#[derive(Debug, Clone, PartialEq)]
+enum Source {
+    System,
+    Account(PathBuf),
+}
+
+type Answer = (Instant, Result<ClaudeUsage, String>);
+
+/// Last answer per account (`None` is the system login), kept so nothing asks more than once a
+/// minute and one account's answer is never shown for another.
 #[derive(Default)]
-pub struct ClaudeUsageCache(Mutex<Option<(Instant, Result<ClaudeUsage, String>)>>);
+pub struct ClaudeUsageCache(Mutex<HashMap<Option<String>, Answer>>);
 
 fn parse_credentials(text: &str) -> Option<Credentials> {
     let root: Value = serde_json::from_str(text).ok()?;
@@ -205,18 +223,40 @@ fn parse_usage(body: &str, plan: Option<String>) -> Result<ClaudeUsage, String> 
     })
 }
 
-fn credentials_path() -> Option<PathBuf> {
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-            Some(PathBuf::from(home).join(".claude"))
-        })?;
+fn credentials_path(source: &Source) -> Option<PathBuf> {
+    let dir = match source {
+        Source::Account(folder) => folder.clone(),
+        Source::System => std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+                Some(PathBuf::from(home).join(".claude"))
+            })?,
+    };
     Some(dir.join(".credentials.json"))
 }
 
-async fn read_credentials_file() -> Option<String> {
-    let path = credentials_path()?;
+/// The Keychain service Claude Code uses for a config folder: the plain name for the default
+/// folder, else the name plus the first 8 hex digits of the SHA-256 of the folder path (as
+/// Claude Code 2.1.332 derives it). `None` when the path is not plain ASCII, because Claude Code
+/// normalises the path to Unicode NFC first and no normaliser is linked here.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keychain_service(config_dir: Option<&Path>) -> Option<String> {
+    let Some(dir) = config_dir else {
+        return Some("Claude Code-credentials".to_owned());
+    };
+    let text = dir.to_str().filter(|text| text.is_ascii())?;
+    let digest = Sha256::digest(text.as_bytes());
+    let suffix: String = digest
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(format!("Claude Code-credentials-{suffix}"))
+}
+
+async fn read_credentials_file(source: &Source) -> Option<String> {
+    let path = credentials_path(source)?;
     if !path.exists() {
         return None;
     }
@@ -231,9 +271,13 @@ async fn read_credentials_file() -> Option<String> {
 
 /// Claude Code on macOS keeps its credentials JSON in the login Keychain; may show a permission prompt.
 #[cfg(target_os = "macos")]
-async fn read_keychain_credentials() -> Option<String> {
+async fn read_keychain_credentials(source: &Source) -> Option<String> {
+    let service = match source {
+        Source::System => keychain_service(None)?,
+        Source::Account(folder) => keychain_service(Some(folder))?,
+    };
     let mut child = Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
+        .args(["find-generic-password", "-s", &service, "-w"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -256,12 +300,18 @@ async fn read_keychain_credentials() -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-async fn read_credentials() -> Result<Credentials, String> {
-    let signed_out = || "Claude Code credentials were not found on this computer.".to_owned();
-    let text = match read_credentials_file().await {
+async fn read_credentials(source: &Source) -> Result<Credentials, String> {
+    let signed_out = || match source {
+        Source::System => "Claude Code credentials were not found on this computer.".to_owned(),
+        Source::Account(_) => {
+            "This account is not signed in to Claude Code, or its sign-in cannot be read."
+                .to_owned()
+        }
+    };
+    let text = match read_credentials_file(source).await {
         Some(text) => Some(text),
         #[cfg(target_os = "macos")]
-        None => read_keychain_credentials().await,
+        None => read_keychain_credentials(source).await,
         #[cfg(not(target_os = "macos"))]
         None => None,
     }
@@ -331,29 +381,61 @@ async fn fetch_body(token: &str) -> Result<String, String> {
     String::from_utf8(body).map_err(|_| failed())
 }
 
-async fn read_claude_usage() -> Result<ClaudeUsage, String> {
-    let credentials = read_credentials().await?;
+async fn read_claude_usage(source: &Source) -> Result<ClaudeUsage, String> {
+    let credentials = read_credentials(source).await?;
     let body = timeout(FETCH_TIMEOUT, fetch_body(&credentials.token))
         .await
         .map_err(|_| "Claude usage lookup timed out.".to_owned())??;
     parse_usage(&body, credentials.plan)
 }
 
-/// Reads the signed-in account's 5-hour and weekly usage; `force` is the manual refresh.
+/// The login to read: none or the built-in choice is the system login; any other id must be a
+/// saved Claude Code account, whose folder is computed here and never taken from the UI.
+fn resolve_source(
+    database: &Database,
+    folder: &AccountsFolder,
+    account_id: Option<&str>,
+) -> Result<(Option<String>, Source), String> {
+    match account_id {
+        None | Some(BUILT_IN) => Ok((None, Source::System)),
+        Some(id) => Ok((
+            Some(id.to_owned()),
+            Source::Account(claude_account_folder(database, folder, id)?),
+        )),
+    }
+}
+
+/// Returns a fresh-enough answer for `key`, as `force` (the manual refresh) allows.
+fn reusable(
+    cache: &HashMap<Option<String>, Answer>,
+    key: &Option<String>,
+    force: bool,
+) -> Option<Result<ClaudeUsage, String>> {
+    let (at, answer) = cache.get(key)?;
+    let reuse = if force { FORCE_FLOOR } else { CACHE_TTL };
+    (at.elapsed() < reuse).then(|| answer.clone())
+}
+
+/// Reads the 5-hour and weekly usage of the system login, or of the Brachio account
+/// `account_id`; `force` is the manual refresh.
 #[tauri::command]
 pub async fn claude_usage(
     force: bool,
+    account_id: Option<String>,
     cache: State<'_, ClaudeUsageCache>,
+    database: State<'_, Database>,
+    folder: State<'_, AccountsFolder>,
 ) -> Result<ClaudeUsage, String> {
-    let mut last = cache.0.lock().await;
-    if let Some((at, answer)) = last.as_ref() {
-        let reuse = if force { FORCE_FLOOR } else { CACHE_TTL };
-        if at.elapsed() < reuse {
-            return answer.clone();
-        }
+    let (key, source) = resolve_source(&database, &folder, account_id.as_deref())?;
+    if let Some(answer) = reusable(&*cache.0.lock().await, &key, force) {
+        return answer;
     }
-    let answer = read_claude_usage().await;
-    *last = Some((Instant::now(), answer.clone()));
+    let answer = read_claude_usage(&source).await;
+    cache
+        .0
+        .lock()
+        .await
+        .insert(key, (Instant::now(), answer.clone()));
     answer
 }
 
@@ -449,5 +531,115 @@ mod tests {
             })
         );
         assert_eq!(usage.weekly, None);
+    }
+
+    fn answer(percent: f64) -> Answer {
+        let window = UsageWindow {
+            used_percent: percent,
+            resets_at: None,
+        };
+        (
+            Instant::now(),
+            Ok(ClaudeUsage {
+                plan: None,
+                session: Some(window),
+                weekly: None,
+            }),
+        )
+    }
+
+    #[test]
+    fn keychain_service_follows_the_config_folder_like_claude_code() {
+        assert_eq!(
+            keychain_service(None).as_deref(),
+            Some("Claude Code-credentials")
+        );
+        assert_eq!(
+            keychain_service(Some(Path::new("/tmp/brachio/accounts/work"))).as_deref(),
+            Some("Claude Code-credentials-a62771a3")
+        );
+        assert_eq!(
+            keychain_service(Some(Path::new("/tmp/brachio/accounts/other"))).as_deref(),
+            keychain_service(Some(Path::new("/tmp/brachio/accounts/other"))).as_deref()
+        );
+        assert_ne!(
+            keychain_service(Some(Path::new("/tmp/brachio/accounts/other"))),
+            keychain_service(Some(Path::new("/tmp/brachio/accounts/work")))
+        );
+        assert_eq!(keychain_service(Some(Path::new("/tmp/\u{c5}/work"))), None);
+    }
+
+    #[test]
+    fn an_account_reads_only_its_own_credentials_file() {
+        let folder = tempfile::tempdir().expect("account folder");
+        let source = Source::Account(folder.path().to_path_buf());
+        assert_eq!(
+            credentials_path(&source),
+            Some(folder.path().join(".credentials.json"))
+        );
+        std::fs::write(folder.path().join(".credentials.json"), CREDENTIALS).expect("credentials");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let credentials = runtime
+            .block_on(read_credentials(&source))
+            .expect("credentials");
+        assert_eq!(credentials.token, "sample-token");
+        let empty = tempfile::tempdir().expect("empty account folder");
+        let error = runtime
+            .block_on(read_credentials(&Source::Account(
+                empty.path().to_path_buf(),
+            )))
+            .expect_err("a signed-out account must not borrow another login");
+        assert!(error.contains("This account is not signed in"));
+    }
+
+    #[test]
+    fn an_unknown_account_id_is_refused_and_the_system_login_needs_no_id() {
+        let database = Database(std::sync::Mutex::new(
+            brachio_store::open_in_memory().expect("database"),
+        ));
+        let root = tempfile::tempdir().expect("accounts folder");
+        let folder = AccountsFolder(root.path().to_path_buf());
+        assert_eq!(
+            resolve_source(&database, &folder, None),
+            Ok((None, Source::System))
+        );
+        assert_eq!(
+            resolve_source(&database, &folder, Some(BUILT_IN)),
+            Ok((None, Source::System))
+        );
+        assert!(resolve_source(&database, &folder, Some("missing")).is_err());
+        brachio_store::add_agent_account(
+            &database.lock().expect("lock"),
+            "c1",
+            "claude_code",
+            "Work",
+            1,
+        )
+        .expect("account");
+        brachio_store::add_agent_account(&database.lock().expect("lock"), "x1", "codex", "Work", 1)
+            .expect("codex account");
+        let (key, source) = resolve_source(&database, &folder, Some("c1")).expect("account");
+        assert_eq!(key.as_deref(), Some("c1"));
+        assert_eq!(source, Source::Account(root.path().join("c1")));
+        assert!(resolve_source(&database, &folder, Some("x1")).is_err());
+    }
+
+    #[test]
+    fn the_cache_keeps_one_answer_per_account() {
+        let mut cache = HashMap::new();
+        cache.insert(None, answer(10.0));
+        cache.insert(Some("work".to_owned()), answer(75.0));
+        let percent = |key: &Option<String>| {
+            reusable(&cache, key, false)
+                .and_then(Result::ok)
+                .and_then(|usage| usage.session)
+                .map(|window| window.used_percent)
+        };
+        assert_eq!(percent(&None), Some(10.0));
+        assert_eq!(percent(&Some("work".to_owned())), Some(75.0));
+        assert_eq!(percent(&Some("other".to_owned())), None);
     }
 }

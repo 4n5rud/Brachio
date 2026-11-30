@@ -29,7 +29,7 @@ One version, in two files that must match: `[workspace.package] version` in `Car
    ```
 
 3. The **Release** workflow checks that the tag matches both version files and is on `main`, drafts a GitHub release with generated notes, builds the Windows and macOS installers and attaches them.
-4. Open the draft. Read the notes, install the build on a real machine, and publish. A draft that should not ship is deleted together with its tag.
+4. Open the draft. Read the notes, install the build on a real machine, and publish. Before publishing, compare the installer sizes and dependency counts with the last release and write both in the draft, for example "Windows setup 8.81 MiB (+0.05), macOS disk image 10.06 MiB (+0.06)" and the same for each crate and package count. Take the sizes from `gh release view <tag> --json assets` for the draft and for the last release, and the counts from `node scripts/size-baseline.mjs` at the tagged commit, with the last release's figures in [`docs/memory-benchmark.md`](../docs/memory-benchmark.md#size-and-dependency-baseline). Add the new figures to that table in the README pull request below. A jump without a matching change in the notes needs an explanation before you publish. A draft that should not ship is deleted together with its tag.
 5. After you publish, update the download links in `README.md` and `docs/readme/README.*.md` to the new version in a small pull request. Never point the README at a draft or a release that does not exist yet; `node scripts/check-public-docs.mjs --links` checks this.
 
 ## Release notes
@@ -39,6 +39,20 @@ GitHub writes them from the pull requests merged since the previous release (for
 ## When the terminal runtime changed
 
 `brachio-runtime` keeps agents alive across app restarts, so after an update an old runtime may still be running with the user's agents in it. If a release contains a fix that lives in the runtime, raise `GENERATION` in `src-tauri/src/runtime_client.rs`. The updated app then starts a new runtime beside the old one, which is told to take no new terminals and ends when its last agent does; agents in it stay reachable, and every new terminal uses the new runtime. Without raising it the old runtime keeps serving, fixes and all, until the user stops their agents.
+
+## Keep-awake smoke check
+
+Use two disposable tasks and test agents that can enter and leave the working state. Enable **Keep awake** in Settings and check the operating system's power requests with `pmset -g assertions` on macOS or `powercfg /requests` on Windows.
+
+1. Start one agent and confirm the operating system lists a Brachio hold.
+2. Start the second agent. Stop the first and confirm the hold persists. Stop the second and confirm it clears.
+3. Start an agent with the setting disabled and confirm the hold stays clear. Enable and disable the setting during the same turn and check that the hold follows it.
+4. With a hold active, quit the desktop app and choose to keep the agents running. The operating system should release the app's hold even while the terminal runtime and detached agents continue.
+5. With a test build that makes acquisition return an error, start an agent with the setting enabled. Confirm the app reports the failure and the operating system lists no Brachio hold.
+
+Only the desktop app holds the computer awake. Once the app has quit, agents kept running in `brachio-runtime` hold nothing, so the computer may sleep while they work; step 4 checks that the hold is gone after the quit.
+
+Record the result on each supported desktop platform. These checks do not require the machine to enter sleep.
 
 ## What a release does not do yet
 

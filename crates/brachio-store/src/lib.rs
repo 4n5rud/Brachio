@@ -1,5 +1,6 @@
 //! SQLite storage. One writer connection in WAL mode.
 
+mod agent_account_record;
 mod child_report;
 mod database;
 mod decision_gate_record;
@@ -12,6 +13,7 @@ mod project_cue_record;
 mod prompt_history_record;
 mod qa_result_record;
 mod repo_record;
+mod review_record;
 mod task_activity_record;
 mod task_pin_record;
 mod task_profile_record;
@@ -19,6 +21,11 @@ mod task_record;
 mod task_tabs;
 mod usage_record;
 
+pub use agent_account_record::{
+    add_agent_account, agent_account, agent_accounts, default_agent_account, remove_agent_account,
+    rename_agent_account, set_default_agent_account, set_task_agent_account, task_agent_account,
+    AgentAccount, MAX_ACCOUNTS_PER_AGENT, MAX_ACCOUNT_NAME_CHARS,
+};
 pub use child_report::{child_reports, ChildReport};
 pub use database::{open, open_in_memory, StoreError};
 pub use decision_gate_record::{
@@ -54,6 +61,10 @@ pub use qa_result_record::{
     QaResultRecord, MAX_QA_RESULTS_PER_TASK,
 };
 pub use repo_record::{NewRepo, RepoRecord};
+pub use review_record::{
+    add_review_comment, decide_review_comments, link_review, pending_review_comments,
+    review_source, ReviewComment, MAX_PENDING_REVIEW_COMMENTS,
+};
 pub use task_activity_record::{
     record_activity, task_activity, ActivityEntry, ACTIVITY_KINDS, MAX_ACTIVITY_DETAIL_CHARS,
     MAX_TASK_ACTIVITY,
@@ -63,8 +74,8 @@ pub use task_profile_record::{join_compare_group, set_task_profile, task_profile
 pub use task_record::{ChildInsertError, NewTask, TaskRecord};
 pub use task_tabs::{
     add_task_tab, close_task_tab, forget_retired_secondary_tab, load_task_tabs, rename_task_tab,
-    reorder_task_tabs, retired_secondary_tabs, task_tab, task_tab_names, task_tabs, TabKind,
-    TaskTab,
+    reorder_task_tabs, retired_secondary_tabs, set_task_tab_conversation, task_tab,
+    task_tab_conversation, task_tab_names, task_tabs, TabKind, TaskTab,
 };
 pub use usage_record::{
     limit_history, record_limit_snapshot, usage_apply, usage_file_state, usage_reset, usage_rows,

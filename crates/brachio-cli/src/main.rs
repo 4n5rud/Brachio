@@ -67,12 +67,28 @@ enum Hook {
     /// Let the user answer a permission question in the app. Prints the agent's answer, or
     /// nothing when the app does not answer, so the agent asks in the terminal as usual.
     PermissionRequest,
+    /// Refuse a tool call that reads or writes a known credential file. Prints nothing for any
+    /// other call, so the agent's normal permission flow decides.
+    PreToolUse,
     /// Tell the agent, once per new message, that mail is waiting. Prints nothing otherwise.
     Mail,
+    /// Report a Claude Code prompt boundary to the app.
+    Prompt,
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Hook { hook: Hook::Prompt } => {
+            mail_hook::prompt_ready();
+            Ok(())
+        }
+        Command::Hook {
+            hook: Hook::PreToolUse,
+        } => {
+            // Fails open: any problem prints nothing and exits normally, never blocking the tool.
+            pre_tool_use();
+            Ok(())
+        }
         Command::Hook { hook: Hook::Mail } => {
             // Like the permission hook, it must never block the agent.
             mail_hook::run();
@@ -95,12 +111,57 @@ fn main() -> Result<()> {
         Command::Skills { command } => skills::run(command),
         Command::Notify { event } => bail!("notify is not implemented yet (event {event}); M1"),
         Command::Mcp => {
-            brachio_mcp::serve(
+            brachio_mcp::serve_with(
                 std::io::stdin().lock(),
-                std::io::stdout().lock(),
+                || std::io::stdout().lock(),
                 mcp_tools::McpTools,
             )?;
             Ok(())
+        }
+    }
+}
+
+fn pre_tool_use() {
+    let mut input = String::new();
+    if std::io::stdin().read_to_string(&mut input).is_err() {
+        return;
+    }
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&input) else {
+        return;
+    };
+    let (Some(tool), Some(tool_input)) = (
+        parsed.get("tool_name").and_then(serde_json::Value::as_str),
+        parsed.get("tool_input"),
+    ) else {
+        return;
+    };
+    let Some(home) = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
+    else {
+        return;
+    };
+    let Some(reason) = brachio_agent::dangerous_call(tool, tool_input, &home) else {
+        return;
+    };
+    println!("{}", approval::pre_tool_use_deny(&reason));
+    // Telling the app is best effort; the call is already refused.
+    if let (Ok(endpoint), Ok(key)) = (
+        std::env::var(ENDPOINT_VARIABLE),
+        std::env::var(KEY_VARIABLE),
+    ) {
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            let _ = runtime.block_on(brachio_runtime::mailbox::call(
+                &endpoint,
+                &brachio_runtime::mailbox::MailRequest::ToolBlocked {
+                    key,
+                    tool: tool.to_owned(),
+                    reason,
+                },
+            ));
         }
     }
 }

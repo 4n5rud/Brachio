@@ -203,7 +203,8 @@ export function Inspector(props: {
         </Match>
         <Match when={pane() === "activity"}>
           <Show when={props.task.id} keyed>{(id) => <TaskAlwaysAllow taskId={id} />}</Show>
-          <TaskActivityList items={history.latest?.id === props.task.id ? history.latest.items : []} now={props.now} />
+          <TaskActivityList items={history.latest?.id === props.task.id ? history.latest.items : []} now={props.now}
+            taskId={props.task.id} />
         </Match>
       </Switch>
     </aside>

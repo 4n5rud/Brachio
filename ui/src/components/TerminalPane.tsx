@@ -22,8 +22,8 @@ import { previewIfRegistered } from "../lib/local-preview";
 import { isMac } from "../lib/shortcut";
 import { findTerminalLinks, joinCells, taskRelativePath, type CellText } from "../lib/terminal-links";
 import { releaseTerminal } from "../lib/terminal-release";
-import { codexConversations, forgetUncertainLaunch, openTerminal, savedScreen, type AgentKind, type CodexConversation, type TerminalHandle } from "../lib/terminal";
-import { takeDraftProblem, type DraftProblem } from "../lib/draft-problem";
+import { asksToChooseCodexConversation, codexConversations, forgetUncertainLaunch, openTerminal, savedScreen, type AgentKind, type CodexConversation, type TerminalHandle } from "../lib/terminal";
+import { canAcceptDraft, takeDraftProblem, type DraftProblem } from "../lib/draft-problem";
 import { bracketedPaste, isCopyKey, isNativePasteKey, pastedImage, pasteText, terminalClipboardText } from "../lib/terminal-paste";
 import { registerShellDropTarget } from "../lib/terminal-drop";
 import { MAX_TERMINAL_LINES } from "../lib/attachments";
@@ -31,10 +31,12 @@ import { registerTerminalTail } from "../lib/terminal-tail";
 import { SetupMarkerFilter, type SetupResult } from "../lib/setup-signal";
 import { onShellInput } from "../lib/shell-input";
 import { typedSinceSubmit } from "../lib/typed-input";
+import { acknowledgeAgentMail, mailInput, nextAgentMail } from "../lib/mailbox";
 import { createEarlyOutput, EARLY_OUTPUT_MAX_BYTES } from "../lib/early-output";
 import { silenceDeviceAttributes } from "../lib/terminal-queries";
 import { keepHangulSyllables } from "../lib/hangul-input";
 import { requestSelectionSend } from "../lib/selection-send";
+import { panelsMoving } from "../lib/panel-motion";
 
 /** What to run. Without it the pane stays an empty terminal. */
 export interface TerminalSession {
@@ -117,6 +119,10 @@ const SIGN_IN: Record<AgentKind, { name: string; command: string }> = {
   claude_code: { name: "Claude Code", command: "claude auth login" },
   codex: { name: "Codex", command: "codex login" },
   grok: { name: "Grok", command: "grok" },
+  gemini: { name: "Gemini", command: "gemini" },
+  opencode: { name: "OpenCode", command: "opencode" },
+  cursor: { name: "Cursor", command: "agent login" },
+  copilot: { name: "Copilot", command: "copilot" },
 };
 
 const cssVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -135,10 +141,10 @@ export interface DraftInsert {
   userTyped: boolean;
 }
 
-/** `steering` also accepts a working agent, for a follow-up the agent folds into its running turn. */
-export type PrepareDraft = ((text: string, options?: { steering?: boolean }) => DraftInsert | undefined) & {
+/** A working agent accepts drafts too: its prompt stays open and the text is queued or folded into the running turn. */
+export type PrepareDraft = ((text: string) => DraftInsert | undefined) & {
   /** Why `prepare` returned nothing, for the message the person sees. */
-  problem?: (steering?: boolean) => DraftProblem;
+  problem?: () => DraftProblem;
 };
 
 export function TerminalPane(props: {
@@ -155,6 +161,8 @@ export function TerminalPane(props: {
   theme?: string;
   /** Called with the agent's reported state, and with `exited` when the process ends. */
   onStatus?: (status: AgentState, message: string | null) => void;
+  mailRevision?: number;
+  mailReady?: boolean;
   registerDraftWriter?: (prepare: PrepareDraft) => () => void;
   /** Saves a picture pasted into the agent terminal and puts its path in the input; resolves to whether it went in. */
   onPasteImage?: (image: Blob) => Promise<boolean>;
@@ -162,6 +170,7 @@ export function TerminalPane(props: {
   onInsertPrompt?: () => Promise<boolean>;
   /** Opens the problem report with the error text. */
   onReport?: (message: string) => void;
+  onAgentSettings?: () => void;
 }) {
   let host!: HTMLDivElement;
   const [canReopen, setCanReopen] = createSignal(false);
@@ -274,6 +283,49 @@ export function TerminalPane(props: {
     let promptTimer: ReturnType<typeof setTimeout> | undefined;
     const session = props.session;
     let typeInPrompt: string | null = null;
+    const mailKey = session?.agent ? session.key : undefined;
+    let sendingMail = false;
+    let waitingForTurn = false;
+    let pendingMailAck: string | undefined;
+    let mailTimer: ReturnType<typeof setTimeout> | undefined;
+    const canDeliverMail = () => props.mailReady && props.mailRevision && handle && !disposed
+      && !exited && !blocked && !working && !userTyped && !waitingForTurn
+      && typeInPrompt === null && promptTimer === undefined && term.modes.bracketedPasteMode;
+    const scheduleMail = () => {
+      clearTimeout(mailTimer);
+      if (mailKey && !disposed && (pendingMailAck || canDeliverMail())) {
+        mailTimer = setTimeout(() => void deliverMail(mailKey), 300);
+      }
+    };
+    const deliverMail = async (key: string) => {
+      if (sendingMail || disposed) return;
+      sendingMail = true;
+      try {
+        if (!pendingMailAck) {
+          if (!canDeliverMail()) return;
+          const destination = handle;
+          const revision = inputRevision;
+          const message = await nextAgentMail(key);
+          if (!message || !destination || handle !== destination || revision !== inputRevision || !canDeliverMail()) return;
+          waitingForTurn = true;
+          inputRevision += 1;
+          await destination.write(mailInput(message));
+          pendingMailAck = message.id;
+        }
+        await acknowledgeAgentMail(key, pendingMailAck);
+        pendingMailAck = undefined;
+      } catch (error) {
+        console.warn("Could not deliver the agent message", error);
+        if (pendingMailAck && !disposed) mailTimer = setTimeout(() => void deliverMail(key), 2000);
+      } finally {
+        sendingMail = false;
+      }
+    };
+    createEffect(() => {
+      if (!props.mailReady) waitingForTurn = false;
+      props.mailRevision;
+      scheduleMail();
+    });
     let initialInputPending = session?.initialInput ?? null;
     const start = (resume: boolean, initialPrompt: string | null, codexConversationId?: string) => {
       if (savedView()) term.reset();
@@ -297,6 +349,8 @@ export function TerminalPane(props: {
         for (const bytes of earlyOutput.drain()) write(bytes);
       };
       clearTimeout(promptTimer);
+      promptTimer = undefined;
+      waitingForTurn = false;
       typeInPrompt = null;
       handle = null;
       exited = false;
@@ -326,8 +380,9 @@ export function TerminalPane(props: {
           blocked = message.status.state === "blocked";
           setAuthNeeded(message.status.state === "blocked" && message.status.reason === "auth");
           working = message.status.state === "working";
-          if (working) userTyped = false;
+          if (working && session.agent !== "claude_code") waitingForTurn = false;
           props.onStatus?.(message.status, message.message);
+          scheduleMail();
           return;
         }
         if (message.type === "restored") {
@@ -395,34 +450,37 @@ export function TerminalPane(props: {
           // ConPTY can ask for cursor position before the open request resolves.
           // Render only after the terminal can send its response to this PTY.
           flushEarlyOutput(writeOutput);
+          scheduleMail();
         })
         .catch((error: unknown) => {
           if (disposed || launch !== generation) return;
+          if (session.agent === "codex" && session.key && asksToChooseCodexConversation(error)) {
+            void offerCodexConversations(session.key);
+            return;
+          }
           const uncertain = /BRACHIO_LAUNCH_UNCERTAIN:([0-9a-f-]{36})/i.exec(String(error));
           setUncertainOperation(uncertain?.[1]);
-          term.writeln(`\r\n${t("terminal.startFailed")}: ${uncertain ? t("terminal.launchUncertain") : String(error)}`);
+          const detail = String(error).startsWith("ISOLATED_LOGIN_REQUIRED:") ? t("settings.accountSignInRequired") : String(error);
+          term.writeln(`\r\n${t("terminal.startFailed")}: ${uncertain ? t("terminal.launchUncertain") : detail}`);
           setCanReopen(true);
           if (!uncertain) setEnded({ kind: "failed", reason: String(error) });
           props.onStatus?.({ state: "error" }, null);
         });
     };
-    const prepareOpen = async (resume: boolean, initialPrompt: string | null) => {
-      if (resume && session?.agent === "codex" && session.key) {
-        setCanReopen(false);
-        setEnded(undefined);
-        setCheckingConversations(true);
-        setConversationCheckFailed(false);
-        const candidates = await codexConversations(session.key).catch(() => undefined);
-        if (disposed) return;
-        setCheckingConversations(false);
-        if (!candidates || candidates.length > 0) {
-          setConversationCheckFailed(!candidates);
-          setChoices(candidates ?? []);
-          return;
-        }
-      }
-      start(resume, initialPrompt);
+    // The app decides which conversation a Codex tab continues when it starts. Only when nothing
+    // confirms the tab's own conversation is the person asked to choose one.
+    const offerCodexConversations = async (key: string) => {
+      setCanReopen(false);
+      setEnded(undefined);
+      setCheckingConversations(true);
+      setConversationCheckFailed(false);
+      const candidates = await codexConversations(key).catch(() => undefined);
+      if (disposed) return;
+      setCheckingConversations(false);
+      setConversationCheckFailed(!candidates);
+      setChoices(candidates ?? []);
     };
+    const prepareOpen = (resume: boolean, initialPrompt: string | null) => start(resume, initialPrompt);
     chooseConversation = (id) => {
       if (!choices()) return;
       setChoices(undefined);
@@ -438,8 +496,9 @@ export function TerminalPane(props: {
       term.focus();
     };
     void prepareOpen(session?.resume === true && session.agent !== null, session?.prompt ?? null);
-    const canPasteDraft = (steering = false) => session?.agent && !exited && !disposed && !blocked
-      && (steering || !working) && props.active && term.modes.bracketedPasteMode;
+    const canPasteDraft = () => canAcceptDraft({
+      agent: Boolean(session?.agent), exited, disposed, blocked, active: props.active === true, bracketedPaste: term.modes.bracketedPasteMode,
+    });
     // Puts the command in the agent's input without pressing Enter. Unlike a draft it is allowed
     // while the agent waits for sign-in, which is what marks the terminal as blocked.
     insertSignIn = async () => {
@@ -447,32 +506,30 @@ export function TerminalPane(props: {
       if (!destination || !session?.agent || exited || disposed || !props.active || !term.modes.bracketedPasteMode) return false;
       inputRevision += 1;
       editedBeforePrompt = true;
+      userTyped = true;
       await destination.write(bracketedPaste(SIGN_IN_INPUT, true));
       term.focus();
       return true;
     };
-    const writeDraft: PrepareDraft = (text, options) => {
+    const writeDraft: PrepareDraft = (text) => {
       const destination = handle;
-      const steering = options?.steering === true;
-      if (!destination || !canPasteDraft(steering)) return undefined;
+      if (!destination || !canPasteDraft()) return undefined;
       const revision = inputRevision;
       const insert = async (submit = false) => {
-        if (handle !== destination || inputRevision !== revision || !canPasteDraft(steering)) return false;
+        if (handle !== destination || inputRevision !== revision || !canPasteDraft()) return false;
         inputRevision += 1;
         editedBeforePrompt = true;
+        if (submit) {
+          waitingForTurn = true;
+          userTyped = false;
+        } else userTyped = true;
         await destination.write(bracketedPaste(text, true) + (submit ? "\r" : ""));
-        if (submit) userTyped = false;
         if (destination === handle && props.active) term.focus();
         return true;
       };
       return { insert, userTyped };
     };
-    writeDraft.problem = (steering = false) => {
-      if (exited) return "exited";
-      if (blocked) return "blocked";
-      if (working && !steering) return "working";
-      return "notReady";
-    };
+    writeDraft.problem = () => (exited ? "exited" : blocked ? "blocked" : "notReady");
     const unregister = props.registerDraftWriter?.(writeDraft);
 
     // Typed like a paste and never submitted, so dropped paths wait for the person to press Enter.
@@ -521,7 +578,10 @@ export function TerminalPane(props: {
     function writeOutput(bytes: Uint8Array) {
       lastOutputAt = Date.now();
       if (!setupMarkers) {
-        term.write(bytes, schedulePrompt);
+        term.write(bytes, () => {
+          schedulePrompt();
+          scheduleMail();
+        });
         return;
       }
       const { output, results } = setupMarkers.feed(bytes);
@@ -540,6 +600,7 @@ export function TerminalPane(props: {
       typeInPrompt = null;
       const destination = handle;
       promptTimer = setTimeout(async () => {
+        promptTimer = undefined;
         if (!destination || destination !== handle || exited || disposed) return;
         if (session?.agent && editedBeforePrompt) {
           term.writeln(`\r\n[${t("terminal.promptDeferredAfterInput")}]`);
@@ -553,6 +614,7 @@ export function TerminalPane(props: {
         }
         try {
           if (session?.agent) {
+            waitingForTurn = true;
             await destination.write(bracketedPaste(prompt, true) + "\r");
           } else {
             await destination.write(`${prompt}\r`);
@@ -570,7 +632,10 @@ export function TerminalPane(props: {
     // onData also receives replies to terminal queries. Track user gestures separately.
     const keys = term.onKey(({ key }) => {
       noteUserInput();
+      const hadDraft = userTyped;
       userTyped = typedSinceSubmit(userTyped, key);
+      if (hadDraft && (key === "\r" || key === "\n")) waitingForTurn = true;
+      else scheduleMail();
     });
     const notePastedInput = () => { noteUserInput(); userTyped = true; };
     host.addEventListener("paste", notePastedInput, true);
@@ -748,11 +813,22 @@ export function TerminalPane(props: {
       ));
     });
 
-    const observer = new ResizeObserver(fitVisible);
+    // While a side panel slides the host changes size on every frame; it is fitted once, after the slide.
+    let fitAfterMotion = false;
+    const observer = new ResizeObserver(() => {
+      if (panelsMoving()) fitAfterMotion = true;
+      else fitVisible();
+    });
+    createEffect(() => {
+      if (panelsMoving() || !fitAfterMotion) return;
+      fitAfterMotion = false;
+      fitVisible();
+    });
     observer.observe(host);
     onCleanup(() => {
       disposed = true;
       clearTimeout(promptTimer);
+      clearTimeout(mailTimer);
       clearTimeout(resizeTimer);
       unregister?.();
       host.removeEventListener("paste", notePastedInput, true);
@@ -900,15 +976,20 @@ export function TerminalPane(props: {
           if (e.kind === "detached") {
             return <Notice tone="error" lead={t("terminal.detached")} actions={reopenAction(true)} />;
           }
+          const isolatedLogin = e.reason.startsWith("ISOLATED_LOGIN_REQUIRED:");
+          const reason = isolatedLogin ? t("settings.accountSignInRequired") : e.reason;
           const blocked = blockedFolder(e.reason);
           if (blocked !== null) return <FolderAccessNotice path={blocked} onRetry={() => reopen()} />;
           return (
             <Notice tone="error" lead={t("terminal.startFailed")}
               actions={<>{reopenAction(false)}
+                <Show when={isolatedLogin && props.onAgentSettings}>
+                  <Button size="sm" onClick={() => props.onAgentSettings?.()}>{t("settings.accountManage")}</Button>
+                </Show>
                 <Show when={props.onReport}>
                   <Button size="sm" onClick={() => props.onReport?.(e.reason)}>{t("error.report")}</Button>
                 </Show></>}>
-              {t("terminal.failureDetail").replace("{detail}", () => e.reason)}
+              {t("terminal.failureDetail").replace("{detail}", () => reason)}
             </Notice>
           );
         }}

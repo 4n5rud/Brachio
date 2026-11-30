@@ -1,10 +1,12 @@
 //! Native CLI authentication and read-only Codex quota reporting.
 
+use std::collections::HashMap;
 use std::env;
+use std::future::Future;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brachio_agent::{find_on_path, AgentKind, ResolvedCommand};
 use serde::{Deserialize, Serialize};
@@ -12,11 +14,18 @@ use serde_json::{json, Value};
 use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
+
+use crate::agent_account_env::{account_environment, config_variable, AccountsFolder};
+use crate::workspace::{new_id, now_ms, Database};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_AUTH_READS: usize = 2;
+const CACHE_TTL: Duration = Duration::from_secs(60);
+const CODEX_ACCOUNT_TIMEOUT: Duration = Duration::from_millis(500);
 const PROTOCOL_LIMIT: u64 = 512 * 1024;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -30,37 +39,399 @@ fn resolved_cli(kind: AgentKind, args: &[&str]) -> Result<ResolvedCommand, Strin
     ResolvedCommand::new(&executable, &args).map_err(|error| error.to_string())
 }
 
-fn cli(kind: AgentKind, args: &[&str]) -> Result<Command, String> {
+fn cli(
+    kind: AgentKind,
+    args: &[&str],
+    environment: &[(String, String)],
+) -> Result<Command, String> {
     let resolved = resolved_cli(kind, args)?;
-    let mut command = Command::new(resolved.program);
+    let mut command = Command::from(configured_cli(resolved, environment));
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
-    command
-        .args(resolved.args)
-        .envs(resolved.env)
-        .kill_on_drop(true);
+    command.kill_on_drop(true);
     Ok(command)
 }
 
-/// Only account metadata intended for display is returned.
+fn configured_cli(
+    resolved: ResolvedCommand,
+    environment: &[(String, String)],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(resolved.program);
+    command
+        .args(resolved.args)
+        .envs(resolved.env)
+        .envs(environment.iter().cloned());
+    command
+}
+
+/// A completed read is shared with callers that arrived while it was running.
+struct CachedReading<T> {
+    completed_at: Instant,
+    result: Result<T, String>,
+}
+
+/// Serializes CLI reads and keeps the most recent answer.
+struct Cached<T>(AsyncMutex<Option<CachedReading<T>>>);
+
+impl<T> Default for Cached<T> {
+    fn default() -> Self {
+        Self(AsyncMutex::new(None))
+    }
+}
+
+impl<T: Clone> Cached<T> {
+    async fn get(
+        &self,
+        force: bool,
+        ttl: Duration,
+        read: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        let requested_at = Instant::now();
+        let mut last = self.0.lock().await;
+        if let Some(reading) = last.as_ref() {
+            let finished_while_waiting = reading.completed_at > requested_at;
+            let fresh = !force && reading.result.is_ok() && reading.completed_at.elapsed() < ttl;
+            if finished_while_waiting || fresh {
+                return reading.result.clone();
+            }
+        }
+        let result = read.await;
+        *last = Some(CachedReading {
+            completed_at: Instant::now(),
+            result: result.clone(),
+        });
+        result
+    }
+
+    async fn clear(&self) {
+        *self.0.lock().await = None;
+    }
+}
+
+type AuthKey = (AgentKind, Option<String>);
+type AuthCache = Arc<Cached<AgentAuthStatus>>;
+
+/// Recent sign-in and Codex usage readings, shared by the status bar and the settings tab.
+pub struct AgentReadings {
+    auth: Mutex<HashMap<AuthKey, AuthCache>>,
+    auth_slots: Semaphore,
+    codex_usage: Cached<CodexQuota>,
+}
+
+impl Default for AgentReadings {
+    fn default() -> Self {
+        Self {
+            auth: Mutex::default(),
+            auth_slots: Semaphore::new(MAX_AUTH_READS),
+            codex_usage: Cached::default(),
+        }
+    }
+}
+
+impl AgentReadings {
+    fn auth_cache(&self, kind: AgentKind, id: Option<&str>) -> Result<AuthCache, String> {
+        let mut caches = self.auth.lock().map_err(|error| error.to_string())?;
+        Ok(Arc::clone(
+            caches.entry((kind, id.map(str::to_owned))).or_default(),
+        ))
+    }
+
+    async fn auth_status(
+        &self,
+        cache: &AuthCache,
+        force: bool,
+        read: impl Future<Output = Result<AgentAuthStatus, String>>,
+    ) -> Result<AgentAuthStatus, String> {
+        cache
+            .get(force, CACHE_TTL, async {
+                let _slot = self
+                    .auth_slots
+                    .acquire()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                read.await
+            })
+            .await
+    }
+
+    fn invalidate_auth(&self, kind: AgentKind, id: Option<&str>) -> Result<(), String> {
+        let mut caches = self.auth.lock().map_err(|error| error.to_string())?;
+        caches.remove(&(kind, id.map(str::to_owned)));
+        Ok(())
+    }
+}
+
+/// One registered login in the account picker.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountChoice {
+    id: Option<String>,
+    name: String,
+    is_default: bool,
+}
+
+fn account_agent(kind: AgentKind) -> Result<&'static str, String> {
+    config_variable(kind)
+        .map(|_| kind.spec().id)
+        .ok_or_else(|| format!("{} signs in from its own terminal.", kind.spec().name))
+}
+
+fn get_account(
+    db: &rusqlite::Connection,
+    kind: AgentKind,
+    id: &str,
+) -> Result<brachio_store::AgentAccount, String> {
+    let agent = account_agent(kind)?;
+    let account = brachio_store::agent_account(db, id).map_err(|error| error.to_string())?;
+    if account.agent != agent {
+        return Err("The account belongs to another agent.".to_owned());
+    }
+    Ok(account)
+}
+
+fn selected_environment(
+    database: &Database,
+    folder: &AccountsFolder,
+    kind: AgentKind,
+    account_id: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(id) = account_id else {
+        return Ok(Vec::new());
+    };
+    let account = get_account(&*database.lock()?, kind, id)?;
+    account_environment(&folder.0, kind, &account)
+}
+
+/// The config folder of a saved Claude Code account, as the environment would hand it to the CLI.
+/// Fails for an unknown id or an account of another agent.
+pub(crate) fn claude_account_folder(
+    database: &Database,
+    folder: &AccountsFolder,
+    account_id: &str,
+) -> Result<std::path::PathBuf, String> {
+    let environment =
+        selected_environment(database, folder, AgentKind::ClaudeCode, Some(account_id))?;
+    environment
+        .into_iter()
+        .find(|(name, _)| config_variable(AgentKind::ClaudeCode) == Some(name.as_str()))
+        .map(|(_, value)| value.into())
+        .ok_or_else(|| "This account has no configuration folder.".to_owned())
+}
+
+/// Lists the built-in login and the extra accounts for an agent.
+#[tauri::command]
+pub fn agent_accounts_list(
+    agent: AgentKind,
+    database: State<'_, Database>,
+) -> Result<Vec<AccountChoice>, String> {
+    let accounts = brachio_store::agent_accounts(&*database.lock()?, account_agent(agent)?)
+        .map_err(|error| error.to_string())?;
+    let builtin = AccountChoice {
+        id: None,
+        name: "Built-in".to_owned(),
+        is_default: !accounts.iter().any(|account| account.is_default),
+    };
+    Ok(std::iter::once(builtin)
+        .chain(accounts.into_iter().map(|account| AccountChoice {
+            id: Some(account.id),
+            name: account.name,
+            is_default: account.is_default,
+        }))
+        .collect())
+}
+
+/// Registers an extra login with its own CLI configuration.
+#[tauri::command]
+pub fn agent_account_add(
+    agent: AgentKind,
+    name: String,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    brachio_store::add_agent_account(
+        &*database.lock()?,
+        &new_id(),
+        account_agent(agent)?,
+        &name,
+        now_ms(),
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// Changes an extra account’s display name.
+#[tauri::command]
+pub fn agent_account_rename(
+    agent: AgentKind,
+    account_id: String,
+    name: String,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    let db = database.lock()?;
+    get_account(&db, agent, &account_id)?;
+    brachio_store::rename_agent_account(&db, &account_id, &name).map_err(|error| error.to_string())
+}
+
+/// Removes an extra account from Brachio.
+#[tauri::command]
+pub fn agent_account_remove(
+    agent: AgentKind,
+    account_id: String,
+    readings: State<'_, AgentReadings>,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    let db = database.lock()?;
+    get_account(&db, agent, &account_id)?;
+    brachio_store::remove_agent_account(&db, &account_id).map_err(|error| error.to_string())?;
+    readings.invalidate_auth(agent, Some(&account_id))
+}
+
+/// Changes which login new tasks use by default.
+#[tauri::command]
+pub fn agent_account_set_default(
+    agent: AgentKind,
+    account_id: Option<String>,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    brachio_store::set_default_agent_account(
+        &*database.lock()?,
+        account_agent(agent)?,
+        account_id.as_deref(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Only account metadata intended for display is returned.
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAuthStatus {
     signed_in: bool,
     account: Option<String>,
 }
 
+/// The login pinned to a task, without credential or provider metadata.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAccountInfo {
+    agent: AgentKind,
+    name: Option<String>,
+    source: TaskAccountSource,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskAccountSource {
+    Shared,
+    Isolated,
+    Removed,
+}
+
+fn account_info(
+    db: &rusqlite::Connection,
+    task_id: &str,
+) -> Result<Option<TaskAccountInfo>, String> {
+    use brachio_store::{StoreError, TaskRecord};
+
+    let task = TaskRecord::get(db, task_id).map_err(|error| error.to_string())?;
+    let agent = match task.agent_kind.as_deref() {
+        Some("codex") => AgentKind::Codex,
+        Some("claude_code") => AgentKind::ClaudeCode,
+        _ => return Ok(None),
+    };
+    let (name, source) = if let Some(id) =
+        brachio_store::task_agent_account(db, task_id).map_err(|error| error.to_string())?
+    {
+        match brachio_store::agent_account(db, &id) {
+            Ok(account) if account.agent == agent.spec().id => {
+                (Some(account.name), TaskAccountSource::Isolated)
+            }
+            Ok(_) | Err(StoreError::NotFound { .. }) => (None, TaskAccountSource::Removed),
+            Err(error) => return Err(error.to_string()),
+        }
+    } else {
+        (None, TaskAccountSource::Shared)
+    };
+    Ok(Some(TaskAccountInfo {
+        agent,
+        name,
+        source,
+    }))
+}
+
+/// Reports the account a saved task uses.
+#[tauri::command]
+pub fn task_agent_account_info(
+    task_id: String,
+    database: State<'_, Database>,
+) -> Result<Option<TaskAccountInfo>, String> {
+    account_info(&*database.lock()?, &task_id)
+}
+
 /// Reads sign-in status through the installed CLI.
 #[tauri::command]
-pub async fn agent_auth_status(kind: AgentKind) -> Result<AgentAuthStatus, String> {
+pub async fn agent_auth_status(
+    kind: AgentKind,
+    account_id: Option<String>,
+    force: Option<bool>,
+    readings: State<'_, AgentReadings>,
+    database: State<'_, Database>,
+    folder: State<'_, AccountsFolder>,
+) -> Result<AgentAuthStatus, String> {
+    account_agent(kind)?;
+    let (environment, cache) = if let Some(id) = account_id.as_deref() {
+        let db = database.lock()?;
+        let account = get_account(&db, kind, id)?;
+        // Validate and register the cache under the same lock used when removing an account.
+        (
+            account_environment(&folder.0, kind, &account)?,
+            readings.auth_cache(kind, Some(id))?,
+        )
+    } else {
+        (Vec::new(), readings.auth_cache(kind, None)?)
+    };
+    let result = readings
+        .auth_status(
+            &cache,
+            force.unwrap_or(false),
+            read_auth_status(kind, &environment),
+        )
+        .await;
+    if let Some(id) = account_id.as_deref() {
+        get_account(&*database.lock()?, kind, id)?;
+    }
+    result
+}
+
+/// Requires an authenticated isolated login before a new agent process starts.
+pub async fn check_isolated_login(
+    kind: Option<AgentKind>,
+    environment: &[(String, String)],
+) -> Result<(), String> {
+    let Some(kind) = kind.filter(|_| !environment.is_empty()) else {
+        return Ok(());
+    };
+    if matches!(read_auth_status(kind, environment).await, Ok(status) if status.signed_in) {
+        return Ok(());
+    }
+    Err("ISOLATED_LOGIN_REQUIRED: Sign in to this Brachio-only account in Settings > Agents, then retry.".to_owned())
+}
+
+async fn read_auth_status(
+    kind: AgentKind,
+    environment: &[(String, String)],
+) -> Result<AgentAuthStatus, String> {
     let args: &[&str] = match kind {
         AgentKind::Codex => &["login", "status"],
         AgentKind::ClaudeCode => &["auth", "status", "--json"],
-        AgentKind::Grok => return Err("Grok signs in from its own terminal.".to_owned()),
+        _ => {
+            return Err(format!(
+                "{} signs in from its own terminal.",
+                kind.spec().name
+            ))
+        }
     };
     let output = timeout(
         STATUS_TIMEOUT,
-        cli(kind, args)?
+        cli(kind, args, environment)?
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output(),
@@ -76,7 +447,14 @@ pub async fn agent_auth_status(kind: AgentKind) -> Result<AgentAuthStatus, Strin
             })
         }
         AgentKind::Codex => Err("Codex did not report its sign-in status.".to_owned()),
-        AgentKind::Grok => Err("Grok signs in from its own terminal.".to_owned()),
+        AgentKind::Grok
+        | AgentKind::Gemini
+        | AgentKind::OpenCode
+        | AgentKind::Cursor
+        | AgentKind::Copilot => Err(format!(
+            "{} signs in from its own terminal.",
+            kind.spec().name
+        )),
         AgentKind::ClaudeCode => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -145,14 +523,44 @@ impl SignInRun {
 #[tauri::command]
 pub async fn codex_auth_action(
     action: CodexAuthAction,
+    kind: Option<AgentKind>,
+    account_id: Option<String>,
+    database: State<'_, Database>,
+    folder: State<'_, AccountsFolder>,
     run: State<'_, SignInRun>,
+    readings: State<'_, AgentReadings>,
+) -> Result<bool, String> {
+    let kind = kind.unwrap_or(AgentKind::Codex);
+    account_agent(kind)?;
+    let environment = selected_environment(&database, &folder, kind, account_id.as_deref())?;
+    let result = codex_auth_change(action, kind, environment, &run).await;
+    readings.invalidate_auth(kind, account_id.as_deref())?;
+    readings.codex_usage.clear().await;
+    result
+}
+
+async fn codex_auth_change(
+    action: CodexAuthAction,
+    kind: AgentKind,
+    environment: Vec<(String, String)>,
+    run: &SignInRun,
 ) -> Result<bool, String> {
     if matches!(action, CodexAuthAction::SignIn) {
-        return codex_sign_in(&run).await;
+        let args: &[&str] = if kind == AgentKind::ClaudeCode {
+            &["auth", "login"]
+        } else {
+            &["login"]
+        };
+        return agent_sign_in(kind, args, environment, run).await;
     }
+    let args: &[&str] = if kind == AgentKind::ClaudeCode {
+        &["auth", "logout"]
+    } else {
+        &["logout"]
+    };
     let status = timeout(
         STATUS_TIMEOUT,
-        cli(AgentKind::Codex, &["logout"])?
+        cli(kind, args, &environment)?
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -168,12 +576,16 @@ pub async fn codex_auth_action(
     }
 }
 
-/// `codex login` runs as a child of the app inside its own process tree, so cancelling can stop
+/// The vendor login CLI runs inside its own process tree, so cancelling can stop
 /// the CLI and anything it started.
-async fn codex_sign_in(run: &SignInRun) -> Result<bool, String> {
-    let resolved = resolved_cli(AgentKind::Codex, &["login"])?;
-    let mut command = std::process::Command::new(resolved.program);
-    command.args(resolved.args).envs(resolved.env);
+async fn agent_sign_in(
+    kind: AgentKind,
+    args: &[&str],
+    environment: Vec<(String, String)>,
+    run: &SignInRun,
+) -> Result<bool, String> {
+    let resolved = resolved_cli(kind, args)?;
+    let mut command = configured_cli(resolved, &environment);
     // A Windows console lets the user also see the CLI's fallback instructions.
     if !cfg!(windows) {
         command
@@ -208,7 +620,7 @@ pub fn codex_auth_cancel(run: State<'_, SignInRun>) -> bool {
 }
 
 /// One quota window reported by the Codex app server.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaWindow {
     used_percent: f64,
@@ -217,8 +629,10 @@ pub struct QuotaWindow {
 }
 
 /// Usage windows for the active Codex account.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct CodexQuota {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
     #[serde(default, rename = "planType")]
     plan_type: Option<String>,
     primary: Option<QuotaWindow>,
@@ -227,15 +641,41 @@ pub struct CodexQuota {
 
 /// Reads usage through the local Codex app-server protocol, without a model request.
 #[tauri::command]
-pub async fn codex_usage() -> Result<CodexQuota, String> {
-    timeout(QUOTA_TIMEOUT, read_codex_usage())
+pub async fn codex_usage(
+    account_id: Option<String>,
+    force: Option<bool>,
+    readings: State<'_, AgentReadings>,
+    include_account: Option<bool>,
+    database: State<'_, Database>,
+    folder: State<'_, AccountsFolder>,
+) -> Result<CodexQuota, String> {
+    let environment =
+        selected_environment(&database, &folder, AgentKind::Codex, account_id.as_deref())?;
+    let include_account = include_account.unwrap_or(false);
+    if account_id.is_some() || include_account {
+        return timeout(
+            QUOTA_TIMEOUT,
+            read_codex_usage(&environment, include_account),
+        )
         .await
-        .map_err(|_| "Codex usage lookup timed out.".to_owned())?
+        .map_err(|_| "Codex usage lookup timed out.".to_owned())?;
+    }
+    readings
+        .codex_usage
+        .get(force.unwrap_or(false), CACHE_TTL, async {
+            timeout(QUOTA_TIMEOUT, read_codex_usage(&environment, false))
+                .await
+                .map_err(|_| "Codex usage lookup timed out.".to_owned())?
+        })
+        .await
 }
 
-async fn read_codex_usage() -> Result<CodexQuota, String> {
+async fn read_codex_usage(
+    environment: &[(String, String)],
+    include_account: bool,
+) -> Result<CodexQuota, String> {
     let unavailable = || "Codex did not return usage for this login.".to_owned();
-    let mut child = cli(AgentKind::Codex, &["app-server"])?
+    let mut child = cli(AgentKind::Codex, &["app-server"], environment)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -255,17 +695,49 @@ async fn read_codex_usage() -> Result<CodexQuota, String> {
     .await?;
     receive(&mut lines, 1).await?;
     send(&mut input, &json!({ "method": "initialized" })).await?;
+    let account = if include_account {
+        let read = async {
+            send(
+                &mut input,
+                &json!({ "id": 2, "method": "account/read", "params": { "refreshToken": false } }),
+            )
+            .await?;
+            receive(&mut lines, 2).await
+        };
+        timeout(CODEX_ACCOUNT_TIMEOUT, read)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|metadata| metadata["account"]["email"].as_str().map(str::to_owned))
+    } else {
+        None
+    };
+
     send(
         &mut input,
-        &json!({ "id": 2, "method": "account/rateLimits/read", "params": null }),
+        &json!({ "id": 3, "method": "account/rateLimits/read", "params": null }),
     )
     .await?;
-    let mut usage = receive(&mut lines, 2).await?;
+    let usage = receive(&mut lines, 3).await;
     // Closing stdio first lets npm's Windows launcher and its child exit together.
     drop(input);
     drop(lines);
     let _ = timeout(Duration::from_millis(500), child.wait()).await;
-    serde_json::from_value(usage["rateLimits"].take()).map_err(|_| unavailable())
+    match usage.and_then(|mut reply| {
+        serde_json::from_value::<CodexQuota>(reply["rateLimits"].take()).map_err(|_| unavailable())
+    }) {
+        Ok(mut quota) => {
+            quota.account = account;
+            Ok(quota)
+        }
+        Err(_) if account.is_some() => Ok(CodexQuota {
+            account,
+            plan_type: None,
+            primary: None,
+            secondary: None,
+        }),
+        Err(error) => Err(error),
+    }
 }
 
 async fn send(input: &mut tokio::process::ChildStdin, message: &Value) -> Result<(), String> {
@@ -321,5 +793,361 @@ pub async fn open_claude_usage() -> Result<(), String> {
         Ok(())
     } else {
         Err("Could not open Claude usage in the default browser.".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    async fn counted(reads: &AtomicUsize, answer: Result<u32, String>) -> Result<u32, String> {
+        reads.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+
+    #[tokio::test]
+    async fn auth_reads_are_shared_per_account_and_globally_limited() {
+        let readings = AgentReadings::default();
+        let running = AtomicUsize::new(0);
+        let reads = AtomicUsize::new(0);
+        let slow = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            assert!(running.fetch_add(1, Ordering::SeqCst) < 2);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            running.fetch_sub(1, Ordering::SeqCst);
+            Ok(AgentAuthStatus {
+                signed_in: true,
+                account: None,
+            })
+        };
+        let check = |kind, id| {
+            let readings = &readings;
+            async move {
+                let cache = readings.auth_cache(kind, id).expect("account cache");
+                readings
+                    .auth_status(&cache, true, slow())
+                    .await
+                    .expect("successful fake auth read")
+            }
+        };
+        let (a, b, c, d) = tokio::join!(
+            check(AgentKind::Codex, Some("a")),
+            check(AgentKind::Codex, Some("a")),
+            check(AgentKind::Codex, Some("b")),
+            check(AgentKind::ClaudeCode, None),
+        );
+        assert!(a.signed_in && b.signed_in && c.signed_in && d.signed_in);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn invalidating_one_account_drops_its_reading_only() {
+        let readings = AgentReadings::default();
+        let kind = AgentKind::Codex;
+        let first = readings
+            .auth_cache(kind, Some("first"))
+            .expect("account cache");
+        let second = readings
+            .auth_cache(kind, Some("second"))
+            .expect("account cache");
+        let signed_in = || async {
+            Ok(AgentAuthStatus {
+                signed_in: true,
+                account: None,
+            })
+        };
+        readings
+            .auth_status(&first, false, signed_in())
+            .await
+            .expect("successful fake auth read");
+        readings
+            .auth_status(&second, false, signed_in())
+            .await
+            .expect("successful fake auth read");
+        readings
+            .invalidate_auth(kind, Some("first"))
+            .expect("invalidate first account");
+        let first = readings
+            .auth_cache(kind, Some("first"))
+            .expect("account cache");
+        let second = readings
+            .auth_cache(kind, Some("second"))
+            .expect("account cache");
+        let signed_out = || async {
+            Ok(AgentAuthStatus {
+                signed_in: false,
+                account: None,
+            })
+        };
+        assert!(
+            !readings
+                .auth_status(&first, false, signed_out())
+                .await
+                .expect("successful fake auth read")
+                .signed_in
+        );
+        assert!(
+            readings
+                .auth_status(&second, false, signed_out())
+                .await
+                .expect("successful fake auth read")
+                .signed_in
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_reading_is_reused() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        assert_eq!(
+            cache.get(false, CACHE_TTL, counted(&reads, Ok(1))).await,
+            Ok(1)
+        );
+        assert_eq!(
+            cache.get(false, CACHE_TTL, counted(&reads, Ok(2))).await,
+            Ok(1)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_expired_reading_is_read_again() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        cache
+            .get(false, Duration::ZERO, counted(&reads, Ok(1)))
+            .await
+            .expect("read succeeds");
+        let second = cache
+            .get(false, Duration::ZERO, counted(&reads, Ok(2)))
+            .await;
+        assert_eq!(second, Ok(2));
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn force_skips_the_cache_and_replaces_it() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        cache
+            .get(false, CACHE_TTL, counted(&reads, Ok(1)))
+            .await
+            .expect("read succeeds");
+        assert_eq!(
+            cache.get(true, CACHE_TTL, counted(&reads, Ok(2))).await,
+            Ok(2)
+        );
+        assert_eq!(
+            cache.get(false, CACHE_TTL, counted(&reads, Ok(3))).await,
+            Ok(2)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn failures_are_not_kept() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        let failed = cache
+            .get(false, CACHE_TTL, counted(&reads, Err("no".into())))
+            .await;
+        assert_eq!(failed, Err("no".to_owned()));
+        assert_eq!(
+            cache.get(false, CACHE_TTL, counted(&reads, Ok(5))).await,
+            Ok(5)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn clear_drops_the_reading() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        cache
+            .get(false, CACHE_TTL, counted(&reads, Ok(1)))
+            .await
+            .expect("read succeeds");
+        cache.clear().await;
+        assert_eq!(
+            cache.get(false, CACHE_TTL, counted(&reads, Ok(2))).await,
+            Ok(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn simultaneous_requests_share_one_read() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        let slow = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(7)
+        };
+        let (a, b, c) = tokio::join!(
+            cache.get(false, CACHE_TTL, slow()),
+            cache.get(false, CACHE_TTL, slow()),
+            cache.get(false, CACHE_TTL, slow()),
+        );
+        assert_eq!((a, b, c), (Ok(7), Ok(7), Ok(7)));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn simultaneous_forced_requests_share_one_read() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        let slow = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok(7)
+        };
+        let (a, b) = tokio::join!(
+            cache.get(true, CACHE_TTL, slow()),
+            cache.get(true, CACHE_TTL, slow()),
+        );
+        assert_eq!((a, b), (Ok(7), Ok(7)));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn simultaneous_failed_requests_share_one_read() {
+        let cache = Cached::<u32>::default();
+        let reads = AtomicUsize::new(0);
+        let slow = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Err("unavailable".to_owned())
+        };
+        let (a, b) = tokio::join!(
+            cache.get(false, CACHE_TTL, slow()),
+            cache.get(false, CACHE_TTL, slow()),
+        );
+        assert_eq!(
+            (a, b),
+            (Err("unavailable".to_owned()), Err("unavailable".to_owned()))
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            cache.get(false, CACHE_TTL, counted(&reads, Ok(9))).await,
+            Ok(9)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_cli_login_status_and_logout_leave_other_logins_untouched() {
+        use crate::agent_account_env::account_environment;
+
+        let folders = tempfile::tempdir().expect("temporary accounts");
+        let script = folders.path().join("fake-cli.sh");
+        std::fs::write(
+            &script,
+            r#"set -eu
+variable="$1"
+action="$2"
+fallback="$3"
+case "$variable" in
+  CODEX_HOME) config="${CODEX_HOME:-$fallback}" ;;
+  CLAUDE_CONFIG_DIR) config="${CLAUDE_CONFIG_DIR:-$fallback}" ;;
+esac
+case "$action" in
+  login) printf 'signed-in' > "$config/login-marker" ;;
+  status) test -f "$config/login-marker" ;;
+  logout) rm -f "$config/login-marker" ;;
+esac
+"#,
+        )
+        .expect("fake CLI script");
+        let db = brachio_store::open_in_memory().expect("database");
+        for (kind, variable) in [
+            (AgentKind::Codex, "CODEX_HOME"),
+            (AgentKind::ClaudeCode, "CLAUDE_CONFIG_DIR"),
+        ] {
+            let agent = kind.spec().id;
+            let id_prefix = agent.replace('_', "-");
+            let builtin = folders.path().join(format!("{agent}-builtin"));
+            std::fs::create_dir(&builtin).expect("built-in config");
+            let chosen = brachio_store::add_agent_account(
+                &db,
+                &format!("{id_prefix}-chosen"),
+                agent,
+                "Chosen",
+                1,
+            )
+            .expect("chosen account");
+            let other = brachio_store::add_agent_account(
+                &db,
+                &format!("{id_prefix}-other"),
+                agent,
+                "Other",
+                2,
+            )
+            .expect("other account");
+            let chosen_env =
+                account_environment(folders.path(), kind, &chosen).expect("chosen environment");
+            let other_env =
+                account_environment(folders.path(), kind, &other).expect("other environment");
+            let run = |action: &str, environment: &[(String, String)]| {
+                // The inherited home deliberately points at the built-in account. The selected
+                // account must override it for every status and authentication operation.
+                let resolved = ResolvedCommand {
+                    program: "/bin/sh".into(),
+                    args: vec![
+                        script.to_string_lossy().into_owned(),
+                        variable.to_owned(),
+                        action.to_owned(),
+                        builtin.to_string_lossy().into_owned(),
+                    ],
+                    env: vec![(variable.to_owned(), builtin.to_string_lossy().into_owned())],
+                };
+                configured_cli(resolved, environment)
+                    .status()
+                    .expect("run fake CLI")
+                    .success()
+            };
+            assert!(run("login", &[]));
+            assert!(run("login", &other_env));
+            assert!(
+                !run("status", &chosen_env),
+                "a fresh isolated home must not inherit built-in login"
+            );
+            assert!(run("login", &chosen_env));
+            assert!(run("status", &chosen_env));
+            assert!(run("logout", &chosen_env));
+            assert!(!run("status", &chosen_env));
+            assert!(run("status", &other_env), "another isolated login survives");
+            assert!(run("status", &[]), "built-in login survives");
+            assert_eq!(
+                std::fs::read_to_string(builtin.join("login-marker")).expect("built-in marker"),
+                "signed-in"
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_reports_its_saved_login_source_even_after_removal() {
+        let db = brachio_store::open_in_memory().expect("database");
+        db.execute_batch(
+            "INSERT INTO repos (id, path, default_branch) VALUES ('r', '/x', 'main');
+             INSERT INTO tasks (id, repo_id, title, prompt, branch, worktree_path, state, created_at_ms, agent_kind)
+             VALUES ('t', 'r', 'T', 'p', 'b', '/w', 'new', 0, 'codex');",
+        )
+        .expect("task");
+
+        let read = || {
+            account_info(&db, "t")
+                .expect("info")
+                .expect("Codex account")
+        };
+        assert!(matches!(read().source, TaskAccountSource::Shared));
+        brachio_store::add_agent_account(&db, "x", "codex", "Work", 1).expect("add account");
+        brachio_store::set_task_agent_account(&db, "t", "x").expect("set task account");
+        let info = read();
+        assert!(matches!(info.source, TaskAccountSource::Isolated));
+        assert_eq!(info.name.as_deref(), Some("Work"));
+        brachio_store::remove_agent_account(&db, "x").expect("remove account");
+        assert!(matches!(read().source, TaskAccountSource::Removed));
     }
 }
