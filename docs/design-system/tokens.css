@@ -416,6 +416,13 @@
   --text-meta: 400 12px/1.5 var(--font-mono); /* Branches, ages, diff stats, counts, kbd. */
   --text-terminal: 400 13px/1.5 var(--font-mono); /* Terminal (xterm.js), command blocks in the approval bar, tile previews. */
 }
+:root {
+  --duration-fast: 120ms; /* Hover and toggles. */
+  --duration-base: 180ms; /* Menus, popovers, tooltips and dropdowns entering. */
+  --duration-slow: 240ms; /* Dialogs, the command palette, panel collapse and the toast stack. */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1); /* Entering. Decelerates, never overshoots. */
+  --ease-in: cubic-bezier(0.4, 0, 1, 1); /* Leaving. Used with a shorter duration than entering. */
+}
 .title {
   font-family: var(--font-sans);
   font-size: 18px;
