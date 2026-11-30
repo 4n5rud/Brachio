@@ -90,7 +90,7 @@ import { PanelResizer } from "./components/PanelResizer";
 import { clampPanelWidth, loadInspectorWidth, loadSidebarWidth, saveInspectorWidth, saveSidebarWidth } from "./lib/panel-widths";
 import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen } from "./lib/panel-visibility";
 import { statusTone, type AgentState } from "./lib/status";
-import { recordTurnBoundary, turnActive } from "./lib/checkpoints";
+import { forkTask as forkTaskFromPoint, recordTurnBoundary, turnActive } from "./lib/checkpoints";
 import { openFileWatch } from "./lib/open-file-watch";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
 import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
@@ -312,6 +312,9 @@ export function App() {
     { id: "app.newNote", label: () => t("markdown.newNote"), group: () => t("action.groupApp"),
       available: () => inTauri && !!selected()?.worktreePath,
       run: () => { const task = selected(); if (task?.worktreePath) requestNewNote({ taskId: task.id }); } },
+    { id: "task.fork", label: () => t("taskMenu.fork"), group: () => t("action.groupTask"),
+      available: () => inTauri && !!selected()?.worktreePath,
+      run: () => { const task = selected(); if (task) forkTask(task.id); } },
     { id: "app.settings", label: () => t("quickOpen.cmd.settings"), group: () => t("action.groupApp"), get keys() { return SETTINGS_KEYS(); },
       run: () => { setWorkspacePanel("settings"); } },
     { id: "app.archived", label: () => t("quickOpen.cmd.archived"), group: () => t("action.groupApp"),
@@ -1074,6 +1077,14 @@ export function App() {
       .then((record) => open(record.id))
       .catch(report);
   };
+  // Opens a new task that starts at the task's latest restore point, with the original prompt.
+  const forkTask = (id: string) => {
+    const task = findTask(id);
+    if (!task?.repoId) return;
+    forkTaskFromPoint(id, t("task.forkTitle").replace("{title}", () => task.title), t("task.forkHandoff"))
+      .then(async (record) => { await adoptCreated(record); open(record.id); })
+      .catch((failure) => pushToast({ tone: "error", title: t("task.forkFailed"), message: String(failure) }));
+  };
   const reorderProjects = (ids: string[]) => {
     const before = repos();
     setRepos((list) => placeInOrder(list, ids));
@@ -1611,6 +1622,7 @@ export function App() {
           onRenameTask={inTauri ? setRenamingTask : undefined}
           onCompareTask={inTauri ? setComparingTask : undefined}
           onDuplicateTask={inTauri ? duplicateTask : undefined}
+          onForkTask={inTauri ? forkTask : undefined}
           onVisibleChange={setVisibleTaskIds}
           onReorderProjects={inTauri ? reorderProjects : undefined}
           onReorderTasks={inTauri ? reorderProjectTasks : undefined}

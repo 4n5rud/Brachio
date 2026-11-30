@@ -54,6 +54,8 @@ export function TaskList(props: {
   onCompareTask?: (id: string) => void;
   /** Starts a new task with this task's prompt and another agent. */
   onDuplicateTask?: (id: string, agent: AgentKind) => void;
+  /** Starts a new task from the task's latest restore point. */
+  onForkTask?: (id: string) => void;
   /** Tells which tasks are on screen, in order, for the number shortcuts. */
   onVisibleChange?: (ids: string[]) => void;
   /** Saves the project order after a drag or Alt+arrow move. */
@@ -266,6 +268,7 @@ export function TaskList(props: {
                             onCompare={props.onCompareTask && task.repoId ? () => props.onCompareTask?.(task.id) : undefined}
                             duplicateAgents={otherAgents(task)}
                             onDuplicate={props.onDuplicateTask ? (agent) => props.onDuplicateTask?.(task.id, agent) : undefined}
+                            onFork={props.onForkTask ? () => props.onForkTask?.(task.id) : undefined}
                             onArchive={task.worktreePath ? () => props.onArchiveTask?.(task.id) : undefined}
                             comparing={compareSiblings(props.tasks, task).length > 0}
                             onKeepOnly={props.onKeepOnly && compareSiblings(props.tasks, task).length > 0

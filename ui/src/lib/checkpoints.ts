@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createSignal } from "solid-js";
 import type { AgentState } from "./status";
+import type { CreatedTask } from "./workspace";
 
 export interface Checkpoint {
   number: number;
@@ -37,6 +38,9 @@ export async function recordTurnBoundary(taskId: string, active: boolean): Promi
 }
 
 export const listCheckpoints = (id: string) => invoke<Checkpoint[]>("task_checkpoint_list", { id });
+/** Starts a new task at the task's latest restore point; the core adds the original prompt before `handoff`. */
+export const forkTask = (taskId: string, title: string, handoff: string) =>
+  invoke<CreatedTask>("fork_task", { taskId, title, handoff });
 export const readCheckpointDiff = (id: string, number: number) => invoke<CheckpointPatch>("task_checkpoint_diff", { id, number });
 export const restoreCheckpoint = async (id: string, number: number) => {
   try {

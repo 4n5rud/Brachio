@@ -80,12 +80,14 @@ export function MenuItem(props: {
   keys?: readonly string[];
   danger?: boolean;
   disabled?: boolean;
+  /** Tooltip, such as the reason the row is disabled. */
+  title?: string;
   onSelect: () => void;
   children: JSX.Element;
 }) {
   return (
     <button type="button" role="menuitem" class="menu-item" classList={{ danger: props.danger }}
-      disabled={props.disabled} onClick={() => props.onSelect()}>
+      title={props.title} disabled={props.disabled} onClick={() => props.onSelect()}>
       {props.icon}
       {props.children}
       <RowEnd hint={props.hint} keys={props.keys} />

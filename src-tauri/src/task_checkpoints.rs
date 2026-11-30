@@ -6,12 +6,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use brachio_agent::AgentKind;
 use brachio_git::{CaptureKind, Git};
 use brachio_store::{RepoRecord, TaskRecord};
 use serde::Serialize;
 use tauri::State;
 
-use crate::workspace::{lock_open_git_task, Database, TaskWorktreeLocks};
+use crate::agent_account_env::BUILT_IN;
+use crate::workspace::{
+    create_task, lock_open_git_task, CreateTaskRequest, CreatedTask, Database, TaskWorktreeLocks,
+};
 
 fn to_text(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -194,6 +198,74 @@ pub async fn task_checkpoint_restore(
     })
 }
 
+/// The prompt of a forked task: the original prompt, a blank line, then the handoff summary.
+/// `template` carries `{title}`, `{commit}` and `{time}`, in the language the app shows.
+fn forked_prompt(original: &str, template: &str, title: &str, commit: &str, time: &str) -> String {
+    // The title comes last so a title that looks like a placeholder is kept as written.
+    let summary = template
+        .replace("{commit}", commit)
+        .replace("{time}", time)
+        .replace("{title}", title);
+    if original.trim().is_empty() {
+        summary
+    } else {
+        format!("{original}\n\n{summary}")
+    }
+}
+
+/// Starts a new task from the task's latest restore point: a fresh branch and worktree at that
+/// snapshot, the same project, agent, account and profile, and the original prompt followed by
+/// `handoff`. The original task is not touched. Fails when the task has no restore point.
+#[tauri::command]
+pub async fn fork_task(
+    database: State<'_, Database>,
+    worktrees: State<'_, TaskWorktreeLocks>,
+    task_id: String,
+    title: String,
+    handoff: String,
+) -> Result<CreatedTask, String> {
+    let (task, account, profile) = {
+        let connection = database.lock()?;
+        let task = TaskRecord::get(&connection, &task_id).map_err(to_text)?;
+        let account = brachio_store::task_agent_account(&connection, &task_id).map_err(to_text)?;
+        let profile = brachio_store::task_profile(&connection, &task_id).map_err(to_text)?;
+        (task, account, profile)
+    };
+    let Some(agent) = task.agent_kind.as_deref().and_then(AgentKind::from_id) else {
+        return Err("This task does not record which agent it uses.".to_owned());
+    };
+    let Some(worktree) = git_worktree(&database, &task_id)? else {
+        return Err("Only an open task in a git project can be forked.".to_owned());
+    };
+    let id = task_id.clone();
+    let point = blocking(move || brachio_git::latest_fork_point(&Git::new(&worktree), &id)).await?;
+    let prompt = forked_prompt(
+        &task.prompt,
+        &handoff,
+        &task.title,
+        &point.short,
+        &point.taken_at,
+    );
+    let request = CreateTaskRequest {
+        repo_id: task.repo_id,
+        parent_task_id: None,
+        title,
+        prompt,
+        agent,
+        // Without an account row the task used the built-in login, so say so rather than let the
+        // default account be picked.
+        account_id: Some(account.unwrap_or_else(|| BUILT_IN.to_owned())),
+        base: Some(point.commit),
+        codex_conversation_id: None,
+        compare_group: None,
+        profile,
+        max_open_children: None,
+        scheduled: false,
+        after: Vec::new(),
+    };
+    create_task(&database, &worktrees, request).await
+}
+
 /// Puts a restore point on the task's timeline; a failure only loses that line, so it is logged.
 fn record_restore_point(database: &Database, task_id: &str, detail: &str) {
     let Ok(connection) = database.lock() else {
@@ -224,5 +296,42 @@ pub(crate) fn forget_for_task(database: &Database, task_id: &str) {
     });
     if let Some(path) = path {
         forget(&Git::new(&path), task_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forked_prompt;
+
+    const TEMPLATE: &str = "Forked from {title} at {commit} ({time}).";
+
+    #[test]
+    fn the_handoff_follows_the_original_prompt_after_a_blank_line() {
+        assert_eq!(
+            forked_prompt(
+                "Add login",
+                TEMPLATE,
+                "Login",
+                "abc1234",
+                "2026-11-30 09:15"
+            ),
+            "Add login\n\nForked from Login at abc1234 (2026-11-30 09:15)."
+        );
+    }
+
+    #[test]
+    fn a_task_without_a_prompt_starts_from_the_handoff_alone() {
+        assert_eq!(
+            forked_prompt("  \n", TEMPLATE, "Login", "abc1234", "now"),
+            "Forked from Login at abc1234 (now)."
+        );
+    }
+
+    #[test]
+    fn a_title_that_looks_like_a_placeholder_is_kept_as_written() {
+        assert_eq!(
+            forked_prompt("p", "{title} / {commit}", "{commit}", "abc1234", "t"),
+            "p\n\n{commit} / abc1234"
+        );
     }
 }

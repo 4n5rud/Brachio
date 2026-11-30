@@ -150,6 +150,43 @@ pub fn list_checkpoints(git: &Git, task_id: &str) -> Result<Vec<Checkpoint>, Git
     Ok(found)
 }
 
+/// The latest restore point, as a new task can branch from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkPoint {
+    /// The restore point's number.
+    pub number: u32,
+    /// The hidden commit to branch from.
+    pub commit: String,
+    /// The commit's abbreviated hash, for showing.
+    pub short: String,
+    /// When it was taken, as `YYYY-MM-DD HH:MM` in the local time zone.
+    pub taken_at: String,
+}
+
+/// Finds the commit a fork of the task starts from: its latest restore point.
+///
+/// # Errors
+/// Fails when the task has no restore point, the task id is invalid or git fails.
+pub fn latest_fork_point(git: &Git, task_id: &str) -> Result<ForkPoint, GitError> {
+    let Some(latest) = list_checkpoints(git, task_id)?.pop() else {
+        return Err(rejected("There is no restore point to fork from yet."));
+    };
+    let short = git.run(&["rev-parse", "--short", &latest.commit])?;
+    let taken_at = git.run(&[
+        "show",
+        "-s",
+        "--date=format-local:%Y-%m-%d %H:%M",
+        "--format=%cd",
+        &latest.commit,
+    ])?;
+    Ok(ForkPoint {
+        number: latest.number,
+        commit: latest.commit,
+        short,
+        taken_at,
+    })
+}
+
 fn parse_row(line: &str, pattern: &str) -> Option<Checkpoint> {
     let mut parts = line.split('\0');
     let number = parts.next()?.strip_prefix(pattern)?.parse().ok()?;
