@@ -746,7 +746,6 @@ export const en = {
   "settings.accountManage": "Manage agent accounts",
   "settings.accountSignInRequired": "Sign in to this task’s Brachio-only account in agent settings, then reopen the terminal.",
   "settings.accountRemovedHint": "This task’s account was removed. Open agent settings to choose a login for a new task.",
-  "settings.claudeAccountUsage": "Run /usage in a Claude Code terminal using this account to view its limits.",
   "settings.accountDefault": "Default",
   "settings.accountName": "Account name",
   "settings.accountAdd": "Add account",

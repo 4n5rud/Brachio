@@ -37,11 +37,11 @@ export interface AgentCardProps {
   accounts?: readonly AccountRowData[];
   /** Why the accounts could not be read. */
   accountsError?: string;
-  /** Codex only: which account's usage is shown ("builtin" or the account id). Choosing one does not change the default. */
+  /** Codex and Claude Code: which account's usage is shown ("builtin" or the account id). Choosing one does not change the default. */
   usageChoice?: string;
   onUsageChoice?: (value: string) => void;
   busy?: boolean;
-  /** Codex only; an empty list means the account reports none. */
+  /** Codex and Claude Code; an empty list means the account reports none. */
   usage?: readonly UsageRow[];
   usageUnavailable?: string;
   error?: string;
@@ -162,19 +162,18 @@ export function AgentCard(props: AgentCardProps) {
           <div class="agent-card-section-head">
             <div class="agent-card-section-title">
               <h4>{t("settings.accountUsage")}</h4>
-              <Show when={props.kind === "claude_code" && props.usageUnavailable}>{(hint) => <p class="form-hint">{hint()}</p>}</Show>
             </div>
             <Show when={props.kind === "claude_code"}>
               <Button size="sm" icon="external" disabled={props.busy} onClick={() => props.onClaudeUsage?.()}>{t("settings.claudeUsage")}</Button>
             </Show>
           </div>
-          <Show when={props.kind === "codex" && (props.accounts?.length ?? 0) > 1}>
+          <Show when={props.kind !== "grok" && (props.accounts?.length ?? 0) > 1}>
             <Select compact label={t("settings.accountUsageOf")} class="usage-account-select" value={props.usageChoice}
               onChange={(event) => props.onUsageChoice?.(event.currentTarget.value)}>
               <For each={props.accounts}>{(row) => <option value={row.id ?? "builtin"} selected={(row.id ?? "builtin") === props.usageChoice}>{row.name}</option>}</For>
             </Select>
           </Show>
-          <Show when={props.kind !== "claude_code" ? props.usage : undefined}>{(rows) => (
+          <Show when={props.usage}>{(rows) => (
             <Show when={rows().length > 0} fallback={<p class="form-hint">{props.usageUnavailable ?? t("settings.agentUsageUnavailable")}</p>}>
               <div class="usage-list">
                 <For each={rows()}>{(row) => (

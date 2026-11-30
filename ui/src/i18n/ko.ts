@@ -764,7 +764,6 @@ export const ko: Messages = {
   "settings.accountManage": "에이전트 계정 관리",
   "settings.accountSignInRequired": "에이전트 설정에서 이 작업의 브라키오 전용 계정에 로그인한 뒤 터미널을 다시 여세요.",
   "settings.accountRemovedHint": "이 작업의 계정이 제거되었습니다. 에이전트 설정에서 새 작업에 사용할 로그인을 선택하세요.",
-  "settings.claudeAccountUsage": "이 계정으로 실행한 Claude Code 터미널에서 /usage를 입력해 사용량을 확인하세요.",
   "settings.accountDefault": "기본",
   "settings.accountName": "계정 이름",
   "settings.accountAdd": "계정 추가",

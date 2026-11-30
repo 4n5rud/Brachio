@@ -23,6 +23,10 @@ function backend(kinds: string[] = ["codex"], signedIn: Record<string, boolean> 
     if (command === "agent_accounts_list") return saved;
     if (command === "agent_auth_status") return { signedIn: signedIn[args?.accountId ?? "builtin"] ?? true, account: null };
     if (command === "codex_usage") return { account: args?.accountId === "work" ? "work@example.com" : "me@example.com", primary: { usedPercent: args?.accountId === "work" ? 75 : 10, windowDurationMins: 300, resetsAt: null }, secondary: null };
+    if (command === "claude_usage") {
+      if (args?.accountId === "work") throw "This account is not signed in to Claude Code, or its sign-in cannot be read.";
+      return { plan: "Max", session: { usedPercent: 34, resetsAt: null }, weekly: { usedPercent: 71, resetsAt: null } };
+    }
     if (command === "agent_account_set_default") saved = saved.map((account) => ({ ...account, isDefault: account.id === (args?.accountId ?? null) }));
     if (command === "agent_account_add") saved = [...saved, { id: "new", name: args?.name ?? "", isDefault: false }];
     if (command === "agent_account_rename") saved = saved.map((account) => account.id === args?.accountId ? { ...account, name: args?.name ?? "" } : account);
@@ -170,17 +174,28 @@ test("the system login cannot be renamed or removed, and the icon buttons carry 
   expect(iconButtons.every((button) => button.textContent === "")).toBe(true);
 });
 
-test("Claude Code usage can always be opened, with a hint when an own account is the default", async () => {
-  saved = [{ id: null, name: "", isDefault: true }, { id: "work", name: "Work", isDefault: false }];
+test("Claude Code shows its usage rows and keeps the button to open the usage page", async () => {
   const root = await open(["claude_code"]);
-  const usage = () => named(root, t("settings.claudeUsage")) as HTMLButtonElement;
-  expect(usage().disabled).toBe(false);
-  expect(root.textContent).not.toContain(t("settings.claudeAccountUsage"));
-  click(named(rowOf(root, "Work"), t("settings.accountMakeDefault")));
-  await vi.waitFor(() => expect(root.textContent).toContain(t("settings.claudeAccountUsage")));
-  await vi.waitFor(() => expect(usage().disabled).toBe(false));
-  click(usage());
+  await vi.waitFor(() => expect(root.querySelectorAll(".usage-row").length).toBe(2));
+  expect(invoke).toHaveBeenCalledWith("claude_usage", { accountId: null, force: false });
+  expect(root.querySelector(".usage-list")!.textContent).toContain("34%");
+  expect(root.querySelector(".usage-list")!.textContent).toContain("71%");
+  const button = named(root, t("settings.claudeUsage")) as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+  click(button);
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("open_claude_usage"));
+});
+
+test("choosing another Claude account reads that account's usage, and a failure shows its reason with the button kept", async () => {
+  const root = await open(["claude_code"]);
+  await vi.waitFor(() => expect(root.querySelectorAll(".usage-row").length).toBe(2));
+  const select = root.querySelector<HTMLSelectElement>(".usage-account-select")!;
+  select.value = "work";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("claude_usage", { accountId: "work", force: false }));
+  await vi.waitFor(() => expect(root.textContent).toContain("This account is not signed in to Claude Code"));
+  expect(root.querySelectorAll(".usage-row").length).toBe(0);
+  expect((named(root, t("settings.claudeUsage")) as HTMLButtonElement).disabled).toBe(false);
 });
 
 test("refreshing reads every account's sign-in again", async () => {
