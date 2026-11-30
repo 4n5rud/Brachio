@@ -97,8 +97,11 @@ mod platform {
     }
 
     /// A pipe name is created or refused atomically, so no lock is needed.
-    pub(super) async fn lock(_endpoint: &str) -> io::Result<()> {
-        Ok(())
+    /// Held while a pipe is taken. A pipe name cannot be left behind, so there is nothing to lock.
+    pub(super) struct Lock;
+
+    pub(super) async fn lock(_endpoint: &str) -> io::Result<Lock> {
+        Ok(Lock)
     }
 
     /// Pipe names never moved, so there is no older place to look at.
