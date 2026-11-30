@@ -664,6 +664,10 @@ fn pending_launch_in(folder: &Path, key: &str) -> Result<Option<PendingLaunch>> 
     let mut found = None;
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
+        // Records are `.json`; a crash can leave the scratch file of a save beside them.
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
         let bytes = fs::read(&path)?;
         if bytes.len() > 16 * 1024 {
             bail!("pending launch record is too large");
@@ -1301,6 +1305,17 @@ mod pending_launch_tests {
             .expect("error");
         assert!(!error.to_string().contains("BRACHIO_LAUNCH_UNCERTAIN"));
         assert!(reconcile_launch(&pending, Ok(success())).is_err());
+    }
+
+    #[test]
+    fn a_scratch_file_left_by_an_interrupted_save_is_not_read_as_a_record() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let pending = record();
+        save_pending_launch_in(folder.path(), &pending).expect("save");
+        let scratch = folder.path().join(".interrupted.json.42-0.tmp");
+        fs::write(scratch, b"{").expect("write");
+        let loaded = pending_launch_in(folder.path(), "task:agent").expect("read");
+        assert_eq!(loaded.expect("pending").operation_id, pending.operation_id);
     }
 
     #[test]
