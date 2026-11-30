@@ -23,20 +23,32 @@ export function HandoffSummaryDialog(props: {
   const [sourceId, setSourceId] = createSignal(props.initialSourceId);
   const [text, setText] = createSignal("");
   const [maxBytes, setMaxBytes] = createSignal(7000);
-  const [loading, setLoading] = createSignal(true);
+  // True only once the summary of the selected source has arrived.
+  const [loaded, setLoaded] = createSignal(false);
+  const [loadError, setLoadError] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
-  createEffect(on(sourceId, (id) => {
-    setLoading(true);
+  // Only the latest request may answer; comparing source IDs would accept an old one after A, B, A.
+  let latest = 0;
+  const load = (id: string) => {
+    const request = ++latest;
+    setLoaded(false);
+    setText("");
     setError(undefined);
+    setLoadError(undefined);
     void buildHandoffSummary(id)
-      .then((summary) => { if (sourceId() === id) { setText(summary.text); setMaxBytes(summary.maxBytes); } })
-      .catch((failure) => { if (sourceId() === id) setError(String(failure)); })
-      .finally(() => { if (sourceId() === id) setLoading(false); });
-  }));
+      .then((summary) => {
+        if (request !== latest) return;
+        setText(summary.text);
+        setMaxBytes(summary.maxBytes);
+        setLoaded(true);
+      })
+      .catch((failure) => { if (request === latest) setLoadError(String(failure)); });
+  };
+  createEffect(on(sourceId, load));
   const size = () => utf8Length(text());
   const tooLong = () => size() > maxBytes();
-  const canSend = () => !loading() && !busy() && text().trim() !== "" && !tooLong();
+  const canSend = () => loaded() && !busy() && text().trim() !== "" && !tooLong();
   const requestId = crypto.randomUUID();
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -64,9 +76,11 @@ export function HandoffSummaryDialog(props: {
       <Select label={t("handoff.source")} value={sourceId()} onChange={(event) => setSourceId(event.currentTarget.value)}>
         <For each={props.sources}>{(source) => <option value={source.id}>{source.title}</option>}</For>
       </Select>
-      <TextArea label={t("handoff.text")} rows={16} mono value={text()} disabled={loading()}
+      <TextArea label={t("handoff.text")} rows={16} mono value={text()} disabled={!loaded()}
         invalid={tooLong()} onInput={(event) => setText(event.currentTarget.value)}
         hint={`${size()} / ${maxBytes()}`} />
+      <Show when={loadError()}>{(message) => <Notice tone="error" lead={t("error.title")}
+        actions={<Button onClick={() => load(sourceId())}>{t("handoff.retry")}</Button>}>{message()}</Notice>}</Show>
       <Show when={error()}>{(message) => <Notice tone="error" lead={t("error.title")}>{message()}</Notice>}</Show>
     </Dialog>
   );

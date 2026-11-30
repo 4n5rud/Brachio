@@ -694,9 +694,7 @@ mod tests {
     async fn take_reuses_the_socket_a_dead_process_left() {
         let endpoint = unique_endpoint();
         let path = platform::socket_path(&endpoint).expect("resolve socket path");
-        // A killed process leaves its socket file behind; a plain bind does the same.
-        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
-        assert!(path.exists());
+        leave_dead_socket(&path);
         let listener = take(&endpoint).await.expect("take over the dead socket");
         let client = connect(&endpoint).await.expect("connect to the new owner");
         drop(client);
@@ -883,9 +881,7 @@ mod tests {
             let path = older.path.clone();
             let endpoint = older.endpoint.clone();
             drop(older);
-            // A killed runtime leaves its socket file behind; a plain bind does the same.
-            drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
-            assert!(path.exists());
+            super::leave_dead_socket(&path);
             let listener = listen(&endpoint).expect("listen despite the dead leftover");
             drop(listener);
             let _ = super::super::reclaim(&endpoint);
