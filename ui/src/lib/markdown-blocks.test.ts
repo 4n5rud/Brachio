@@ -33,3 +33,10 @@ it("keeps front matter separate, renders tables, and locates task markers in the
     { offset: source.indexOf("[x]") + 1, checked: true },
   ]);
 });
+
+it("closes a fence only with the same character, at least as long, and nothing after it", () => {
+  const code = (source: string) => parseMarkdown(source).map((block) => block.kind === "code" ? block.text : block.kind);
+  expect(code("````\n```\ninner\n```\n````\nafter")).toEqual(["```\ninner\n```", "paragraph"]);
+  expect(code("```\n~~~\n``` js\n`````  \nafter")).toEqual(["~~~\n``` js", "paragraph"]);
+  expect(code("~~~~\n~~~\n# not a heading")).toEqual(["~~~\n# not a heading"]);
+});
