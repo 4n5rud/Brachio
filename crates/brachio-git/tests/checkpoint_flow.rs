@@ -186,6 +186,45 @@ fn restore_leaves_a_nested_repository_alone_and_refuses_to_write_into_one() {
 }
 
 #[test]
+fn restore_refuses_to_overwrite_what_its_backup_would_not_hold() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path();
+    let git = init_repo(root);
+    fs::write(root.join(".env"), "old\n").expect("write");
+    fs::write(root.join("tool"), "script\n").expect("write");
+    let first = capture(&git, CaptureKind::TurnEnd).expect("created");
+    fs::write(root.join(".gitignore"), "ignored.log\n.env\n").expect("write");
+    fs::write(root.join(".env"), "secret\n").expect("write");
+    run(&git, &["update-index", "--skip-worktree", "a.txt"]);
+    fs::write(root.join("a.txt"), "local\n").expect("write");
+    fs::remove_file(root.join("tool")).expect("remove");
+    fs::create_dir(root.join("tool")).expect("mkdir");
+    fs::write(root.join("tool").join("ignored.log"), "log\n").expect("write");
+
+    let error = restore_checkpoint(&git, root, "task-1", first.number).expect_err("refused");
+
+    let message = error.to_string();
+    assert!(
+        message.ends_with("Affected: .env, a.txt, tool/ignored.log"),
+        "{message}"
+    );
+    assert_eq!(read(root, ".env"), "secret\n");
+    assert_eq!(read(root, "a.txt"), "local\n");
+    assert_eq!(read(root, ".gitignore"), "ignored.log\n.env\n");
+    assert_eq!(read(root, "tool/ignored.log"), "log\n");
+    assert_eq!(list_checkpoints(&git, "task-1").expect("list").len(), 1);
+    let secret = run(&git, &["hash-object", ".env"]);
+    assert!(git.run(&["cat-file", "-e", &secret]).is_err());
+
+    // Content the restore would not change is no obstacle.
+    fs::write(root.join(".env"), "old\n").expect("write");
+    fs::write(root.join("a.txt"), "base\n").expect("write");
+    fs::remove_dir_all(root.join("tool")).expect("remove");
+    restore_checkpoint(&git, root, "task-1", first.number).expect("restore");
+    assert_eq!(read(root, "tool"), "script\n");
+}
+
+#[test]
 fn diff_compares_a_point_with_the_one_before() {
     let dir = tempfile::tempdir().expect("temp dir");
     let git = init_repo(dir.path());
