@@ -732,7 +732,7 @@ export const ko: Messages = {
   "updates.auto": "업데이트 자동 확인",
   "updates.check": "지금 확인",
   "updates.checking": "업데이트 확인 중…",
-  "updates.current": "더 새로운 안정 버전이 없습니다.",
+  "updates.current": "더 새로운 버전이 없습니다.",
   "updates.unavailable": "업데이트를 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
   "updates.available": "Brachio {version} 버전을 사용할 수 있습니다",
   "updates.download": "다운로드 페이지 열기",

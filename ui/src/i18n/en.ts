@@ -714,7 +714,7 @@ export const en = {
   "updates.auto": "Automatically check for updates",
   "updates.check": "Check now",
   "updates.checking": "Checking for updates…",
-  "updates.current": "No newer stable release found.",
+  "updates.current": "No newer release found.",
   "updates.unavailable": "Could not check for updates. Try again later.",
   "updates.available": "Brachio {version} is available",
   "updates.download": "Open download page",
