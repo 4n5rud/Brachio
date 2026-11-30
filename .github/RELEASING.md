@@ -50,6 +50,8 @@ Use two disposable tasks and test agents that can enter and leave the working st
 4. With a hold active, quit the desktop app and choose to keep the agents running. The operating system should release the app's hold even while the terminal runtime and detached agents continue.
 5. With a test build that makes acquisition return an error, start an agent with the setting enabled. Confirm the app reports the failure and the operating system lists no Brachio hold.
 
+Only the desktop app holds the computer awake. Once the app has quit, agents kept running in `brachio-runtime` hold nothing, so the computer may sleep while they work; step 4 checks that the hold is gone after the quit.
+
 Record the result on each supported desktop platform. These checks do not require the machine to enter sleep.
 
 ## What a release does not do yet

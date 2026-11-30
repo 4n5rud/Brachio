@@ -18,7 +18,10 @@ impl KeepAwake {
         Self::with(acquire)
     }
 
-    fn with<Hold: Send + 'static>(
+    /// Starts the thread with a stand-in for the operating system call, so tests of the app can
+    /// count what is taken and released. The app itself uses [`KeepAwake::start`].
+    #[doc(hidden)]
+    pub fn with<Hold: Send + 'static>(
         acquire: impl Fn() -> Result<Hold, String> + Send + 'static,
     ) -> Self {
         let (sender, receiver) = mpsc::channel::<(bool, Reply)>();
