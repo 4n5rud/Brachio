@@ -22,6 +22,10 @@ use crate::runtime_client::TEST_ENVIRONMENT as ENVIRONMENT;
 
 const MARKER: &str = "brachio-flow-marker";
 
+/// Path of a `brachio-runtime` built by an older release. When set, every test here runs against
+/// it instead of the runtime built from this tree, to check what an update leaves behind.
+const OLD_RUNTIME_VARIABLE: &str = "BRACHIO_TEST_RUNTIME_EXECUTABLE";
+
 /// A runtime and the folders it and the app write to, all under a temporary folder.
 struct World {
     _lock: MutexGuard<'static, ()>,
@@ -156,6 +160,9 @@ impl Drop for World {
 
 /// The runtime build next to the test executables, built first when a narrower test run left it out.
 fn runtime_executable() -> PathBuf {
+    if let Some(path) = std::env::var_os(OLD_RUNTIME_VARIABLE) {
+        return PathBuf::from(path);
+    }
     let name = format!("brachio-runtime{}", std::env::consts::EXE_SUFFIX);
     let beside = std::env::current_exe()
         .expect("test executable")
