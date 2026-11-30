@@ -75,12 +75,28 @@ describe("watchApprovals", () => {
     stop();
   });
 
+  it("recovers an approval after a transient validation failure without another event", async () => {
+    const emit = listeners();
+    const pending = question(12);
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("ipc")).mockResolvedValueOnce([pending]);
+    const onAsked = vi.fn();
+    const onError = vi.fn();
+    const stop = watchApprovals(onAsked, vi.fn(), onError);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    emit("approval-asked", pending);
+    await vi.waitFor(() => expect(onAsked).toHaveBeenCalledWith(pending));
+    expect(onError).not.toHaveBeenCalled();
+    stop();
+  });
+
   it("does not show a failed check or a check resolved after disposal", async () => {
     const emit = listeners();
     const error = vi.fn();
     const onAsked = vi.fn();
     let resolveCheck: (questions: ApprovalQuestion[]) => void = () => {};
-    vi.mocked(invoke).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("ipc")).mockImplementationOnce(() => new Promise((resolve) => { resolveCheck = resolve as never; }));
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("ipc"))
+      .mockRejectedValueOnce(new Error("ipc")).mockRejectedValueOnce(new Error("ipc"))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCheck = resolve as never; }));
     const stop = watchApprovals(onAsked, vi.fn(), error);
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
     emit("approval-asked", question(1));
@@ -90,6 +106,27 @@ describe("watchApprovals", () => {
     resolveCheck([question(2)]);
     await Promise.resolve();
     expect(onAsked).not.toHaveBeenCalled();
+  });
+
+  it("cancels scheduled retries when closed or disposed", async () => {
+    const emit = listeners();
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockRejectedValue(new Error("ipc"));
+    const onAsked = vi.fn();
+    const onError = vi.fn();
+    const stop = watchApprovals(onAsked, vi.fn(), onError);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    emit("approval-asked", question(1));
+    await Promise.resolve();
+    emit("approval-closed", 1);
+    emit("approval-asked", question(2));
+    await Promise.resolve();
+    stop();
+    await vi.advanceTimersByTimeAsync(350);
+    vi.useRealTimers();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(onAsked).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
   it("unlistens both events when stopped before the subscriptions resolve", async () => {
     const resolvers: Array<(unlisten: () => void) => void> = [];

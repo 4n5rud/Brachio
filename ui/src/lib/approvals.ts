@@ -79,25 +79,38 @@ export function watchApprovals(
   // Closed while the initial snapshot was on its way, which may still list them.
   let ended: Set<number> | undefined = new Set<number>();
   // Only outstanding validations are retained; a close invalidates the corresponding response.
-  const checking = new Map<number, object>();
+  const checking = new Map<number, { timer?: ReturnType<typeof setTimeout> }>();
+  const cancelCheck = (id: number) => {
+    const check = checking.get(id);
+    if (check?.timer !== undefined) clearTimeout(check.timer);
+    checking.delete(id);
+  };
   const show = (question: ApprovalQuestion) => {
     if (disposed || shown.has(question.id) || ended?.has(question.id)) return;
+    cancelCheck(question.id);
     shown.add(question.id);
     onAsked(question);
   };
   const asked = listen<ApprovalQuestion>("approval-asked", ({ payload: question }) => {
     if (disposed || shown.has(question.id) || ended?.has(question.id) || checking.has(question.id)) return;
-    const token = {};
+    const token: { timer?: ReturnType<typeof setTimeout> } = {};
     checking.set(question.id, token);
-    void pendingApprovals().then((open) => {
-      if (checking.get(question.id) === token && open.some((item) => item.id === question.id)) show(question);
-    }, (error) => { if (!disposed && checking.get(question.id) === token) onError(error); }).finally(() => {
-      if (checking.get(question.id) === token) checking.delete(question.id);
-    });
+    const check = (attempt: number) => {
+      void pendingApprovals().then((open) => {
+        if (checking.get(question.id) !== token) return;
+        cancelCheck(question.id);
+        if (open.some((item) => item.id === question.id)) show(question);
+      }, (error) => {
+        if (disposed || checking.get(question.id) !== token) return;
+        if (attempt < 2) token.timer = setTimeout(() => check(attempt + 1), 100 * (attempt + 1));
+        else { cancelCheck(question.id); onError(error); }
+      });
+    };
+    check(0);
   });
   const closed = listen<number>("approval-closed", (event) => {
     if (disposed) return;
-    checking.delete(event.payload);
+    cancelCheck(event.payload);
     ended?.add(event.payload);
     shown.delete(event.payload);
     onClosed(event.payload);
@@ -111,6 +124,7 @@ export function watchApprovals(
     () => pendingApprovals().then((open) => open.forEach(show), onError).finally(() => { ended = undefined; }),
     (error) => {
       disposed = true;
+      for (const id of checking.keys()) cancelCheck(id);
       release(asked);
       release(closed);
       if (hungUp) release(hungUp);
@@ -119,7 +133,7 @@ export function watchApprovals(
   );
   return () => {
     disposed = true;
-    checking.clear();
+    for (const id of checking.keys()) cancelCheck(id);
     release(asked);
     release(closed);
     if (hungUp) release(hungUp);
