@@ -48,8 +48,8 @@ Brachio работает на вашем компьютере по лиценз�
 
 | Платформа | Установщик |
 |---|---|
-| Windows 10/11 (x64) | [Brachio_0.2.0-rc.5_x64-setup.exe](https://github.com/4n5rud/Brachio/releases/download/v0.2.0-rc.5/Brachio_0.2.0-rc.5_x64-setup.exe) |
-| macOS (Apple silicon, экспериментально) | [Brachio_0.2.0-rc.5_aarch64.dmg](https://github.com/4n5rud/Brachio/releases/download/v0.2.0-rc.5/Brachio_0.2.0-rc.5_aarch64.dmg) |
+| Windows 10/11 (x64) | [`Brachio_<version>_x64-setup.exe`](https://github.com/4n5rud/Brachio/releases) |
+| macOS (Apple silicon, экспериментально) | [`Brachio_<version>_aarch64.dmg`](https://github.com/4n5rud/Brachio/releases) |
 
 Все версии и заметки к выпускам — на [странице релизов](https://github.com/4n5rud/Brachio/releases). В каждом релизе контрольные суммы SHA-256 указаны в `SHA256SUMS.txt`.
 
