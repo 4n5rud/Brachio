@@ -72,7 +72,7 @@ Everything in this repository is public. `node scripts/check-public-docs.mjs` ru
 - notes, tool commands or IDs from private design or planning tools,
 - wording that compares Brachio feature by feature with another product,
 - tracked text files that cannot be read,
-- README download links whose published release or named asset cannot be verified (`--links`).
+- README links that point at one release (a download, tag or `latest` URL) instead of the releases page.
 
 Git paths marked skip-worktree are excluded so sparse checkouts can run the check. An ordinary missing tracked file fails the check.
 

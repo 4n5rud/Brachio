@@ -83,11 +83,9 @@ jobs:
           echo "ui/package.json: $ui_version"
           test "$cargo_version" = "$ui_version"
       - name: Public documents
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           node --test scripts/check-public-docs.test.mjs
-          node scripts/check-public-docs.mjs --links
+          node scripts/check-public-docs.mjs
       - name: Size and dependency baseline (report only)
         continue-on-error: true
         run: node scripts/size-baseline.mjs >> "$GITHUB_STEP_SUMMARY"

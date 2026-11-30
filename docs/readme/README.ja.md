@@ -48,8 +48,8 @@ Brachio は MIT ライセンスで、あなたのマシン上で動きます。�
 
 | プラットフォーム | インストーラー |
 |---|---|
-| Windows 10/11 (x64) | [Brachio_0.2.0-rc.5_x64-setup.exe](https://github.com/4n5rud/Brachio/releases/download/v0.2.0-rc.5/Brachio_0.2.0-rc.5_x64-setup.exe) |
-| macOS (Apple silicon、実験的) | [Brachio_0.2.0-rc.5_aarch64.dmg](https://github.com/4n5rud/Brachio/releases/download/v0.2.0-rc.5/Brachio_0.2.0-rc.5_aarch64.dmg) |
+| Windows 10/11 (x64) | [`Brachio_<version>_x64-setup.exe`](https://github.com/4n5rud/Brachio/releases) |
+| macOS (Apple silicon、実験的) | [`Brachio_<version>_aarch64.dmg`](https://github.com/4n5rud/Brachio/releases) |
 
 すべてのバージョンとリリースノートは [リリースページ](https://github.com/4n5rud/Brachio/releases) にあります。各リリースの `SHA256SUMS.txt` に SHA-256 値があります。
 
