@@ -747,6 +747,17 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_path_and_the_lock_work_while_an_older_runtime_serves() {
+            let older = Older::start();
+            let path = platform::socket_path(&older.endpoint).expect("resolve path");
+            let lock = platform::lock(&older.endpoint)
+                .await
+                .expect("take the lock");
+            drop(lock);
+            let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+        }
+
+        #[tokio::test]
         async fn a_new_runtime_is_refused_while_one_serves_the_older_place() {
             let older = Older::start();
             let error = listen(&older.endpoint).expect_err("refuse a second runtime");
