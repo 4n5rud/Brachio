@@ -251,6 +251,27 @@ fn the_fingerprint_changes_when_work_appears_after_the_preview() {
 }
 
 #[test]
+fn the_fingerprint_changes_when_only_the_staged_content_changes() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    let tree = trees.path().join("s");
+    add(&git, "brachio/s-1", &tree);
+    let preview = |staged: &str| {
+        fs::write(tree.join("a.txt"), staged).expect("write staged content");
+        run(&Git::new(&tree), &["add", "a.txt"]);
+        fs::write(tree.join("a.txt"), "working\n").expect("write working content");
+        brachio_git::unsaved_work(&git, &tree, "brachio/s-1")
+            .expect("preview")
+            .fingerprint
+    };
+
+    let first = preview("staged A\n");
+    assert_eq!(first, preview("staged A\n"));
+    assert_ne!(first, preview("staged B\n"));
+}
+
+#[test]
 fn untracked_contents_over_the_scan_limit_block_delete_confirmation() {
     let repo = temp_dir();
     let trees = temp_dir();

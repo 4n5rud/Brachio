@@ -90,8 +90,8 @@ pub struct UnsavedWork {
     /// Some of their names, top level only.
     pub ignored_examples: Vec<String>,
     /// Identifies exactly this state: the facts above, the branch head, the worktree's HEAD,
-    /// tracked changes and the names and contents of untracked and ignored entries. A later
-    /// difference means the user saw stale facts.
+    /// tracked changes, the index, and the names and contents of untracked and ignored entries.
+    /// A later difference means the user saw stale facts.
     pub fingerprint: String,
 }
 
@@ -112,6 +112,7 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
     let mut status = StatusEntries::default();
     let mut ignored = IgnoredEntries::default();
     let mut tracked_changes = Fnv1a::new();
+    let mut index = Fnv1a::new();
     if path.is_dir() {
         let worktree = Git::new(path);
         fingerprint_untracked(&worktree, &mut hash)?;
@@ -138,6 +139,8 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
             &["diff", "HEAD", "--no-ext-diff", "--no-textconv"],
             |chunk| tracked_changes.update(chunk),
         )?;
+        // `diff HEAD` shows the working copy only; staged content can differ from both.
+        worktree.stream_stdout(&["ls-files", "--stage", "-z"], |chunk| index.update(chunk))?;
     }
     let reference = format!("refs/heads/{branch}");
     // A branch deleted outside Brachio holds nothing to lose.
@@ -182,6 +185,7 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
     hash.field(&head);
     hash.field(worktree_head.as_deref().unwrap_or_default());
     hash.bytes(&tracked_changes.0.to_le_bytes());
+    hash.bytes(&index.0.to_le_bytes());
     hash.bytes(&status.fingerprint.to_le_bytes());
     hash.bytes(&ignored.fingerprint.to_le_bytes());
     Ok(UnsavedWork {

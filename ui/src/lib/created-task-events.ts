@@ -40,8 +40,12 @@ export function watchStartedTasksThenSchedule(
   schedule: () => Promise<void> = scheduleReadyTasks,
 ): () => void {
   const { stop, registered } = subscribeTaskEvent("task://started", onStarted);
+  let stopped = false;
   registered
-    .then(schedule)
+    .then(() => (stopped ? undefined : schedule()))
     .catch((error) => console.warn("Could not start ready tasks", error));
-  return stop;
+  return () => {
+    stopped = true;
+    stop();
+  };
 }
