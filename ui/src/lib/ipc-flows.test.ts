@@ -184,6 +184,7 @@ describe("deleting an archived task", () => {
     unpushedCommits: 0,
     ignoredEntries: 0,
     ignoredExamples: [],
+    unverifiedIgnored: [],
     fingerprint: "fp-1",
     runningTerminals: 0,
     terminalsUnknown: false,

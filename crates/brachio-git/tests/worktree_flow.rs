@@ -333,6 +333,40 @@ fn ignored_folders_over_the_scan_limit_do_not_block_delete_confirmation() {
 }
 
 #[test]
+fn oversized_ignored_user_data_remains_explicitly_unverified_after_edits() {
+    use std::io::Write;
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    fs::write(repo.path().join(".gitignore"), "local-backups/\n").expect("ignore");
+    run(&git, &["add", ".gitignore"]);
+    run(&git, &["commit", "-q", "-m", "ignore backups"]);
+    let tree = trees.path().join("large-backup");
+    let branch = "brachio/large-backup";
+    add(&git, branch, &tree);
+    fs::create_dir(tree.join("local-backups")).expect("folder");
+    let file = tree.join("local-backups/backup.db");
+    fs::File::create(&file)
+        .expect("create")
+        .set_len(257 * 1024 * 1024)
+        .expect("resize");
+    let before = brachio_git::unsaved_work(&git, &tree, branch).expect("preview");
+    assert_eq!(before.unverified_ignored, ["local-backups"]);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(file)
+        .expect("open")
+        .write_all(b"changed")
+        .expect("write");
+    let after = brachio_git::unsaved_work(&git, &tree, branch).expect("preview again");
+    assert_eq!(after.unverified_ignored, ["local-backups"]);
+    assert_eq!(
+        before.fingerprint, after.fingerprint,
+        "the warning is required when contents are not fingerprinted"
+    );
+}
+
+#[test]
 fn many_untracked_files_that_are_not_ignored_still_block_delete_confirmation() {
     let repo = temp_dir();
     let trees = temp_dir();

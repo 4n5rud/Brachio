@@ -969,6 +969,7 @@ pub struct TaskLoss {
     unpushed_commits: u32,
     ignored_entries: u32,
     ignored_examples: Vec<String>,
+    unverified_ignored: Vec<String>,
     /// Changes whenever anything the user was shown, or the branch head, changes.
     fingerprint: String,
     running_terminals: usize,
@@ -1112,6 +1113,7 @@ pub async fn task_delete_preview(
             unpushed_commits: 0,
             ignored_entries: 0,
             ignored_examples: Vec::new(),
+            unverified_ignored: Vec::new(),
             fingerprint: String::new(),
             running_terminals,
             terminals_unknown,
@@ -1128,6 +1130,7 @@ pub async fn task_delete_preview(
         unpushed_commits: work.unpushed_commits,
         ignored_entries: work.ignored_entries,
         ignored_examples: work.ignored_examples,
+        unverified_ignored: work.unverified_ignored,
         fingerprint: work.fingerprint,
         running_terminals,
         terminals_unknown,
