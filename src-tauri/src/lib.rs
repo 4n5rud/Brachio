@@ -3,12 +3,10 @@
 mod agent_account_env;
 mod agent_accounts;
 mod agent_profiles;
-mod always_allow;
 mod auto_archive;
 mod child_escalation;
 mod child_task_request;
 mod claude_usage;
-mod command_words;
 mod decision_gate;
 mod external_link;
 mod file_in_use;
@@ -26,7 +24,6 @@ mod pending_worktrees;
 mod pr_status;
 mod project_add;
 mod project_cues;
-mod project_permissions;
 mod prompt_history;
 mod qa_run;
 mod quit;
@@ -390,9 +387,6 @@ pub fn run() {
             terminal_shells::shell_set_default,
             workspace::task_drop_paths,
             hook_socket::approval_answer,
-            hook_socket::approval_answer_always,
-            hook_socket::always_allow_list,
-            hook_socket::always_allow_revoke,
             hook_socket::pending_approvals,
             hook_socket::approval_unavailable,
             mailbox::mailbox_unread,
@@ -495,7 +489,6 @@ pub fn run() {
             scratch_workspace::scratch_list,
             scratch_workspace::scratch_convert,
             scratch_workspace::scratch_discard,
-            project_permissions::repo_permissions,
             workspace::task_git_action,
             open_local_port,
             open_note_link,
@@ -508,8 +501,9 @@ pub fn run() {
         .expect("failed to start Brachio");
 }
 
-/// Starts listening for permission questions from agents' hooks and prepares the hook that
-/// Claude Code sessions get. If the socket cannot be taken, agents keep asking in the terminal.
+/// Starts listening for requests from agents' hooks and helper commands, such as messages and
+/// task requests, and prepares the hooks that Claude Code sessions get. Tool permission questions
+/// are not among them: agents ask those in their own terminal.
 fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = runtime_client::hooks_endpoint();
     let hooks_folder = app.path().app_data_dir()?.join("hooks");
@@ -531,21 +525,21 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     {
         Ok(listener) => listener,
         Err(error) => {
-            tracing::warn!(%error, "in-app approval is off");
+            tracing::warn!(%error, "the hook socket is off");
             app.manage(hook);
             app.manage(hook_socket::ApprovalOff(None));
             app.manage(approvals);
             return Ok(());
         }
     };
-    // Without a token anything on this machine could answer for the user, so approval stays off.
+    // Without a token anything on this machine could answer for the user, so the socket stays off.
     let token = brachio_runtime::hook_token::issue(&endpoint);
 
     let token = match token {
         Ok(token) => token,
         Err(error) => {
-            tracing::warn!(%error, "in-app approval is off: no hook token");
-            app.manage(hook.without_approval());
+            tracing::warn!(%error, "the hook socket is off: no hook token");
+            app.manage(hook.without_hooks());
             app.manage(hook_socket::ApprovalOff(Some(error.to_string())));
             app.manage(approvals);
             return Ok(());
@@ -554,26 +548,18 @@ fn start_approvals(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     approvals.require_token(token);
     app.manage(hook);
     app.manage(hook_socket::ApprovalOff(None));
-    let policy_app = app.handle().clone();
-    approvals.set_policy(move |key, tool, input| {
-        project_permissions::answer(&policy_app, key, tool, input)
-    });
     app.manage(Arc::clone(&approvals));
     tauri::async_runtime::spawn(approvals.serve(listener));
     Ok(())
 }
 
-/// Writes a request that a remembered rule allowed into the task's Activity history.
-/// Tells the window about a change to the permission questions.
+/// Tells the window about a change to the open questions, and records a blocked tool call in the
+/// task's Activity history.
 fn forward_notice<R: tauri::Runtime>(app: &AppHandle<R>, notice: hook_socket::Notice) {
     let sent = match notice {
         hook_socket::Notice::Asked(question) => app.emit("approval-asked", question),
         hook_socket::Notice::Closed(id) => app.emit("approval-closed", id),
         hook_socket::Notice::HungUp(id) => app.emit("approval-hung-up", id),
-        hook_socket::Notice::AutoAllowed { key, summary } => {
-            record_auto_allowed(app, &key, "approval_auto_allowed", &summary);
-            Ok(())
-        }
         hook_socket::Notice::PolicyDecided {
             key,
             summary,
@@ -585,22 +571,17 @@ fn forward_notice<R: tauri::Runtime>(app: &AppHandle<R>, notice: hook_socket::No
             } else {
                 "approval_policy_denied"
             };
-            record_auto_allowed(app, &key, kind, &format!("{rule} - {summary}"));
+            record_decided(app, &key, kind, &format!("{rule} - {summary}"));
             Ok(())
         }
     };
     if let Err(error) = sent {
-        tracing::debug!(%error, "could not tell the window about a permission question");
+        tracing::debug!(%error, "could not tell the window about a question");
     }
 }
 
-fn record_auto_allowed<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    key: &str,
-    kind: &str,
-    summary: &str,
-) {
-    let task_id = always_allow::task_of(key);
+fn record_decided<R: tauri::Runtime>(app: &AppHandle<R>, key: &str, kind: &str, summary: &str) {
+    let task_id = key.split(':').next().unwrap_or(key);
     let detail: String = brachio_qa::redact_secrets(summary, false)
         .lines()
         .next()
@@ -616,18 +597,22 @@ fn record_auto_allowed<R: tauri::Runtime>(
     if let Err(error) =
         brachio_store::record_activity(&connection, task_id, kind, Some(&detail), now)
     {
-        tracing::warn!(%error, "could not record an automatically allowed request");
+        tracing::warn!(%error, "could not record a decided request");
     }
 }
 
-/// Whether the primary or secondary terminal belongs to an open task.
+/// Whether the primary or secondary terminal belongs to an open task whose agent gets the Brachio
+/// hooks.
 fn task_is_open(app: &tauri::AppHandle, key: &str) -> bool {
     let database = app.state::<workspace::Database>();
     let Ok(connection) = database.lock() else {
         return false;
     };
-    terminal_authorization::resolve(&connection, key)
-        .is_ok_and(|owner| owner.agent.is_some_and(|agent| agent.spec().approval_relay))
+    terminal_authorization::resolve(&connection, key).is_ok_and(|owner| {
+        owner
+            .agent
+            .is_some_and(|agent| agent.spec().status == brachio_agent::StatusChannel::Hooks)
+    })
 }
 
 fn install_tray(app: &App) -> tauri::Result<()> {

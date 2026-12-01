@@ -7,8 +7,6 @@ parsers, not captured from live sessions; update a case when the format changes 
 - `status/*.json` is replayed by `crates/brachio-core/tests/status_replay.rs`. It feeds terminal
   output through `OscScanner`, `ProgramStatusMessage::parse`, `resolve` and `Debouncer`, which
   mirrors `src-tauri/src/terminal_status.rs`, and checks the published status.
-- `hooks/*.json` is replayed by `crates/brachio-runtime/tests/hook_replay.rs`. It feeds an agent's
-  hook stdin through `request_from_hook_input` and the user's decision through `hook_output`.
 
 ## Add a status case
 
@@ -39,16 +37,8 @@ debouncer observe that moment, so a state is published only after a later step a
 
 Split a sequence across several `output` steps to test chunk boundaries.
 
-## Add a hook case
-
-Create `hooks/<agent>-<scenario>.json` with an `events` list. Each event has the hook's `stdin`
-(a JSON string), the terminal `key`, and either `expect_request: null` (the payload must be
-ignored) or the expected request fields plus a `decision` (`allow`, `deny` with `message`, or
-`ask`) and the `expect_output` JSON the hook prints (`null` when it prints nothing).
-
 ## Run
 
 ```
 cargo test -p brachio-core --test status_replay
-cargo test -p brachio-runtime --test hook_replay
 ```

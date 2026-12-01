@@ -2,10 +2,11 @@
 //! writing the files where a person's credentials live. The list is documented in
 //! `docs/blocked-tool-calls.md`; keep the two the same.
 //!
-//! This is not a sandbox and does not replace the approval bar. A call it does not recognise gets
-//! no judgment, and so does anything it cannot read: the input has another shape, the home folder
-//! is unknown, or a path cannot be resolved. Shell commands are looked at token by token, with no
-//! attempt to understand the whole shell language, so a determined command can slip past.
+//! This is not a sandbox and does not replace the agent's own permission prompt. A call it does
+//! not recognise gets no judgment, and so does anything it cannot read: the input has another
+//! shape, the home folder is unknown, or a path cannot be resolved. Shell commands are looked at
+//! token by token, with no attempt to understand the whole shell language, so a determined
+//! command can slip past.
 
 use serde_json::Value;
 

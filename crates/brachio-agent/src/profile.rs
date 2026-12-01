@@ -344,6 +344,18 @@ mod tests {
     }
 
     #[test]
+    fn a_leftover_permissions_section_is_ignored() {
+        // Older versions read `[permissions]`; a file that still has one keeps working.
+        let entries = parse_profiles(
+            "[permissions]\nallow = [\"Read\"]\ndeny = [\"WebFetch\"]\n\
+             [profiles.p]\nagent = \"codex\"\n",
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].profile.is_ok());
+    }
+
+    #[test]
     fn a_refused_profile_does_not_hide_the_others() {
         let entries = parse_profiles(
             "[profiles.bad]\nagent = \"codex\"\nargs = [\"--yolo\"]\n\

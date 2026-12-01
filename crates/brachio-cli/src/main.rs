@@ -1,5 +1,5 @@
-//! `brachio` helper binary that agents run. `brachio hook permission-request` forwards an
-//! agent's permission question to the app; `brachio mcp` serves the task tools.
+//! `brachio` helper binary that agents run: messages between tasks, task requests, the agent
+//! hooks, and `brachio mcp`, which serves the task tools.
 
 mod mail;
 mod mail_hook;
@@ -8,12 +8,9 @@ mod skills;
 mod task;
 
 use std::io::Read;
-use std::time::Duration;
 
 use anyhow::{bail, Result};
-use brachio_runtime::approval::{
-    self, ApprovalRequest, DEFAULT_WAIT, ENDPOINT_VARIABLE, KEY_VARIABLE, WAIT_VARIABLE,
-};
+use brachio_runtime::approval::{self, ENDPOINT_VARIABLE, KEY_VARIABLE};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -64,8 +61,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum Hook {
-    /// Let the user answer a permission question in the app. Prints the agent's answer, or
-    /// nothing when the app does not answer, so the agent asks in the terminal as usual.
+    /// Deprecated, does nothing; the agent asks in its terminal.
     PermissionRequest,
     /// Refuse a tool call that reads or writes a known credential file. Prints nothing for any
     /// other call, so the agent's normal permission flow decides.
@@ -90,14 +86,15 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Hook { hook: Hook::Mail } => {
-            // Like the permission hook, it must never block the agent.
+            // It must never block the agent.
             mail_hook::run();
             Ok(())
         }
         Command::Hook {
             hook: Hook::PermissionRequest,
         } => {
-            // Exit status 2 would block the agent's tool. Whatever happens, finish normally.
+            // Kept for settings written by older versions. Printing nothing and exiting normally
+            // leaves the question to the agent's own terminal prompt.
             permission_request();
             Ok(())
         }
@@ -166,38 +163,8 @@ fn pre_tool_use() {
     }
 }
 
+/// Reads and ignores the hook input, so an agent that writes it all before waiting is not cut
+/// off, and prints nothing.
 fn permission_request() {
-    let (Some(endpoint), Some(key)) = (
-        std::env::var_os(ENDPOINT_VARIABLE),
-        std::env::var_os(KEY_VARIABLE),
-    ) else {
-        return;
-    };
-    let (Some(endpoint), Some(key)) = (endpoint.to_str(), key.to_str()) else {
-        return;
-    };
-    let mut input = String::new();
-    if std::io::stdin().read_to_string(&mut input).is_err() {
-        return;
-    }
-    let Some(request) = approval::request_from_hook_input(&input, key) else {
-        return;
-    };
-    if let Some(output) =
-        answer(endpoint, &request).and_then(|decision| approval::hook_output(&decision))
-    {
-        println!("{output}");
-    }
-}
-
-fn answer(endpoint: &str, request: &ApprovalRequest) -> Option<approval::Decision> {
-    let wait = std::env::var(WAIT_VARIABLE)
-        .ok()
-        .and_then(|seconds| seconds.parse::<u64>().ok())
-        .map_or(DEFAULT_WAIT, Duration::from_secs);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    runtime.block_on(approval::ask(endpoint, request, wait))
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
 }

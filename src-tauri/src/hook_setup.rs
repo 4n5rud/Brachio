@@ -1,4 +1,5 @@
-//! Giving Claude Code a hook that asks the app, without touching the user's own settings.
+//! Giving Claude Code the Brachio hooks, without touching the user's own settings. Tool
+//! permission questions stay in the agent's own terminal.
 //!
 //! The hook is added for one session with `claude --settings <file>`, which Claude Code merges
 //! with the user's settings. The file points at the `brachio` helper next to the app. Without the
@@ -10,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use brachio_fs::write_atomic;
-use brachio_runtime::approval::{DEFAULT_WAIT, ENDPOINT_VARIABLE, KEY_VARIABLE};
+use brachio_runtime::approval::{ENDPOINT_VARIABLE, KEY_VARIABLE};
 
-/// What the terminals of Claude Code tasks need for in-app approval.
+/// What the terminals of agent tasks need for the Brachio hooks, messages and skills.
 pub struct HookSetup {
     endpoint: String,
     settings: Option<PathBuf>,
@@ -30,12 +31,12 @@ const SKILLS: [(&str, &str); 2] = [("brachio-send", SEND_SKILL), ("brachio-lead"
 
 impl HookSetup {
     /// Writes the settings file under `folder` when the helper is installed. A failure only
-    /// switches approval in the app off.
+    /// leaves Claude Code without the Brachio hooks.
     pub fn prepare(folder: &Path, endpoint: String) -> Self {
         let settings = match write_settings(folder) {
             Ok(path) => path,
             Err(error) => {
-                tracing::info!(%error, "in-app approval is off");
+                tracing::info!(%error, "the Brachio hooks for Claude Code are off");
                 None
             }
         };
@@ -62,8 +63,8 @@ impl HookSetup {
         }
     }
 
-    /// Stops giving agents the hook, so they ask in their own terminal.
-    pub fn without_approval(mut self) -> Self {
+    /// Stops giving Claude Code the hooks, for a run whose socket cannot check who is calling.
+    pub fn without_hooks(mut self) -> Self {
         self.settings = None;
         self
     }
@@ -88,7 +89,7 @@ impl HookSetup {
         variables
     }
 
-    /// Arguments that add the hook to a Claude Code session.
+    /// Arguments that add the hooks and the skills to a Claude Code session.
     pub fn claude_arguments(&self) -> Vec<String> {
         let mut arguments = Vec::new();
         if let Some(path) = &self.settings {
@@ -128,7 +129,7 @@ impl HookSetup {
         ]
     }
 
-    /// Environment that tells the hook where to ask and which terminal it belongs to.
+    /// Environment that tells the hooks where the app listens and which terminal they belong to.
     pub fn environment(&self, key: &str) -> Vec<(String, String)> {
         if self.settings.is_none() {
             return Vec::new();
@@ -233,15 +234,6 @@ fn settings_json(helper: &Path) -> String {
                     "command": format!("\"{helper}\" hook pre-tool-use"),
                     "timeout": 10
                 }]
-            }],
-            "PermissionRequest": [{
-                "matcher": "*",
-                "hooks": [{
-                    "type": "command",
-                    "command": format!("\"{helper}\" hook permission-request"),
-                    // A little longer than the helper's own wait.
-                    "timeout": DEFAULT_WAIT.as_secs() + 10
-                }]
             }]
         }
     })
@@ -279,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn without_approval_gives_claude_no_hook() {
+    fn without_hooks_gives_claude_no_hook() {
         let setup = HookSetup {
             endpoint: "endpoint".to_owned(),
             settings: Some(Path::new("settings.json").to_path_buf()),
@@ -288,7 +280,7 @@ mod tests {
             codex_instructions: None,
         };
         assert!(!setup.environment("task:agent").is_empty());
-        let off = setup.without_approval();
+        let off = setup.without_hooks();
         assert!(off.environment("task:agent").is_empty());
         assert!(off.claude_arguments().is_empty());
     }
@@ -371,18 +363,15 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_command_quotes_the_helper_and_uses_forward_slashes() {
+    fn the_hook_commands_quote_the_helper_and_use_forward_slashes() {
         let settings: serde_json::Value = serde_json::from_str(&settings_json(Path::new(
             "C:\\Program Files\\Brachio\\brachio.exe",
         )))
         .expect("json");
-        let hook = &settings["hooks"]["PermissionRequest"][0];
-        assert_eq!(hook["matcher"], "*");
-        assert_eq!(
-            hook["hooks"][0]["command"],
-            "\"C:/Program Files/Brachio/brachio.exe\" hook permission-request"
+        assert!(
+            settings["hooks"].get("PermissionRequest").is_none(),
+            "permission questions stay in the agent's terminal"
         );
-        assert_eq!(hook["hooks"][0]["timeout"], 310);
         assert_eq!(
             settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             "\"C:/Program Files/Brachio/brachio.exe\" hook pre-tool-use"
