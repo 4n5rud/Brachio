@@ -523,17 +523,27 @@ async fn forget_task_screens_in(state: Option<&Path>, endpoints: &[String], task
 }
 
 async fn forget_runtime_screens(client: &Client, prefix: &str) -> Result<(), ClientError> {
-    match client
-        .call(Action::ForgetTask {
-            prefix: prefix.to_owned(),
+    let hello = client.call(Action::Hello).await?;
+    let ResponseResult::Hello { runtime } = hello.result else {
+        return Err(ClientError::Unexpected(
+            "runtime did not provide its protocol version".into(),
+        ));
+    };
+    if runtime.current_version
+        >= (Action::ForgetTask {
+            prefix: String::new(),
         })
-        .await
+        .since()
+        .0
     {
-        Ok(_) => return Ok(()),
-        // The oldest runtimes that wrote journals can only forget one saved screen at a time.
-        Err(ClientError::Refused(_)) => {}
-        Err(error) => return Err(error),
+        client
+            .call(Action::ForgetTask {
+                prefix: prefix.to_owned(),
+            })
+            .await?;
+        return Ok(());
     }
+    // The oldest runtimes that wrote journals can only forget one saved screen at a time.
     let ResponseResult::Lost { lost } = client.call(Action::Lost).await?.result else {
         return Err(ClientError::Unexpected(
             "runtime did not return its saved screens".to_owned(),
@@ -1087,6 +1097,58 @@ mod handle_tests {
             },
         );
         id
+    }
+
+    #[tokio::test]
+    async fn supported_forget_failure_does_not_use_the_legacy_fallback() {
+        use brachio_runtime::wire::{
+            read_message, write_message, Response, ResponseResult, RuntimeInfo, MAX_MESSAGE,
+            MAX_RESPONSE,
+        };
+        use interprocess::local_socket::traits::tokio::Listener as _;
+        use tokio::io::BufReader;
+
+        let endpoint = missing_runtime_name();
+        let listener = brachio_runtime::transport::listen(&endpoint).expect("listen");
+        let server = tokio::spawn(async move {
+            for index in 0..3 {
+                let mut stream = BufReader::new(listener.accept().await.expect("accept"));
+                read_message(&mut stream, MAX_MESSAGE)
+                    .await
+                    .expect("read")
+                    .expect("request");
+                let result = if index < 2 {
+                    ResponseResult::Hello {
+                        runtime: RuntimeInfo {
+                            pid: 1,
+                            oldest_version: 1,
+                            current_version: 7,
+                            draining: false,
+                        },
+                    }
+                } else {
+                    ResponseResult::Error {
+                        error: "disk removal failed".into(),
+                    }
+                };
+                write_message(
+                    stream.get_mut(),
+                    &Response {
+                        version: 7,
+                        instance: "test",
+                        result,
+                    },
+                    MAX_RESPONSE,
+                )
+                .await
+                .expect("reply");
+            }
+        });
+        let result = super::forget_runtime_screens(&Client::new(&endpoint), "task:").await;
+        assert!(
+            matches!(result, Err(ClientError::Refused(message)) if message == "disk removal failed")
+        );
+        server.await.expect("server");
     }
 
     #[tokio::test]

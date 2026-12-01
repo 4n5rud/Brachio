@@ -36,6 +36,50 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
+fn failed_forget_keeps_the_record_available_for_retry() {
+    let folder = scratch("forget-retry");
+    let journal = Journal::open(&folder).expect("journal");
+    let record = crate::journal::SessionRecord {
+        key: "task:agent".into(),
+        cwd: PathBuf::new(),
+        instance: "old".into(),
+        pid: 1,
+        rows: 24,
+        cols: 80,
+        ansi: "screen".into(),
+        cursor: (0, 0),
+        alternate_screen: false,
+        output_bytes: 6,
+        exited: true,
+        exit_code: Some(0),
+        saved_at_ms: 1,
+    };
+    journal.save(&record).expect("save screen");
+    let runtime = Runtime::new(Some(journal));
+    let path = folder.join(format!(
+        "{}.json",
+        brachio_runtime::paths::journal_stem(&record.key)
+    ));
+    let backup = folder.join("backup");
+    std::fs::rename(&path, &backup).expect("hold original");
+    std::fs::create_dir(&path).expect("block removal");
+    assert!(runtime.forget_lost_with_prefix("task:").is_err());
+    assert!(lock(&runtime.lost).expect("lost").contains_key(&record.key));
+    std::fs::remove_dir(&path).expect("unblock removal");
+    std::fs::rename(&backup, &path).expect("restore record");
+    assert_eq!(runtime.forget_lost_with_prefix("task:").expect("retry"), 1);
+    assert!(runtime
+        .journal
+        .as_ref()
+        .expect("journal")
+        .load()
+        .expect("reload")
+        .records
+        .is_empty());
+    std::fs::remove_dir_all(folder).expect("remove test folder");
+}
+
+#[test]
 fn the_idle_tick_reaps_programs_that_exited_and_keeps_their_last_screen() {
     let directory = scratch("reap");
     let runtime = Runtime::new(Some(Journal::open(&directory).expect("open journal")));
