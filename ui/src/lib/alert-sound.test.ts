@@ -52,16 +52,19 @@ describe("custom sound playback", () => {
   const started: string[] = [];
   const decodeAudioData = vi.fn();
   const fetchSpy = vi.fn();
+  const resumeSpy = vi.fn(async () => {});
 
   beforeEach(() => {
     started.length = 0;
+    resumeSpy.mockReset();
+    resumeSpy.mockResolvedValue(undefined);
     decodeAudioData.mockReset();
     fetchSpy.mockReset();
     vi.stubGlobal("fetch", fetchSpy);
     vi.stubGlobal("AudioContext", class {
       currentTime = 0;
       destination = {};
-      resume = async () => {};
+      resume = resumeSpy;
       decodeAudioData = decodeAudioData;
       createBufferSource = () => ({ connect: (node: unknown) => node, start: () => started.push("custom") });
       createGain = () => ({ gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: (node: unknown) => node });
@@ -86,6 +89,16 @@ describe("custom sound playback", () => {
   it("reports a damaged file from the preview instead of playing the built-in sound", async () => {
     decodeAudioData.mockRejectedValue(new Error("bad audio"));
     expect(await previewAlertSound("finished")).toBe(false);
+    expect(started).toEqual([]);
+  });
+
+  it("reports a preview as failed when audio output cannot start, and keeps a real alert quiet", async () => {
+    resumeSpy.mockRejectedValue(new Error("no audio output"));
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000); // far from the real clock, so the shared sound gate lets it through
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await previewAlertSound("finished")).toBe(false);
+    expect(() => playAlertSound("ask")).not.toThrow();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
     expect(started).toEqual([]);
   });
 

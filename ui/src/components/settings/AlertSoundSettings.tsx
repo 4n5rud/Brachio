@@ -11,23 +11,31 @@ const KINDS: readonly AlertSoundKind[] = ["finished", "ask"];
 
 function AlertSoundRows(props: { kind: AlertSoundKind }) {
   const [problem, setProblem] = createSignal("");
+  const [playProblem, setPlayProblem] = createSignal("");
+  /** Bumped whenever the chosen file changes, so a preview of the old file cannot report on the new one. */
+  let fileEpoch = 0;
   let picker!: HTMLInputElement;
   const setting = () => alertSoundSettings()[props.kind];
+  const fileChanged = () => { fileEpoch += 1; setPlayProblem(""); };
   const choose = async (file: File | undefined) => {
     if (!file) return;
     try {
       const result = await readCustomSound(file);
       if (result === "type") setProblem(t("sound.fileType"));
       else if (result === "size") setProblem(t("sound.fileSize"));
-      else setProblem(updateAlertSound(props.kind, { custom: result }) ? "" : t("sound.fileUnsaved"));
+      else {
+        fileChanged();
+        setProblem(updateAlertSound(props.kind, { custom: result }) ? "" : t("sound.fileUnsaved"));
+      }
     } catch {
       setProblem(t("sound.fileUnreadable"));
     }
     picker.value = "";
   };
   const test = useAsyncAction(async () => {
+    const epoch = fileEpoch;
     const played = await previewAlertSound(props.kind);
-    setProblem(played ? "" : t("sound.fileUnplayable"));
+    if (epoch === fileEpoch) setPlayProblem(played ? "" : t("sound.fileUnplayable"));
   }, { minMs: 1000 });
   return (
     <>
@@ -40,11 +48,11 @@ function AlertSoundRows(props: { kind: AlertSoundKind }) {
           onInput={(event) => updateAlertSound(props.kind, { volume: event.currentTarget.valueAsNumber / 100 })} />
         <Button size="sm" busy={test.pending()} loadingLabel={t("sound.playing")} disabled={!setting().on} onClick={() => void test.run()}>{t("sound.test")}</Button>
       </SettingRow>
-      <SettingRow label={setting().custom?.name ?? t("sound.builtIn")} hint={problem() || undefined} error={!!problem()}>
+      <SettingRow label={setting().custom?.name ?? t("sound.builtIn")} hint={problem() || playProblem() || undefined} error={!!(problem() || playProblem())}>
         <input ref={picker} class="sound-file" type="file" accept=".wav,.mp3,.ogg,audio/wav,audio/mpeg,audio/ogg" tabIndex={-1}
           onChange={(event) => void choose(event.currentTarget.files?.[0])} />
         <Show when={setting().custom}>
-          <Button size="sm" variant="ghost" onClick={() => { updateAlertSound(props.kind, { custom: null }); setProblem(""); }}>
+          <Button size="sm" variant="ghost" onClick={() => { fileChanged(); updateAlertSound(props.kind, { custom: null }); setProblem(""); }}>
             {t("sound.reset")}
           </Button>
         </Show>

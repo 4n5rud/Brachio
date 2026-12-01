@@ -173,8 +173,10 @@ async function play(kind: AlertSoundKind, fallback: boolean): Promise<boolean> {
       }
     }
     playBuiltIn(kind, setting.volume);
-  } catch {
-    // No audio output: nothing to tell the person.
+  } catch (failure) {
+    // No audio output: a real alert stays quiet, but a preview must say nothing played.
+    if (!fallback) return false;
+    console.warn("Alert sound could not play", failure);
   }
   return true;
 }
