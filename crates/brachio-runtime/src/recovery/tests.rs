@@ -76,6 +76,12 @@ fn failed_forget_keeps_the_record_available_for_retry() {
         .expect("reload")
         .records
         .is_empty());
+    drop(runtime);
+    let restarted = Runtime::new(Some(Journal::open(&folder).expect("reopen journal")));
+    assert!(!lock(&restarted.lost)
+        .expect("lost after restart")
+        .contains_key(&record.key));
+    drop(restarted);
     std::fs::remove_dir_all(folder).expect("remove test folder");
 }
 
