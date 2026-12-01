@@ -62,8 +62,7 @@ pub fn latest_session_in(sessions: &Path, cwd: &Path) -> Option<String> {
         .map(|session| session.id)
 }
 
-/// The rollout file of a Codex conversation: the one named for `session_id` when it is known and
-/// present, otherwise the newest conversation started in `cwd`.
+/// The rollout for a known session, or the newest conversation in `cwd` when the id is unknown.
 #[must_use]
 pub fn codex_rollout_path(cwd: &Path, session_id: Option<&str>) -> Option<PathBuf> {
     rollout_in(&codex_home()?.join("sessions"), cwd, session_id)
@@ -72,19 +71,18 @@ pub fn codex_rollout_path(cwd: &Path, session_id: Option<&str>) -> Option<PathBu
 /// Same as [`codex_rollout_path`], searching `sessions` instead of the default folder.
 #[must_use]
 pub fn rollout_in(sessions: &Path, cwd: &Path, session_id: Option<&str>) -> Option<PathBuf> {
-    if let Some(id) =
-        session_id.filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-    {
+    if let Some(id) = session_id {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return None;
+        }
         let suffix = format!("-{id}.jsonl");
         let mut budget = MAX_FILES_CHECKED;
-        let named = find_rollout(sessions, 0, &mut budget, &|path| {
+        return find_rollout(sessions, 0, &mut budget, &|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.ends_with(&suffix))
+                && read_meta(path).is_some_and(|meta| meta.id == id)
         });
-        if named.is_some() {
-            return named;
-        }
     }
     let wanted = normalize(cwd);
     let mut budget = MAX_FILES_CHECKED;
@@ -699,6 +697,11 @@ mod tests {
             latest_session_in(root, task.path()).as_deref(),
             Some("2026-11-18T9999-new")
         );
+        assert!(rollout_in(root, task.path(), None).is_some());
+        assert!(rollout_in(root, task.path(), Some("2026-11-18T9999-new")).is_some());
+        assert!(rollout_in(root, task.path(), Some("new")).is_none());
+        assert!(rollout_in(root, task.path(), Some("missing")).is_none());
+        assert!(rollout_in(root, task.path(), Some("2026-11-17T01-mine")).is_none());
     }
 
     /// Writes a conversation as Codex does: its metadata, then the given messages as
