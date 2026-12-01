@@ -11,6 +11,12 @@ use std::time::Duration;
 /// An agent CLI that cannot print its version in this time is not worth waiting for.
 const VERSION_TIME_LIMIT: Duration = Duration::from_secs(5);
 const BATCH_COMMAND: &str = "BRACHIO_AGENT_BATCH_COMMAND";
+const CMD_PROGRAM: &str = "cmd.exe";
+const CMD_FLAGS: [&str; 3] = ["/d", "/v:off", "/c"];
+// CMD limits command lines, expansions, and inherited variables (Microsoft KB 830473).
+const CMD_MAX_UTF16: usize = 8191;
+// ConPTY resolves cmd.exe on PATH. Allow a MAX_PATH-sized executable path plus its quotes.
+const CMD_LAUNCHER_UTF16: usize = 260 + 2;
 
 use serde::Serialize;
 
@@ -48,8 +54,8 @@ impl Installed {
     }
 
     /// The interactive agent, with a first prompt when it can be passed
-    /// safely. Through `cmd.exe`, text with shell characters cannot, so the
-    /// agent then starts without it and the caller should type it in.
+    /// safely. With batch launchers, the caller types in the full prompt if
+    /// it contains shell characters or makes the CMD command too long.
     ///
     /// `session_id` names the new conversation, for agents that accept one.
     ///
@@ -79,9 +85,18 @@ impl Installed {
         if let Some(id) = session_id {
             options.extend(self.kind.session_id_args(id));
         }
+        let options_len = options.len();
         options.append(&mut launch.args);
         launch.args = options;
-        Ok((self.resolve(&launch)?, delivery))
+        match self.resolve(&launch) {
+            Ok(command) => Ok((command, delivery)),
+            Err(_) if delivery == PromptDelivery::Argument && is_batch_file(&self.path) => {
+                // Retry with all launch options and without the prompt or its argument separator.
+                launch.args.truncate(options_len);
+                Ok((self.resolve(&launch)?, PromptDelivery::TypeIn))
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -113,7 +128,7 @@ impl ResolvedCommand {
     /// Windows batch files go through `cmd.exe`.
     ///
     /// # Errors
-    /// Fails if the path or arguments cannot be represented safely for CMD.
+    /// Fails if the path or arguments cannot be represented within CMD's limits.
     pub fn new(path: &Path, args: &[String]) -> io::Result<Self> {
         if !is_batch_file(path) {
             return Ok(Self {
@@ -147,14 +162,24 @@ impl ResolvedCommand {
             }
             line.push('"');
         }
+        // Count the environment entry and the expanded command, including the shell launcher
+        // and separating spaces.
+        let env_prefix = BATCH_COMMAND.len() + 1;
+        let cmd_prefix =
+            CMD_LAUNCHER_UTF16 + 1 + CMD_FLAGS.iter().map(|flag| flag.len() + 1).sum::<usize>();
+        if line.encode_utf16().count() + env_prefix.max(cmd_prefix) > CMD_MAX_UTF16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Agent launch exceeds the Windows CMD length limit. Shorten the launch options, including any developer instructions, or use a native agent executable.",
+            ));
+        }
         Ok(Self {
-            program: PathBuf::from("cmd.exe"),
-            args: vec![
-                "/d".into(),
-                "/v:off".into(),
-                "/c".into(),
-                format!("%{BATCH_COMMAND}%"),
-            ],
+            program: PathBuf::from(CMD_PROGRAM),
+            args: CMD_FLAGS
+                .into_iter()
+                .map(str::to_owned)
+                .chain(std::iter::once(format!("%{BATCH_COMMAND}%")))
+                .collect(),
             env: vec![(BATCH_COMMAND.to_owned(), line)],
         })
     }
@@ -255,6 +280,100 @@ fn read_version(path: &Path) -> Option<String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let first_line = stdout.lines().next()?.trim();
     (!first_line.is_empty()).then(|| first_line.to_owned())
+}
+
+#[cfg(test)]
+mod batch_size_tests {
+    use super::*;
+
+    #[test]
+    fn checks_the_quoted_batch_command_size_in_utf16() {
+        let path = Path::new("C:/Program Files/agent.bat");
+        // Include a full quoted shell path and its flags, the quoted batch path and argument,
+        // and the extra backslash required to preserve a trailing backslash in the batch shim.
+        let overhead = 262 + r#" /d /v:off /c "C:/Program Files/agent.bat" "\\""#.len();
+        let available = 8191 - overhead;
+        for text in [
+            "x".repeat(available),
+            format!(
+                "{}{}",
+                "💡".repeat(available / 2),
+                "x".repeat(available % 2)
+            ),
+        ] {
+            let exact = format!("{text}\\");
+            let command = ResolvedCommand::new(path, std::slice::from_ref(&exact))
+                .expect("fits at the limit");
+            let (name, value) = &command.env[0];
+            let value_size = value.encode_utf16().count();
+            assert_eq!(262 + " /d /v:off /c ".len() + value_size, 8191);
+            assert!(name.len() + 1 + value_size <= 8191);
+            assert!(ResolvedCommand::new(path, &[format!("x{exact}")]).is_err());
+        }
+    }
+
+    #[test]
+    fn types_in_long_prompts_for_batch_shims_only() {
+        let prompt = "first prompt ".repeat(700);
+        let mut installed = Installed {
+            kind: AgentKind::ClaudeCode,
+            path: PathBuf::from("C:/npm/claude.cmd"),
+            version: None,
+        };
+        let (command, delivery) = installed
+            .resolve_interactive(Some(&prompt), Some("session"), vec![])
+            .expect("launch without the prompt");
+        assert_eq!(delivery, PromptDelivery::TypeIn);
+        assert_eq!(
+            command.env[0].1,
+            r#""C:/npm/claude.cmd" "--session-id" "session""#
+        );
+
+        installed.path = PathBuf::from("C:/npm/claude.exe");
+        let (command, delivery) = installed
+            .resolve_interactive(Some(&prompt), Some("session"), vec![])
+            .expect("launch with the prompt");
+        assert_eq!(delivery, PromptDelivery::Argument);
+        assert_eq!(
+            command.args,
+            vec!["--session-id".to_owned(), "session".to_owned(), prompt]
+        );
+        assert!(command.env.is_empty());
+    }
+
+    #[test]
+    fn counts_developer_instructions_alongside_the_prompt() {
+        let installed = Installed {
+            kind: AgentKind::Codex,
+            path: PathBuf::from("C:/npm/codex.cmd"),
+            version: None,
+        };
+        let options = vec![
+            "-c".to_owned(),
+            format!("developer_instructions={}", "b".repeat(4_000)),
+        ];
+        let (command, delivery) = installed
+            .resolve_interactive(Some(&"a".repeat(4_500)), None, options.clone())
+            .expect("launch with developer instructions");
+        assert_eq!(delivery, PromptDelivery::TypeIn);
+        assert_eq!(
+            command.env[0].1,
+            format!(r#""C:/npm/codex.cmd" "-c" "{}""#, options[1])
+        );
+
+        let error = installed
+            .resolve_interactive(
+                Some("Hello"),
+                None,
+                vec![
+                    "-c".to_owned(),
+                    format!("developer_instructions={}", "b".repeat(8_200)),
+                ],
+            )
+            .expect_err("options alone exceed CMD limits");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("Shorten"));
+    }
 }
 
 #[cfg(all(test, windows))]
