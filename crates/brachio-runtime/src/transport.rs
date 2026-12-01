@@ -678,6 +678,70 @@ mod tests {
         }
     }
 
+    /// Describe the socket at `path` for a failure message: whether the file exists and what it
+    /// is, whether a connection is answered, the lock file, this process, and who holds the
+    /// socket open. Only call it after a failure, because it starts `lsof`.
+    fn socket_diagnostics(path: &std::path::Path) -> String {
+        use std::fmt::Write as _;
+
+        let mut text = format!("pid: {}\nsocket: {}\n", std::process::id(), path.display());
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                let modified = metadata.modified().map_or_else(
+                    |error| format!("unknown ({error})"),
+                    |time| format!("{time:?}"),
+                );
+                let _ = writeln!(
+                    text,
+                    "file: socket={} regular={} symlink={} mode={:o} modified={modified}",
+                    metadata.file_type().is_socket(),
+                    metadata.file_type().is_file(),
+                    metadata.file_type().is_symlink(),
+                    metadata.permissions().mode() & 0o777,
+                );
+            }
+            Err(error) => {
+                let _ = writeln!(text, "file: missing ({:?}: {error})", error.kind());
+            }
+        }
+        match std::os::unix::net::UnixStream::connect(path) {
+            Ok(_) => text.push_str("connect: accepted (a listener holds the socket)\n"),
+            Err(error) => {
+                let _ = writeln!(
+                    text,
+                    "connect: failed kind={:?} os_error={:?} ({error})",
+                    error.kind(),
+                    error.raw_os_error()
+                );
+            }
+        }
+        let lock = format!("{}.lock", path.display());
+        let _ = writeln!(
+            text,
+            "lock: {lock} exists={}",
+            std::path::Path::new(&lock).exists()
+        );
+        match std::process::Command::new("lsof").arg(path).output() {
+            Ok(output) => {
+                let listing = String::from_utf8_lossy(&output.stdout);
+                let lines: Vec<&str> = listing.lines().take(10).collect();
+                if lines.is_empty() {
+                    let _ = writeln!(
+                        text,
+                        "lsof: no process holds the socket ({})",
+                        output.status
+                    );
+                } else {
+                    let _ = writeln!(text, "lsof:\n{}", lines.join("\n"));
+                }
+            }
+            Err(error) => {
+                let _ = writeln!(text, "lsof: not run ({error})");
+            }
+        }
+        text
+    }
+
     fn leave_dead_socket(path: &std::path::Path) {
         let module = module_path!().split_once("::").expect("test module").1;
         let test = format!("{module}::leave_socket_in_child");
@@ -695,7 +759,13 @@ mod tests {
         let endpoint = unique_endpoint();
         let path = platform::socket_path(&endpoint).expect("resolve socket path");
         leave_dead_socket(&path);
-        let listener = take(&endpoint).await.expect("take over the dead socket");
+        let listener = match take(&endpoint).await {
+            Ok(listener) => listener,
+            Err(error) => panic!(
+                "take over the dead socket failed: {error:?}\n{}",
+                socket_diagnostics(&path)
+            ),
+        };
         let client = connect(&endpoint).await.expect("connect to the new owner");
         drop(client);
         drop(listener);
@@ -717,6 +787,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn diagnostics_name_the_socket_and_the_connect_result_of_a_live_listener() {
+        let endpoint = unique_endpoint();
+        let owner = listen(&endpoint).expect("listen as the owner");
+        let path = platform::socket_path(&endpoint).expect("resolve socket path");
+        let error = take(&endpoint).await.expect_err("refuse a second owner");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        let report = socket_diagnostics(&path);
+        assert!(report.contains(&path.display().to_string()), "{report}");
+        assert!(report.contains("socket=true"), "{report}");
+        assert!(report.contains("connect: accepted"), "{report}");
+        assert!(
+            report.contains(&format!("pid: {}", std::process::id())),
+            "{report}"
+        );
+        assert!(report.contains("lock: "), "{report}");
+        assert!(report.contains("lsof"), "{report}");
+        drop(owner);
+        let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+    }
+
+    #[tokio::test]
     async fn take_leaves_one_listener_when_two_processes_start_together() {
         let endpoint = unique_endpoint();
         let path = platform::socket_path(&endpoint).expect("resolve socket path");
@@ -726,11 +817,18 @@ mod tests {
             .iter()
             .filter(|result| result.is_ok())
             .count();
-        assert_eq!(winners, 1, "{first:?} {second:?}");
+        assert_eq!(
+            winners,
+            1,
+            "{first:?} {second:?}\n{}",
+            socket_diagnostics(&path)
+        );
         let loser = if first.is_ok() { &second } else { &first };
         assert_eq!(
             loser.as_ref().err().map(io::Error::kind),
-            Some(io::ErrorKind::AddrInUse)
+            Some(io::ErrorKind::AddrInUse),
+            "{first:?} {second:?}\n{}",
+            socket_diagnostics(&path)
         );
         drop((first, second));
         let _ = std::fs::remove_file(format!("{}.lock", path.display()));
@@ -882,7 +980,13 @@ mod tests {
             let endpoint = older.endpoint.clone();
             drop(older);
             super::leave_dead_socket(&path);
-            let listener = listen(&endpoint).expect("listen despite the dead leftover");
+            let listener = match listen(&endpoint) {
+                Ok(listener) => listener,
+                Err(error) => panic!(
+                    "listen despite the dead leftover failed: {error:?}\n{}",
+                    super::socket_diagnostics(&path)
+                ),
+            };
             drop(listener);
             let _ = super::super::reclaim(&endpoint);
             let _ = std::fs::remove_file(&path);
