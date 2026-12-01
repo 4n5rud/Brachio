@@ -101,3 +101,15 @@ test("lists each file with its status and line totals", () => {
     { path: "docs/new.md", status: "R", additions: 1, deletions: 1 },
   ]);
 });
+
+test("decodes C-quoted rename destinations like diff headers", () => {
+  const pathOf = (to: string) =>
+    diffFiles(["diff --git a/old.txt b/new", "similarity index 100%", "rename from old.txt", `rename to ${to}`].join("\n"))[0];
+  expect(pathOf('"new\\tname.txt"')).toEqual({ path: "new\tname.txt", status: "R", additions: 0, deletions: 0 });
+  expect(pathOf('"say \\"hi\\".txt"')?.path).toBe('say "hi".txt');
+  expect(pathOf('"\\355\\225\\234\\352\\270\\200.txt"')?.path).toBe("한글.txt");
+  expect(pathOf("docs/new name.md")?.path).toBe("docs/new name.md");
+  // Malformed quoting yields an empty path, never the raw text, so no file operation targets it.
+  expect(pathOf('"unterminated.txt')?.path).toBe("");
+  expect(pathOf('"bad\\999.txt"')?.path).toBe("");
+});
