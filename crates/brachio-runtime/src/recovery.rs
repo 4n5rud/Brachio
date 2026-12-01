@@ -209,10 +209,14 @@ impl Runtime {
 
     /// Waits for the disk, so it must not be called with the sessions lock held.
     pub(crate) fn forget(&self, key: &str) -> Result<()> {
-        lock(&self.lost)?.remove(key);
         let mut saved = lock(&self.saved)?;
+        let previous = lock(&self.lost)?.get(key).cloned();
         if let Some(journal) = &self.journal {
             journal.remove(key)?;
+        }
+        let mut lost = lock(&self.lost)?;
+        if lost.get(key) == previous.as_ref() {
+            lost.remove(key);
         }
         saved.remove(key);
         Ok(())

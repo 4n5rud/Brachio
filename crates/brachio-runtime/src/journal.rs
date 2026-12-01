@@ -32,6 +32,8 @@ pub(crate) struct Journal {
     directory: PathBuf,
     #[cfg(test)]
     pub(crate) before_save: Option<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) before_remove: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Records read at startup, and the files that could not be read.
@@ -47,6 +49,8 @@ impl Journal {
             directory: directory.to_owned(),
             #[cfg(test)]
             before_save: None,
+            #[cfg(test)]
+            before_remove: None,
         })
     }
 
@@ -64,6 +68,10 @@ impl Journal {
     }
 
     pub(crate) fn remove(&self, key: &str) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = &self.before_remove {
+            hook();
+        }
         match fs::remove_file(self.path(key)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
