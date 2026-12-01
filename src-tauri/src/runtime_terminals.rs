@@ -1154,6 +1154,58 @@ mod handle_tests {
     }
 
     #[tokio::test]
+    async fn older_runtime_uses_the_legacy_forget_fallback() {
+        use brachio_runtime::wire::{
+            read_message, write_message, Action, Request, Response, ResponseResult, RuntimeInfo,
+            MAX_MESSAGE, MAX_RESPONSE,
+        };
+        use interprocess::local_socket::traits::tokio::Listener as _;
+        use tokio::io::BufReader;
+
+        let endpoint = missing_runtime_name();
+        let listener = brachio_runtime::transport::listen(&endpoint).expect("listen");
+        let server = tokio::spawn(async move {
+            for index in 0..3 {
+                let mut stream = BufReader::new(listener.accept().await.expect("accept"));
+                let bytes = read_message(&mut stream, MAX_MESSAGE)
+                    .await
+                    .expect("read")
+                    .expect("request");
+                let request: Request = serde_json::from_slice(&bytes).expect("request JSON");
+                let result = if index < 2 {
+                    assert!(matches!(request.action, Action::Hello));
+                    ResponseResult::Hello {
+                        runtime: RuntimeInfo {
+                            pid: 1,
+                            oldest_version: 1,
+                            current_version: 6,
+                            draining: false,
+                        },
+                    }
+                } else {
+                    assert!(matches!(request.action, Action::Lost));
+                    ResponseResult::Lost { lost: vec![] }
+                };
+                write_message(
+                    stream.get_mut(),
+                    &Response {
+                        version: 6,
+                        instance: "test",
+                        result,
+                    },
+                    MAX_RESPONSE,
+                )
+                .await
+                .expect("reply");
+            }
+        });
+        super::forget_runtime_screens(&Client::new(&endpoint), "task:")
+            .await
+            .expect("legacy fallback");
+        server.await.expect("server");
+    }
+
+    #[tokio::test]
     async fn detach_drops_the_attachment_without_telling_the_runtime_to_stop() {
         let terminals = RuntimeTerminals::default();
         let id = attach_to_dead_runtime(&terminals);
