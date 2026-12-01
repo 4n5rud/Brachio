@@ -156,11 +156,14 @@ fn skill_body(skill: &str) -> String {
 fn write_codex_instructions(folder: &Path) -> Result<PathBuf> {
     fs::create_dir_all(folder).with_context(|| format!("create {}", folder.display()))?;
     let path = folder.join("codex-instructions.md");
-    let text = SKILLS
+    let skills = SKILLS
         .iter()
         .map(|(_, skill)| skill_body(skill))
         .collect::<Vec<_>>()
         .join("\n\n");
+    let text = format!(
+        "{skills}\n\nWhen coordinating with another Brachio agent during a turn, run `brachio check` between steps so you see replies before starting more work."
+    );
     write_atomic(&path, text.as_bytes()).with_context(|| format!("write {}", path.display()))?;
     Ok(path)
 }
@@ -226,6 +229,14 @@ fn settings_json(helper: &Path) -> String {
             "SessionStart": prompt,
             "UserPromptSubmit": prompt,
             "Stop": prompt,
+            "PostToolUse": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("\"{helper}\" hook mail"),
+                    "timeout": 10
+                }]
+            }],
             "PreToolUse": [{
                 "matcher": "*",
                 "hooks": [{
@@ -320,6 +331,7 @@ mod tests {
             text.contains("brachio skills get brachio-send")
                 && text.contains("brachio skills get brachio-lead")
         );
+        assert!(text.contains("run `brachio check` between steps"));
         assert!(!text.contains("name: brachio-"), "front matter is left out");
         for program in ["C:/npm/codex.cmd", "C:/bin/codex.exe"] {
             brachio_agent::ResolvedCommand::new(Path::new(program), &arguments)
@@ -387,6 +399,13 @@ mod tests {
             settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             "\"C:/Program Files/Brachio/brachio.exe\" hook pre-tool-use"
         );
+        let mail = &settings["hooks"]["PostToolUse"][0];
+        assert_eq!(mail["matcher"], "*");
+        assert_eq!(
+            mail["hooks"][0]["command"],
+            "\"C:/Program Files/Brachio/brachio.exe\" hook mail"
+        );
+        assert_eq!(mail["hooks"][0]["type"], "command");
         for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
             assert_eq!(
                 settings["hooks"][event][0]["hooks"][0]["command"],
