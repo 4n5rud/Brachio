@@ -106,10 +106,42 @@ function playBuiltIn(kind: AlertSoundKind, volume: number) {
   }
 }
 
+/**
+ * Decodes a `data:<mime>[;base64],<payload>` URL into bytes without fetch, which the app's
+ * connect-src policy blocks for data: URLs. Throws on a malformed URL.
+ */
+export function decodeDataUrl(dataUrl: string): ArrayBuffer {
+  const match = /^data:([^,]*),([\s\S]*)$/.exec(dataUrl);
+  if (!match) throw new Error("Not a data URL");
+  const [, header = "", text = ""] = match;
+  try {
+    if (/;base64$/i.test(header)) {
+      const binary = atob(text);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      return bytes.buffer;
+    }
+    // Percent-encoded: each %XX is one byte, so binary audio survives (decodeURIComponent would reject it).
+    const out: number[] = [];
+    for (let index = 0; index < text.length; index += 1) {
+      if (text[index] !== "%") {
+        out.push(text.charCodeAt(index) & 0xff);
+        continue;
+      }
+      const hex = text.slice(index + 1, index + 3);
+      if (!/^[0-9a-fA-F]{2}$/.test(hex)) throw new Error("Bad percent escape");
+      out.push(parseInt(hex, 16));
+      index += 2;
+    }
+    return new Uint8Array(out).buffer;
+  } catch {
+    throw new Error("The data URL payload is malformed");
+  }
+}
+
 async function playCustom(dataUrl: string, volume: number) {
   const ctx = audio();
-  const bytes = await (await fetch(dataUrl)).arrayBuffer();
-  const buffer = await ctx.decodeAudioData(bytes);
+  const buffer = await ctx.decodeAudioData(decodeDataUrl(dataUrl));
   const source = ctx.createBufferSource();
   const level = ctx.createGain();
   level.gain.value = volume;
@@ -118,23 +150,35 @@ async function playCustom(dataUrl: string, volume: number) {
   source.start();
 }
 
-/** Plays the sound now, ignoring the switch and the gate. A broken custom file falls back to the built-in one. */
-export async function previewAlertSound(kind: AlertSoundKind): Promise<void> {
+/**
+ * Plays the sound now, ignoring the switch and the gate. Resolves false, without playing
+ * anything, when the chosen custom file cannot be played, so the caller can tell the person.
+ */
+export async function previewAlertSound(kind: AlertSoundKind): Promise<boolean> {
+  return play(kind, false);
+}
+
+/** With `fallback`, a broken custom file is replaced by the built-in sound and the swap is logged. */
+async function play(kind: AlertSoundKind, fallback: boolean): Promise<boolean> {
   const setting = settings()[kind];
   try {
     await audio().resume();
     if (setting.custom) {
       try {
         await playCustom(setting.custom.dataUrl, setting.volume);
-        return;
-      } catch {
-        // Fall through to the built-in sound.
+        return true;
+      } catch (failure) {
+        if (!fallback) return false;
+        console.warn("Custom alert sound failed; playing the built-in sound", failure);
       }
     }
     playBuiltIn(kind, setting.volume);
-  } catch {
-    // No audio output: nothing to tell the person.
+  } catch (failure) {
+    // No audio output: a real alert stays quiet, but a preview must say nothing played.
+    if (!fallback) return false;
+    console.warn("Alert sound could not play", failure);
   }
+  return true;
 }
 
 const gate = createSoundGate();
@@ -142,7 +186,7 @@ const gate = createSoundGate();
 /** Plays a sound for an agent event unless it is switched off, or too soon after another. */
 export function playAlertSound(kind: AlertSoundKind): void {
   if (!settings()[kind].on || !gate(kind, Date.now())) return;
-  void previewAlertSound(kind);
+  void play(kind, true);
 }
 
 /** The sound an agent notification title maps to; failures and crashes stay silent. */

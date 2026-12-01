@@ -861,6 +861,7 @@ export const ko: Messages = {
   "sound.fileSize": "파일이 너무 큽니다. 300KB 이하 파일을 쓰세요.",
   "sound.fileUnsaved": "파일을 저장하지 못해 앱을 닫으면 사라집니다.",
   "sound.fileUnreadable": "파일을 읽지 못했습니다.",
+  "sound.fileUnplayable": "이 파일을 재생하지 못했습니다. 손상되었거나 지원하지 않는 형식일 수 있습니다.",
   "settings.autoArchiveMerged": "풀 리퀘스트가 병합되면 작업 보관",
   "settings.autoArchiveMergedHint": "커밋하지 않은 변경이 없고 실행 중인 에이전트가 없을 때만 보관합니다. 작업 폴더는 그대로 둡니다.",
   "settings.confirmQuit": "종료 전에 확인",
