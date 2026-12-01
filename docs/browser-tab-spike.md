@@ -4,7 +4,7 @@ Status: **spike only, nothing ships** (#564). The app does not have a browser ta
 
 ## Decision
 
-**No decision yet.** The issue asks for Windows and macOS, and macOS has not been tried at all. On Windows, the memory cost of a view is not measured, and real keyboard focus and a live DPI change were not tried.
+**No decision yet.** On macOS, the basic child-view API has been exercised, but the remaining checks below have not been completed. On Windows, the memory cost of a view is not measured, and real keyboard focus and a live DPI change were not tried.
 
 On Windows, nothing measured rules out the child web view. It places and resizes exactly, keeps its page across hide and show, and keeps its own data. It would be a **go for Windows with these conditions**, each of which the browser tab (#574) has to build:
 
@@ -96,10 +96,14 @@ Only two complete captures exist, both of the host window alone with no child vi
 
 These are a debug build of the example, not the app, and they say nothing about the cost of a view. The browser tab budget in the memory page stays open. A run needs a machine that stays awake and has memory to spare, for about half an hour. Its pages are tiny local ones, so real sites will cost more.
 
+## macOS API check
+
+On macOS 26.6 (25G72), Apple silicon, the example built with `cargo build -p brachio-app --example child_webview_spike --features webview-spike --offline`. The off-screen host reported scale 1. A child at (200, 100), 600×400 reported those bounds; after a bounds update it reported (50, 60), 320×240. The hide and show calls succeeded. The view list contained the host and child, then only the host after close. The process exited successfully. These checks exercise API responses; they do not verify page rendering, focus, data isolation or memory.
+
 ## Unverified
 
 - **Memory per extra view**, shared or separate data folders, and what hiding or closing gives back.
-- **All of macOS** (WKWebView): placement, z-order, hide and show, focus, IPC, data separation, close and memory.
+- **macOS** (WKWebView): rendered placement, z-order, hide and show, focus, IPC, data separation, resource release and memory.
 - Real keyboard and mouse input: focus in and out, shortcuts, input methods, and dragging the split divider across the view.
 - A live scale change and moving between monitors. Smoothness while the window or divider is being dragged.
 - The view inside the real task tab, with the Brachio UI, the content host and a release build.
