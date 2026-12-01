@@ -208,12 +208,14 @@ impl Action {
             self,
             Self::Ensure { .. }
                 | Self::Launch { .. }
+                | Self::LaunchOnce { .. }
                 | Self::Forget { .. }
                 | Self::ForgetTask { .. }
                 | Self::Drain
                 | Self::Resize { .. }
                 | Self::Write { .. }
                 | Self::Stop { .. }
+                | Self::StopGuarded { .. }
         )
     }
 
@@ -223,7 +225,10 @@ impl Action {
     pub fn is_session_lifecycle(&self) -> bool {
         matches!(
             self,
-            Self::Ensure { .. } | Self::Launch { .. } | Self::Stop { .. }
+            Self::Ensure { .. }
+                | Self::Launch { .. }
+                | Self::Stop { .. }
+                | Self::StopGuarded { .. }
         )
     }
 
@@ -543,6 +548,29 @@ mod fit_tests {
 #[cfg(test)]
 mod outcome_tests {
     use super::*;
+
+    #[test]
+    fn guarded_stops_and_idempotent_launches_are_mutations() {
+        let stop = Action::StopGuarded {
+            key: "key".into(),
+            instance: "instance".into(),
+            session_id: 1,
+        };
+        let launch = Action::LaunchOnce {
+            instance: "instance".into(),
+            operation_id: "operation".into(),
+            key: "key".into(),
+            cwd: PathBuf::new(),
+            program: "test".into(),
+            args: vec![],
+            env: vec![],
+            rows: 24,
+            cols: 80,
+        };
+        assert!(stop.changes_state());
+        assert!(stop.is_session_lifecycle());
+        assert!(launch.changes_state());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn mutations_wait_past_the_read_only_deadline() {

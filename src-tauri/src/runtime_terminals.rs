@@ -356,7 +356,9 @@ impl RuntimeTerminals {
                 session_id,
             })
             .await;
-        self.drop_attachment(id);
+        if stopped.is_ok() {
+            self.drop_attachment(id);
+        }
         Some(stopped.map(|_| ()).map_err(Into::into))
     }
 
@@ -1097,7 +1099,7 @@ mod handle_tests {
         let terminals = RuntimeTerminals::default();
         let id = attach_to_dead_runtime(&terminals);
         assert!(terminals.stop(id).await.expect("hosted").is_err());
-        assert!(terminals.attached.lock().expect("lock").is_empty());
+        assert!(terminals.attached.lock().expect("lock").contains_key(&id));
     }
 
     #[tokio::test]
