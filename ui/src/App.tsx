@@ -1,4 +1,5 @@
 import { Show, batch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount, untrack } from "solid-js";
+import { unverifiedIgnoredWarning } from "./lib/delete-warning";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
@@ -1268,6 +1269,7 @@ export function App() {
     const queued = taskQueuedCount(task.id);
     const folderProject = repos().find((item) => item.id === task.repoId)?.isGit === false;
     const loss = await previewTaskDeletion(task.id);
+    const uncheckedWarning = unverifiedIgnoredWarning(loss.unverifiedIgnored);
     const unsavedLost = unsavedLoss(unsavedFilesOf([task.id]));
     const block = deleteBlock(loss);
     if (block) {
@@ -1293,10 +1295,7 @@ export function App() {
         }
       : {
           title: t("task.deleteTitle"),
-          body: t("task.deleteBody").replace("{branch}", () => task.branch) + (loss.unverifiedIgnored.length > 0
-            ? `\n\n${t("task.deleteUnverifiedIgnored").replace("{names}", () => loss.unverifiedIgnored.slice(0, 5).join(", "))
-              .replace("{count}", () => String(loss.unverifiedIgnored.length))}`
-            : ""),
+          body: (uncheckedWarning ? `${uncheckedWarning}\n\n` : "") + t("task.deleteBody").replace("{branch}", () => task.branch),
           loss: [
             { label: t("task.lossUncommitted"), count: loss.uncommittedFiles },
             { label: t("task.lossCommits"), count: loss.unpushedCommits },
