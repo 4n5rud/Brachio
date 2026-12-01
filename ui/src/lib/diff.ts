@@ -181,7 +181,7 @@ export function diffFiles(patch: string): DiffFile[] {
     else if (text.startsWith("deleted file mode")) current.status = "D";
     else if (text.startsWith("rename to ")) {
       current.status = "R";
-      current.path = text.slice("rename to ".length);
+      current.path = displayPath(text.slice("rename to ".length), "") ?? "";
     } else if (text.startsWith("@@")) hunkRemaining = true;
   });
   return files;

@@ -1,6 +1,7 @@
 //! `brachio task create`: how an agent asks for a child task.
 
 use anyhow::{bail, Result};
+use std::io::Read;
 use std::time::Duration;
 
 use brachio_runtime::mailbox::{
@@ -15,6 +16,10 @@ use crate::mail;
 const TIMEOUT_EXIT: i32 = 3;
 /// How much longer than the wait the command waits for the app's answer.
 const ANSWER_SLACK: Duration = Duration::from_secs(10);
+/// The app accepts at most this many UTF-8 bytes after CRLF normalization.
+const MAX_PROMPT_BYTES: usize = 8 * 1024;
+/// Every normalized byte can occupy at most two raw bytes (CRLF).
+const MAX_STDIN_BYTES: u64 = (MAX_PROMPT_BYTES as u64) * 2;
 
 #[derive(Subcommand)]
 pub enum TaskCommand {
@@ -160,12 +165,13 @@ fn format_wait(reported: &[ReportedChild], pending: &[String], timed_out: bool) 
 fn create(args: CreateArgs) -> Result<()> {
     let (endpoint, key) = mail::endpoint_and_key()?;
     let prompt = if args.prompt == "-" {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-        text.replace("\r\n", "\n")
+        read_prompt(std::io::stdin().lock())?
     } else {
         args.prompt
     };
+    if prompt.len() > MAX_PROMPT_BYTES {
+        bail!("Task prompt exceeds 8 KiB; shorten it before creating a task.");
+    }
     let request = MailRequest::CreateTask {
         key,
         title: args.title,
@@ -181,6 +187,20 @@ fn create(args: CreateArgs) -> Result<()> {
     };
     println!("created {key} ({branch})");
     Ok(())
+}
+
+fn read_prompt(input: impl Read) -> Result<String> {
+    let mut bytes = Vec::new();
+    input.take(MAX_STDIN_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_STDIN_BYTES as usize {
+        bail!("Task prompt exceeds 8 KiB; shorten it before creating a task.");
+    }
+    let text = String::from_utf8(bytes)?;
+    let prompt = text.replace("\r\n", "\n");
+    if prompt.len() > MAX_PROMPT_BYTES {
+        bail!("Task prompt exceeds 8 KiB; shorten it before creating a task.");
+    }
+    Ok(prompt)
 }
 
 fn parse_tests(text: Option<&str>) -> Result<Vec<String>> {
@@ -216,7 +236,7 @@ fn handoff(args: &HandoffArgs) -> Result<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::parse_tests;
+    use super::{parse_tests, read_prompt, MAX_PROMPT_BYTES};
 
     #[test]
     fn tests_must_be_a_json_array_of_strings() {
@@ -227,5 +247,26 @@ mod tests {
         );
         assert!(parse_tests(Some("cargo test")).is_err());
         assert!(parse_tests(Some(r#"{"a":1}"#)).is_err());
+    }
+
+    #[test]
+    fn stdin_prompt_limits_normalized_utf8_bytes() {
+        let max = "a".repeat(MAX_PROMPT_BYTES);
+        assert_eq!(read_prompt(max.as_bytes()).unwrap(), max);
+        assert!(read_prompt("a".repeat(MAX_PROMPT_BYTES + 1).as_bytes()).is_err());
+        let korean = "가".repeat(MAX_PROMPT_BYTES / 3 + 1);
+        assert!(read_prompt(korean.as_bytes()).is_err());
+        let crlf = "\r\n".repeat(MAX_PROMPT_BYTES);
+        assert_eq!(
+            read_prompt(crlf.as_bytes()).unwrap(),
+            "\n".repeat(MAX_PROMPT_BYTES)
+        );
+        assert!(read_prompt("\r\n".repeat(MAX_PROMPT_BYTES + 1).as_bytes()).is_err());
+        assert!(read_prompt(&b"\xff"[..]).is_err());
+    }
+
+    #[test]
+    fn stdin_prompt_rejects_an_unbounded_stream() {
+        assert!(read_prompt(std::io::repeat(b'a')).is_err());
     }
 }

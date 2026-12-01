@@ -39,7 +39,9 @@ describe("an agent asks for a child task", () => {
     const asked: ApprovalQuestion[] = [];
     const closed: number[] = [];
     const adopted: CreatedTaskRecord[] = [];
-    host.handle("pending_approvals", () => []);
+    const question = { id: 11, key: "lead:agent", review: "Create child" };
+    let pending: typeof question[] = [];
+    host.handle("pending_approvals", () => pending);
     host.handle("approval_answer", () => {
       host.emit("approval-closed", 11);
       host.emit("task://created", record("child", { parentTaskId: "lead" }));
@@ -49,8 +51,9 @@ describe("an agent asks for a child task", () => {
     watchCreatedTasks((task) => adopted.push(task));
     await flush();
 
-    host.emit("approval-asked", { id: 11, key: "lead:agent", review: "Create child" });
-    expect(asked).toEqual([{ id: 11, key: "lead:agent", review: "Create child" }]);
+    pending = [question];
+    host.emit("approval-asked", question);
+    await vi.waitFor(() => expect(asked).toEqual([question]));
 
     expect(await answerApproval(11, true)).toBe(true);
     expect(host.argsOf("approval_answer")).toEqual([{ id: 11, allow: true }]);

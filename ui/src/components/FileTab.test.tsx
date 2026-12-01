@@ -467,7 +467,7 @@ test("Markdown preview follows edits and toggles one task marker without rewriti
 test("opens a wiki link from a note and lists inbound links on demand", async () => {
   backend(() => Promise.resolve({ text: "[[Plan]]\n", version: VERSION, lineEnding: "lf", bom: false }), {
     task_files: () => ["Note.md", "Docs/Plan.md", "Daily.md"],
-    task_note_sources: () => [{ path: "Daily.md", text: "[[Note]]" }],
+    task_note_sources: () => ({ sources: [{ path: "Daily.md", text: "[[Note]]" }], scanned: 1, skippedTooLarge: 0, skippedUnreadable: 0, deferred: [] }),
   });
   const opened = mountTab(undefined, "Note.md");
   await settle();
@@ -485,4 +485,20 @@ test("opens a wiki link from a note and lists inbound links on demand", async ()
   if (backlinks) backlinks.open = true;
   await settle();
   expect(backlinks?.querySelector("button")?.textContent).toBe("Daily.md");
+});
+
+test("backlinks warn instead of claiming none when some notes could not be checked", async () => {
+  backend(() => Promise.resolve({ text: "hello\n", version: VERSION, lineEnding: "lf", bom: false }), {
+    task_files: () => ["Note.md", "Big.md"],
+    task_note_sources: () => ({ sources: [], scanned: 0, skippedTooLarge: 1, skippedUnreadable: 0, deferred: [] }),
+  });
+  const opened = mountTab(undefined, "Note.md");
+  await settle();
+  Array.from(opened.root.querySelectorAll("button")).find((button) => button.textContent === "Preview")?.click();
+  await settle();
+  const backlinks = opened.root.querySelector<HTMLDetailsElement>(".markdown-backlinks");
+  if (backlinks) backlinks.open = true;
+  await settle();
+  expect(backlinks?.textContent).toContain("1 notes could not be checked");
+  expect(backlinks?.textContent).not.toContain("No backlinks");
 });

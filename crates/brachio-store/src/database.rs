@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0029_agent_accounts.sql"),
     include_str!("../migrations/0030_task_tab_conversation.sql"),
     include_str!("../migrations/0031_task_reviews.sql"),
+    include_str!("../migrations/0032_message_notices.sql"),
 ];
 
 /// Why a storage call failed.

@@ -1206,7 +1206,7 @@ mod tests {
             .expect("an answer");
         let answer: MailResponse = serde_json::from_slice(&message).expect("decode");
         assert!(
-            matches!(answer, MailResponse::Messages { ref messages, .. } if messages.len() == 2)
+            matches!(answer, MailResponse::Messages { ref messages, unread_left: 0 } if messages.len() == 2)
         );
         reader
     }

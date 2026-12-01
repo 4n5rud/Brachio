@@ -204,29 +204,53 @@ async fn ask_and_reply_send_one_request_each() {
     }
 }
 
+fn mail_batch(unread_left: u32) -> MailResponse {
+    MailResponse::Messages {
+        messages: vec![MailMessage {
+            id: "m9".into(),
+            thread_id: "m9".into(),
+            from: "task2:agent".into(),
+            to: "task1:agent".into(),
+            from_title: Some("Write docs".into()),
+            kind: "question".into(),
+            priority: "high".into(),
+            subject: "Which port?".into(),
+            body: "dev server".into(),
+            payload: None,
+            created_at_ms: 0,
+            read: false,
+        }],
+        unread_left,
+    }
+}
+
+#[tokio::test]
+async fn consuming_the_entire_batch_prints_no_additional_unread_count() {
+    let endpoint = name();
+    let served = app(&endpoint, mail_batch(0));
+    let (out, err, code) = brachio(Some(&endpoint), &["check"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Which port?"), "{out}");
+    assert!(!out.contains("unread"), "{out}");
+    served.await.expect("app task");
+}
+
+#[tokio::test]
+async fn peek_and_inbox_label_the_unread_count_as_a_total() {
+    for args in [&["check", "--peek"][..], &["inbox"]] {
+        let endpoint = name();
+        let served = app(&endpoint, mail_batch(1));
+        let (out, err, code) = brachio(Some(&endpoint), args).await;
+        assert_eq!(code, 0, "{err}");
+        assert!(out.ends_with("1 unread in total"), "{out}");
+        served.await.expect("app task");
+    }
+}
+
 #[tokio::test]
 async fn check_prints_one_line_per_message_and_what_is_left() {
     let endpoint = name();
-    let served = app(
-        &endpoint,
-        MailResponse::Messages {
-            messages: vec![MailMessage {
-                id: "m9".into(),
-                thread_id: "m9".into(),
-                from: "task2:agent".into(),
-                to: "task1:agent".into(),
-                from_title: Some("Write docs".into()),
-                kind: "question".into(),
-                priority: "high".into(),
-                subject: "Which port?".into(),
-                body: "dev server".into(),
-                payload: None,
-                created_at_ms: 0,
-                read: false,
-            }],
-            unread_left: 2,
-        },
-    );
+    let served = app(&endpoint, mail_batch(2));
     let (out, _, code) = brachio(Some(&endpoint), &["check"]).await;
     assert_eq!(code, 0);
     assert!(
@@ -241,13 +265,12 @@ async fn check_prints_one_line_per_message_and_what_is_left() {
     ));
 }
 
-async fn run_hook(hook: &str, endpoint: &str, state: &std::path::Path, event: &str) -> String {
+async fn run_hook(hook: &str, endpoint: &str, event: &str) -> String {
     use tokio::io::AsyncWriteExt as _;
     let mut child = Command::new(BRACHIO)
         .args(["hook", hook])
         .env("BRACHIO_HOOK_ENDPOINT", endpoint)
         .env("BRACHIO_TERMINAL_KEY", "task1:agent")
-        .env("BRACHIO_MAIL_STATE_DIR", state)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -266,43 +289,107 @@ async fn run_hook(hook: &str, endpoint: &str, state: &std::path::Path, event: &s
 
 #[tokio::test]
 async fn the_mail_hook_speaks_once_per_new_message_and_otherwise_stays_silent() {
-    let state = tempfile::tempdir().expect("state dir");
-    let waiting = |unread_left| MailResponse::Messages {
-        messages: Vec::new(),
-        unread_left,
-    };
-
     let endpoint = name();
-    let served = app(&endpoint, waiting(2));
-    let first = run_hook("mail", &endpoint, state.path(), "PostToolUse").await;
-    served.await.expect("app task");
+    let served = app_in_order(
+        &endpoint,
+        vec![
+            MailResponse::UnreadNotice { unread: Some(2) },
+            MailResponse::UnreadNotice { unread: None },
+            MailResponse::UnreadNotice { unread: Some(1) },
+        ],
+    );
+
+    let first = run_hook("mail", &endpoint, "PostToolUse").await;
     assert!(first.contains("\"PostToolUse\""), "{first}");
     assert!(first.contains("2 unread messages"), "{first}");
-
-    let endpoint = name();
-    let served = app(&endpoint, waiting(2));
+    assert_eq!(run_hook("mail", &endpoint, "PostToolUse").await, "");
+    let next = run_hook("mail", &endpoint, "UserPromptSubmit").await;
+    assert!(next.contains("\"UserPromptSubmit\""), "{next}");
+    assert!(next.contains("1 unread message."), "{next}");
     assert_eq!(
-        run_hook("mail", &endpoint, state.path(), "PostToolUse").await,
-        ""
+        served.await.expect("app task"),
+        vec![
+            MailRequest::UnreadNotice {
+                key: "task1:agent".into()
+            };
+            3
+        ]
     );
-    served.await.expect("app task");
-
-    let endpoint = name();
-    let served = app(&endpoint, waiting(3));
-    let more = run_hook("mail", &endpoint, state.path(), "UserPromptSubmit").await;
-    served.await.expect("app task");
-    assert!(more.contains("3 unread messages"), "{more}");
-
     assert_eq!(
-        run_hook("mail", &name(), state.path(), "PostToolUse").await,
+        run_hook("mail", &name(), "PostToolUse").await,
         "",
         "no app, no output"
     );
 }
 
 #[tokio::test]
+async fn concurrent_mail_hooks_announce_waiting_mail_once() {
+    use interprocess::local_socket::tokio::prelude::*;
+
+    let mut connection = brachio_store::open_in_memory().expect("open");
+    brachio_store::send_message(
+        &connection,
+        &brachio_store::NewMessage {
+            id: "m1",
+            from_key: "task2:agent",
+            to_key: "task1:agent",
+            kind: "status",
+            priority: "normal",
+            subject: "Ready",
+            body: "",
+            payload_json: None,
+            reply_to: None,
+            request_id: None,
+            created_at_ms: 0,
+        },
+    )
+    .expect("send");
+    let endpoint = name();
+    let listener = transport::listen(&endpoint).expect("listen");
+    let serve = async {
+        let (first, second) = tokio::join!(listener.accept(), listener.accept());
+        for stream in [first, second] {
+            let mut reader = BufReader::new(stream.expect("accept"));
+            let request = read_message(&mut reader, MAX_MESSAGE)
+                .await
+                .expect("read")
+                .expect("request");
+            let MailRequest::UnreadNotice { key } =
+                serde_json::from_slice(&request).expect("decode")
+            else {
+                panic!("expected an unread notice request");
+            };
+            let unread = brachio_store::claim_unread_notice(&mut connection, &key).expect("poll");
+            write_message(
+                reader.get_mut(),
+                &MailResponse::UnreadNotice { unread },
+                MAX_RESPONSE,
+            )
+            .await
+            .expect("answer");
+        }
+    };
+    let (first, second, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            run_hook("mail", &endpoint, "PostToolUse"),
+            run_hook("mail", &endpoint, "UserPromptSubmit"),
+            serve
+        )
+    })
+    .await
+    .expect("both hooks finish");
+    assert_eq!(
+        [&first, &second]
+            .iter()
+            .filter(|out| out.is_empty())
+            .count(),
+        1
+    );
+    assert!(first.contains("1 unread message.") || second.contains("1 unread message."));
+}
+
+#[tokio::test]
 async fn the_prompt_hook_reports_turn_boundaries_without_adding_agent_output() {
-    let state = tempfile::tempdir().expect("state dir");
     for (event, ready) in [
         ("SessionStart", true),
         ("UserPromptSubmit", false),
@@ -310,7 +397,7 @@ async fn the_prompt_hook_reports_turn_boundaries_without_adding_agent_output() {
     ] {
         let endpoint = name();
         let served = app(&endpoint, MailResponse::PromptReady);
-        assert_eq!(run_hook("prompt", &endpoint, state.path(), event).await, "");
+        assert_eq!(run_hook("prompt", &endpoint, event).await, "");
         assert_eq!(
             served.await.expect("app task"),
             MailRequest::PromptReady {

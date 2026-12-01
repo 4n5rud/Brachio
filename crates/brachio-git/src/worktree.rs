@@ -91,7 +91,8 @@ pub struct UnsavedWork {
     /// Some of their names, top level only.
     pub ignored_examples: Vec<String>,
     /// Identifies exactly this state: the facts above, the branch head, the worktree's HEAD,
-    /// tracked changes, the index, and the names and contents of untracked and ignored entries.
+    /// tracked changes, the index, the names and contents of untracked entries, and the names and (up
+    /// to the scan limits) contents of ignored entries.
     /// A later difference means the user saw stale facts.
     pub fingerprint: String,
 }
@@ -118,6 +119,7 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
         let worktree = Git::new(path);
         refuse_unrecorded_content(&worktree)?;
         fingerprint_untracked(&worktree, &mut hash)?;
+        fingerprint_ignored(&worktree, &mut hash)?;
         stream_records(
             &worktree,
             &["status", "--porcelain", "--untracked-files=normal", "-z"],
@@ -267,31 +269,86 @@ impl IgnoredEntries {
     }
 }
 
+/// Fingerprints the untracked files git does not ignore. Nothing else holds them, so a scan that
+/// exceeds the limits fails the whole check.
 fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
-    // Without exclude rules Git lists both untracked and ignored entries. Walk collapsed
-    // directories below to include every file inside them, including empty directories.
-    let (output, truncated) = git.run_bytes_capped(
-        &["ls-files", "--others", "--directory", "-z"],
-        MAX_UNTRACKED_LIST_BYTES,
+    let roots = list_entries(
+        git,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
     )?;
+    if roots.len() > MAX_UNTRACKED_ENTRIES || !fingerprint_paths(git, roots, hash)? {
+        return Err(scan_limit());
+    }
+    Ok(())
+}
+
+/// Fingerprints the contents of ignored entries one top-level entry at a time. An entry over the
+/// scan limits, such as `node_modules` or `target`, is build output that can be recreated, so only
+/// its name (already part of the fingerprint) and an oversized marker count; the rest still
+/// need a full scan, so a small secret file such as `.env.local` stays protected.
+fn fingerprint_ignored(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
+    let mut roots = list_entries(
+        git,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )?;
+    roots.sort_unstable();
+    for root in roots {
+        let mut entry = Fnv1a::new();
+        if fingerprint_paths(git, vec![root.clone()], &mut entry)? {
+            hash.bytes(&entry.0.to_le_bytes());
+        } else {
+            let relative = root
+                .strip_prefix(git.repo())
+                .map_err(|_| unreadable_entry(&root))?;
+            hash.bytes(relative.as_os_str().as_encoded_bytes());
+            hash.field("oversized");
+        }
+    }
+    Ok(())
+}
+
+fn list_entries(git: &Git, args: &[&str]) -> Result<Vec<PathBuf>, GitError> {
+    let (output, truncated) = git.run_bytes_capped(args, MAX_UNTRACKED_LIST_BYTES)?;
     if truncated {
         return Err(scan_limit());
     }
-    let mut pending: Vec<_> = output
+    output
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
         .map(|entry| resolve_entry(git.repo(), entry))
-        .collect::<Result<_, _>>()?;
-    if pending.len() > MAX_UNTRACKED_ENTRIES {
-        return Err(scan_limit());
-    }
+        .collect()
+}
+
+/// Hashes the paths and contents under `pending`. Returns `false` when the scan limits are
+/// exceeded before everything was read.
+fn fingerprint_paths(
+    git: &Git,
+    mut pending: Vec<PathBuf>,
+    hash: &mut Fnv1a,
+) -> Result<bool, GitError> {
     pending.sort_unstable();
     pending.reverse();
     let mut remaining_entries = MAX_UNTRACKED_ENTRIES;
     let mut remaining_bytes = MAX_UNTRACKED_CONTENT_BYTES;
     let mut buffer = [0; 8192];
     while let Some(path) = pending.pop() {
-        remaining_entries = remaining_entries.checked_sub(1).ok_or_else(scan_limit)?;
+        let Some(left) = remaining_entries.checked_sub(1) else {
+            return Ok(false);
+        };
+        remaining_entries = left;
         let relative = path
             .strip_prefix(git.repo())
             .map_err(|_| unreadable_entry(&path))?;
@@ -306,7 +363,7 @@ fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
             let mut children = Vec::new();
             for child in fs::read_dir(&path)? {
                 if pending.len() + children.len() >= remaining_entries {
-                    return Err(scan_limit());
+                    return Ok(false);
                 }
                 children.push(child?.path());
             }
@@ -315,7 +372,10 @@ fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
         } else if kind.is_file() {
             hash.field("file");
             let len = metadata.len();
-            remaining_bytes = remaining_bytes.checked_sub(len).ok_or_else(scan_limit)?;
+            let Some(left) = remaining_bytes.checked_sub(len) else {
+                return Ok(false);
+            };
+            remaining_bytes = left;
             hash.update(&len.to_le_bytes());
             let mut file = File::open(&path)?.take(len + 1);
             loop {
@@ -332,7 +392,7 @@ fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
             return Err(unreadable_entry(&path));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn resolve_entry(root: &Path, entry: &[u8]) -> Result<PathBuf, GitError> {
@@ -360,7 +420,7 @@ fn resolve_entry(root: &Path, entry: &[u8]) -> Result<PathBuf, GitError> {
 
 fn scan_limit() -> GitError {
     GitError::UnexpectedOutput(
-        "Cannot safely confirm deletion: untracked and ignored files exceed the scan limits. Move or remove them before trying again.".into(),
+        "Cannot safely confirm deletion: untracked files exceed the scan limits. Move or remove them before trying again.".into(),
     )
 }
 
