@@ -422,6 +422,42 @@ pub fn recent_messages(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Counts unread messages waiting for this agent, including messages dismissed in the UI.
+///
+/// # Errors
+/// Fails when the database cannot be read.
+pub fn unread_count_for(connection: &Connection, to_key: &str) -> Result<u32, StoreError> {
+    Ok(connection.query_row(
+        "SELECT COUNT(*) FROM messages WHERE to_key = ?1 AND read_at_ms IS NULL",
+        [to_key],
+        |row| row.get(0),
+    )?)
+}
+
+/// Claims a hook notice for new unread mail without marking messages read. Returns the
+/// total unread count only when at least one message had yet to be announced.
+///
+/// # Errors
+/// Fails when the database cannot be read or written.
+pub fn claim_unread_notice(
+    connection: &mut Connection,
+    to_key: &str,
+) -> Result<Option<u32>, StoreError> {
+    let transaction = connection.transaction()?;
+    let claimed = transaction.execute(
+        "UPDATE messages SET noticed = 1
+         WHERE to_key = ?1 AND read_at_ms IS NULL AND noticed = 0",
+        [to_key],
+    )?;
+    let unread = if claimed > 0 {
+        Some(unread_count_for(&transaction, to_key)?)
+    } else {
+        None
+    };
+    transaction.commit()?;
+    Ok(unread)
+}
+
 /// How many unread messages wait for each receiver.
 ///
 /// # Errors
@@ -491,6 +527,60 @@ mod tests {
             request_id: None,
             created_at_ms: at,
         }
+    }
+
+    #[test]
+    fn notices_follow_new_messages_even_when_the_unread_total_stays_the_same_or_falls() {
+        let mut connection = open_in_memory().expect("open");
+        let key = "b:agent";
+        let poll =
+            |connection: &mut Connection| claim_unread_notice(connection, key).expect("poll");
+
+        assert_eq!(poll(&mut connection), None);
+        for id in ["m1", "m2", "m3"] {
+            send_message(&connection, &message(id, key, 10)).expect("send");
+        }
+        assert_eq!(poll(&mut connection), Some(3));
+        assert_eq!(poll(&mut connection), None);
+
+        mark_read(&mut connection, &["m2"], 20).expect("read");
+        send_message(&connection, &message("m4", key, 10)).expect("send");
+        assert_eq!(poll(&mut connection), Some(3), "oldest unread is still m1");
+        assert_eq!(poll(&mut connection), None);
+
+        mark_read(&mut connection, &["m3", "m4"], 20).expect("read");
+        send_message(&connection, &message("m5", key, 5)).expect("send");
+        assert_eq!(
+            poll(&mut connection),
+            Some(2),
+            "new mail can have an older timestamp"
+        );
+        assert_eq!(poll(&mut connection), None);
+        assert_eq!(unread_count_for(&connection, key).expect("unread"), 2);
+        mark_read(&mut connection, &["m5"], 30).expect("read");
+        assert_eq!(poll(&mut connection), None, "reading alone is silent");
+    }
+
+    #[test]
+    fn concurrent_notice_polls_claim_the_same_mail_only_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("notices.sqlite");
+        let mut first = crate::open(&path).expect("open");
+        let mut second = crate::open(&path).expect("open separately");
+        let key = "b:agent";
+        send_message(&first, &message("m1", key, 10)).expect("send");
+
+        let start = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let parallel = scope.spawn(|| {
+                start.wait();
+                claim_unread_notice(&mut first, key).expect("first poll")
+            });
+            start.wait();
+            let second = claim_unread_notice(&mut second, key).expect("second poll");
+            (parallel.join().expect("first thread"), second)
+        });
+        assert!(matches!((first, second), (Some(1), None) | (None, Some(1))));
     }
 
     #[test]

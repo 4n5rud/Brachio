@@ -3,7 +3,7 @@
 //! Output is short on purpose, because an agent reads it as context: one line per message and a
 //! 200 character preview of the body unless `--full` is given.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
@@ -226,7 +226,13 @@ pub fn check(args: &CheckArgs) -> Result<()> {
             }
             bail!("Brachio answered with something unexpected.");
         };
-        print_messages(messages, *unread_left, args.full, &key);
+        print_messages(messages, args.full, &key);
+        if args.peek {
+            print_total_unread(*unread_left);
+        } else if *unread_left > 0 {
+            println!("{unread_left} more unread; run brachio check again");
+        }
+        std::io::stdout().flush()?;
         Ok(())
     };
     if args.peek {
@@ -277,7 +283,8 @@ pub fn inbox(args: &InboxArgs) -> Result<()> {
     else {
         bail!("Brachio answered with something unexpected.");
     };
-    print_messages(&messages, unread_left, args.full, &key);
+    print_messages(&messages, args.full, &key);
+    print_total_unread(unread_left);
     Ok(())
 }
 
@@ -295,7 +302,7 @@ pub fn peers() -> Result<()> {
     Ok(())
 }
 
-fn print_messages(messages: &[MailMessage], unread_left: u32, full: bool, me: &str) {
+fn print_messages(messages: &[MailMessage], full: bool, me: &str) {
     if messages.is_empty() {
         println!("no new messages");
         return;
@@ -303,8 +310,11 @@ fn print_messages(messages: &[MailMessage], unread_left: u32, full: bool, me: &s
     for message in messages {
         println!("{}", format_message(message, full, me));
     }
-    if unread_left > 0 {
-        println!("{unread_left} more unread; run brachio check again");
+}
+
+fn print_total_unread(unread: u32) {
+    if unread > 0 {
+        println!("{unread} unread in total");
     }
 }
 

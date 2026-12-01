@@ -76,16 +76,45 @@ export function watchApprovals(
 ): () => void {
   let disposed = false;
   const shown = new Set<number>();
-  const ended = new Set<number>();
+  // Closed while the initial snapshot was on its way, which may still list them.
+  let ended: Set<number> | undefined = new Set<number>();
+  // Only outstanding validations are retained; a close invalidates the corresponding response.
+  const checking = new Map<number, { timer?: ReturnType<typeof setTimeout> }>();
+  const cancelCheck = (id: number) => {
+    const check = checking.get(id);
+    if (check?.timer !== undefined) clearTimeout(check.timer);
+    checking.delete(id);
+  };
   const show = (question: ApprovalQuestion) => {
-    if (disposed || shown.has(question.id) || ended.has(question.id)) return;
+    if (disposed || shown.has(question.id) || ended?.has(question.id)) return;
+    cancelCheck(question.id);
     shown.add(question.id);
     onAsked(question);
   };
-  const asked = listen<ApprovalQuestion>("approval-asked", (event) => show(event.payload));
+  const asked = listen<ApprovalQuestion>("approval-asked", ({ payload: question }) => {
+    if (disposed || shown.has(question.id) || ended?.has(question.id) || checking.has(question.id)) return;
+    const token: { timer?: ReturnType<typeof setTimeout> } = {};
+    checking.set(question.id, token);
+    const check = (attempt: number) => {
+      void pendingApprovals().then((open) => {
+        if (checking.get(question.id) !== token) return;
+        cancelCheck(question.id);
+        if (open.some((item) => item.id === question.id)) show(question);
+      }, (error) => {
+        if (disposed || checking.get(question.id) !== token) return;
+        // Keep reconciling while the question is live, with a capped interval and one warning.
+        if (attempt === 2) onError(error);
+        if (disposed || checking.get(question.id) !== token) return;
+        const delay = Math.min(100 * 2 ** Math.min(attempt, 6), 5000);
+        token.timer = setTimeout(() => check(attempt + 1), delay);
+      });
+    };
+    check(0);
+  });
   const closed = listen<number>("approval-closed", (event) => {
     if (disposed) return;
-    ended.add(event.payload);
+    cancelCheck(event.payload);
+    ended?.add(event.payload);
     shown.delete(event.payload);
     onClosed(event.payload);
   });
@@ -95,9 +124,10 @@ export function watchApprovals(
   const release = (subscription: Promise<() => void>) => void subscription.then((unlisten) => unlisten(), () => {});
   // Questions asked before the listeners existed, or while the page was reloaded, come from the host.
   Promise.all([asked, closed, hungUp]).then(
-    () => pendingApprovals().then((open) => open.forEach(show), onError),
+    () => pendingApprovals().then((open) => open.forEach(show), onError).finally(() => { ended = undefined; }),
     (error) => {
       disposed = true;
+      for (const id of checking.keys()) cancelCheck(id);
       release(asked);
       release(closed);
       if (hungUp) release(hungUp);
@@ -106,6 +136,7 @@ export function watchApprovals(
   );
   return () => {
     disposed = true;
+    for (const id of checking.keys()) cancelCheck(id);
     release(asked);
     release(closed);
     if (hungUp) release(hungUp);
