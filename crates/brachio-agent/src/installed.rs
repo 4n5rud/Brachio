@@ -17,6 +17,11 @@ const CMD_FLAGS: [&str; 3] = ["/d", "/v:off", "/c"];
 const CMD_MAX_UTF16: usize = 8191;
 // ConPTY resolves cmd.exe on PATH. Allow a MAX_PATH-sized executable path plus its quotes.
 const CMD_LAUNCHER_UTF16: usize = 260 + 2;
+// npm's cmd-shim ends with a line such as `"%_prog%" "%dp0%\node_modules\<pkg>\cli.js" %*`.
+// CMD expands %*, so that prefix joins the same line as our arguments. %dp0% is the expanded
+// install directory (often a long per-user path), so reserve room for it instead of reading the
+// shim, whose layout differs per tool.
+const BATCH_SHIM_HEADROOM: usize = 1024;
 
 use serde::Serialize;
 
@@ -167,7 +172,9 @@ impl ResolvedCommand {
         let env_prefix = BATCH_COMMAND.len() + 1;
         let cmd_prefix =
             CMD_LAUNCHER_UTF16 + 1 + CMD_FLAGS.iter().map(|flag| flag.len() + 1).sum::<usize>();
-        if line.encode_utf16().count() + env_prefix.max(cmd_prefix) > CMD_MAX_UTF16 {
+        if line.encode_utf16().count() + env_prefix.max(cmd_prefix) + BATCH_SHIM_HEADROOM
+            > CMD_MAX_UTF16
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Agent launch exceeds the Windows CMD length limit. Shorten the launch options, including any developer instructions, or use a native agent executable.",
@@ -289,27 +296,33 @@ mod batch_size_tests {
     #[test]
     fn checks_the_quoted_batch_command_size_in_utf16() {
         let path = Path::new("C:/Program Files/agent.bat");
-        // Include a full quoted shell path and its flags, the quoted batch path and argument,
-        // and the extra backslash required to preserve a trailing backslash in the batch shim.
-        let overhead = 262 + r#" /d /v:off /c "C:/Program Files/agent.bat" "\\""#.len();
-        let available = 8191 - overhead;
-        for text in [
-            "x".repeat(available),
-            format!(
-                "{}{}",
-                "💡".repeat(available / 2),
-                "x".repeat(available % 2)
-            ),
-        ] {
+        // Counted by hand: the quoted shell path and flags take 276, the shim headroom 1,024,
+        // and the quoted batch path with the argument framing and doubled trailing backslash
+        // takes 32 (28 for the path, 2 before the argument, 1 extra backslash, 1 closing quote),
+        // so 8,191 - 276 - 1,024 - 32 = 6,859 units remain for the argument, including its own
+        // trailing backslash. The text before that backslash is 6,858 units.
+        for text in ["x".repeat(6_858), "💡".repeat(3_429)] {
             let exact = format!("{text}\\");
             let command = ResolvedCommand::new(path, std::slice::from_ref(&exact))
-                .expect("fits at the limit");
-            let (name, value) = &command.env[0];
-            let value_size = value.encode_utf16().count();
-            assert_eq!(262 + " /d /v:off /c ".len() + value_size, 8191);
-            assert!(name.len() + 1 + value_size <= 8191);
+                .expect("fits just below the headroom");
+            let value_size = command.env[0].1.encode_utf16().count();
+            assert_eq!(value_size, 6_891);
             assert!(ResolvedCommand::new(path, &[format!("x{exact}")]).is_err());
         }
+    }
+
+    #[test]
+    fn types_in_prompts_that_would_overflow_once_the_shim_line_is_added() {
+        let installed = Installed {
+            kind: AgentKind::ClaudeCode,
+            path: PathBuf::from("C:/npm/claude.cmd"),
+            version: None,
+        };
+        let (command, delivery) = installed
+            .resolve_interactive(Some(&"a".repeat(7_800)), None, vec![])
+            .expect("launch without the prompt");
+        assert_eq!(delivery, PromptDelivery::TypeIn);
+        assert_eq!(command.env[0].1, r#""C:/npm/claude.cmd""#);
     }
 
     #[test]
