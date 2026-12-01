@@ -580,6 +580,11 @@ mod outcome_tests {
             cwd: PathBuf::new(),
         };
         let query = Action::Inspect { key: "key".into() };
+        let stop = Action::StopGuarded {
+            key: "key".into(),
+            instance: "instance".into(),
+            session_id: 1,
+        };
         assert!(
             await_outcome(launch.changes_state(), tokio::time::sleep(delay))
                 .await
@@ -589,6 +594,11 @@ mod outcome_tests {
             await_outcome(query.changes_state(), tokio::time::sleep(delay))
                 .await
                 .is_err()
+        );
+        assert!(
+            await_outcome(stop.is_session_lifecycle(), tokio::time::sleep(delay))
+                .await
+                .is_ok()
         );
     }
 }
