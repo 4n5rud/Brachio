@@ -357,7 +357,9 @@ impl RuntimeTerminals {
                 session_id,
             })
             .await;
-        self.drop_attachment(id);
+        if stopped.is_ok() {
+            self.drop_attachment(id);
+        }
         Some(stopped.map(|_| ()).map_err(Into::into))
     }
 
@@ -1166,7 +1168,100 @@ mod handle_tests {
         let terminals = RuntimeTerminals::default();
         let id = attach_to_dead_runtime(&terminals);
         assert!(terminals.stop(id).await.expect("hosted").is_err());
-        assert!(terminals.attached.lock().expect("lock").is_empty());
+        assert!(terminals.attached.lock().expect("lock").contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn guarded_stop_keeps_attachment_unless_a_success_is_confirmed() {
+        use brachio_runtime::wire::{
+            read_message, write_message, Response, ResponseResult, RuntimeInfo, SessionInfo,
+            MAX_MESSAGE, MAX_RESPONSE,
+        };
+        use interprocess::local_socket::traits::tokio::Listener as _;
+        use tokio::io::BufReader;
+
+        for outcome in ["refuse", "broken", "success"] {
+            let endpoint = missing_runtime_name();
+            let listener = brachio_runtime::transport::listen(&endpoint).expect("listen");
+            let server = tokio::spawn(async move {
+                let mut hello = BufReader::new(listener.accept().await.expect("hello connection"));
+                read_message(&mut hello, MAX_MESSAGE)
+                    .await
+                    .expect("read")
+                    .expect("hello");
+                write_message(
+                    hello.get_mut(),
+                    &Response {
+                        version: 2,
+                        instance: "test",
+                        result: ResponseResult::Hello {
+                            runtime: RuntimeInfo {
+                                pid: 1,
+                                oldest_version: 1,
+                                current_version: 7,
+                                draining: false,
+                            },
+                        },
+                    },
+                    MAX_RESPONSE,
+                )
+                .await
+                .expect("hello response");
+                let mut stop = BufReader::new(listener.accept().await.expect("stop connection"));
+                read_message(&mut stop, MAX_MESSAGE)
+                    .await
+                    .expect("read")
+                    .expect("stop request");
+                if outcome != "broken" {
+                    let result = if outcome == "refuse" {
+                        ResponseResult::Error {
+                            error: "refused".into(),
+                        }
+                    } else {
+                        ResponseResult::Success {
+                            session: SessionInfo {
+                                session_id: SessionId::from_raw(1),
+                                pid: 1,
+                                output_bytes: 0,
+                                exited: true,
+                                exit_code: Some(0),
+                                status: None,
+                            },
+                            output: None,
+                        }
+                    };
+                    write_message(
+                        stop.get_mut(),
+                        &Response {
+                            version: 7,
+                            instance: "test",
+                            result,
+                        },
+                        MAX_RESPONSE,
+                    )
+                    .await
+                    .expect("refusal");
+                }
+            });
+            let terminals = RuntimeTerminals::default();
+            let id = attach_to_dead_runtime(&terminals);
+            terminals
+                .attached
+                .lock()
+                .expect("lock")
+                .get_mut(&id)
+                .expect("attachment")
+                .client = Client::new(&endpoint);
+            assert_eq!(
+                terminals.stop(id).await.expect("hosted").is_ok(),
+                outcome == "success"
+            );
+            assert_eq!(
+                terminals.attached.lock().expect("lock").contains_key(&id),
+                outcome != "success"
+            );
+            server.await.expect("server");
+        }
     }
 
     #[tokio::test]
