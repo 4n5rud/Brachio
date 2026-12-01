@@ -251,6 +251,93 @@ fn the_fingerprint_changes_when_work_appears_after_the_preview() {
 }
 
 #[test]
+fn a_large_ignored_build_directory_can_be_previewed() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    fs::write(repo.path().join(".gitignore"), "target/\n").expect("write ignore");
+    run(&git, &["add", ".gitignore"]);
+    run(&git, &["commit", "-q", "-m", "ignore build outputs"]);
+    let tree = trees.path().join("build");
+    let branch = "brachio/build";
+    add(&git, branch, &tree);
+    fs::create_dir(tree.join("target")).expect("create ignored target");
+    fs::File::create(tree.join("target/build-artifact"))
+        .expect("create build artifact")
+        .set_len(257 * 1024 * 1024)
+        .expect("size build artifact");
+
+    let before = brachio_git::unsaved_work(&git, &tree, branch).expect("preview build directory");
+    assert_eq!(before.ignored_examples, ["target/"]);
+    fs::write(tree.join("target/local-note"), "a local note").expect("write ignored note");
+    let after = brachio_git::unsaved_work(&git, &tree, branch).expect("preview with new note");
+    assert_ne!(before.fingerprint, after.fingerprint);
+}
+
+#[test]
+fn only_paths_matching_nested_ignore_rules_use_the_ignored_budget() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    let tree = trees.path().join("build");
+    let branch = "brachio/nested-build";
+    add(&git, branch, &tree);
+    let build = tree.join("project/output");
+    fs::create_dir_all(&build).expect("create nested output folder");
+    fs::write(
+        tree.join("project/.gitignore"),
+        "output/*.bin\n!output/keep.bin\n",
+    )
+    .expect("write nested ignore rules");
+    fs::File::create(build.join("generated.bin"))
+        .expect("create ignored output")
+        .set_len(257 * 1024 * 1024)
+        .expect("size ignored output");
+
+    let preview = brachio_git::unsaved_work(&git, &tree, branch).expect("preview nested output");
+    assert_eq!(preview.ignored_examples, ["project/output/generated.bin"]);
+    assert_eq!(preview.ignored_entries, 1);
+    assert!(
+        preview.uncommitted_files > 0,
+        "the nested .gitignore is untracked"
+    );
+
+    fs::File::create(build.join("keep.bin"))
+        .expect("create unignored output")
+        .set_len(257 * 1024 * 1024)
+        .expect("size unignored output");
+    let error =
+        brachio_git::unsaved_work(&git, &tree, branch).expect_err("untracked limit still applies");
+    assert!(
+        error.to_string().contains("exceed the scan limits"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ignored_file_over_the_raised_content_limit_prevents_deletion() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    let tree = trees.path().join("build");
+    let branch = "brachio/oversized-build";
+    add(&git, branch, &tree);
+    fs::write(tree.join(".gitignore"), "target/\n").expect("write ignore rule");
+    fs::create_dir(tree.join("target")).expect("create target folder");
+    fs::File::create(tree.join("target/generated"))
+        .expect("create ignored output")
+        .set_len(8 * 1024 * 1024 * 1024 + 1)
+        .expect("size ignored output");
+    let error =
+        brachio_git::unsaved_work(&git, &tree, branch).expect_err("ignored limit still applies");
+    assert!(
+        error.to_string().contains("exceed the scan limits"),
+        "{error}"
+    );
+}
+
+#[test]
 fn the_fingerprint_changes_when_only_the_staged_content_changes() {
     let repo = temp_dir();
     let trees = temp_dir();

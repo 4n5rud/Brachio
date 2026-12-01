@@ -1,12 +1,12 @@
 //! Creating and removing task worktrees.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::flagged_files::refuse_unrecorded_content;
 use crate::git::{Git, GitError};
-use crate::nul_records::NulRecords;
 use crate::worktree_list::recorded_head;
 
 /// Inputs for `add_worktree`.
@@ -98,9 +98,13 @@ pub struct UnsavedWork {
 
 /// How many ignored names are returned as examples.
 const IGNORED_EXAMPLES: usize = 5;
-const MAX_UNTRACKED_LIST_BYTES: usize = 1024 * 1024;
+// A worktree can contain a full dependency install or several build configurations.
+// Keep inspecting their contents: an ignored directory can also contain user work.
+const MAX_WORKTREE_LIST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_UNTRACKED_ENTRIES: usize = 20_000;
 const MAX_UNTRACKED_CONTENT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_IGNORED_ENTRIES: usize = 200_000;
+const MAX_IGNORED_CONTENT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Counts what deleting the task would lose, without changing anything. A worktree folder that is
 /// already gone has no uncommitted files.
@@ -117,26 +121,8 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
     if path.is_dir() {
         let worktree = Git::new(path);
         refuse_unrecorded_content(&worktree)?;
-        fingerprint_untracked(&worktree, &mut hash)?;
-        stream_records(
-            &worktree,
-            &["status", "--porcelain", "--untracked-files=normal", "-z"],
-            |record| {
-                status.add(record);
-            },
-        )?;
-        stream_records(
-            &worktree,
-            &[
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-                "-z",
-            ],
-            |record| ignored.add(record),
-        )?;
+        let ignored_paths = worktree_status(&worktree, &mut status, &mut ignored)?;
+        fingerprint_untracked(&worktree, &ignored_paths, &mut hash)?;
         worktree.stream_stdout(
             &["diff", "HEAD", "--no-ext-diff", "--no-textconv"],
             |chunk| tracked_changes.update(chunk),
@@ -199,19 +185,6 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
     })
 }
 
-/// Feeds each NUL-terminated record of a git command to `on_record` without collecting them.
-fn stream_records(
-    git: &Git,
-    args: &[&str],
-    mut on_record: impl FnMut(&str),
-) -> Result<(), GitError> {
-    let mut records = NulRecords::default();
-    git.stream_stdout(args, |chunk| records.push(chunk, &mut on_record))?;
-    records
-        .finish(on_record)
-        .map_err(GitError::UnexpectedOutput)
-}
-
 /// Counts `git status --porcelain -z` entries. A rename or copy is one entry that spans two
 /// records: the new path, then the original path.
 #[derive(Default)]
@@ -267,12 +240,67 @@ impl IgnoredEntries {
     }
 }
 
-fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
+fn worktree_status(
+    git: &Git,
+    status: &mut StatusEntries,
+    ignored: &mut IgnoredEntries,
+) -> Result<HashSet<PathBuf>, GitError> {
+    // Matching mode lists ignored directories only if the directory itself matched.
+    // Ordinary directories that merely contain ignored files keep the untracked budget.
+    let (output, truncated) = git.run_bytes_capped(
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignored=matching",
+            "-z",
+        ],
+        MAX_WORKTREE_LIST_BYTES,
+    )?;
+    if truncated {
+        return Err(scan_limit());
+    }
+    if output.last().is_some_and(|&byte| byte != 0) {
+        return Err(GitError::UnexpectedOutput(
+            "incomplete worktree status record".into(),
+        ));
+    }
+    let mut ignored_paths = HashSet::new();
+    for record in output
+        .split(|&byte| byte == 0)
+        .filter(|record| !record.is_empty())
+    {
+        if let Some(path) = record
+            .strip_prefix(b"!! ")
+            .filter(|_| status.open.is_none())
+        {
+            if ignored_paths.len() == MAX_IGNORED_ENTRIES {
+                return Err(scan_limit());
+            }
+            ignored.add(&String::from_utf8_lossy(path));
+            ignored_paths.insert(resolve_entry(git.repo(), path)?);
+        } else {
+            status.add(&String::from_utf8_lossy(record));
+        }
+    }
+    if status.open.is_some() {
+        return Err(GitError::UnexpectedOutput(
+            "incomplete worktree status record".into(),
+        ));
+    }
+    Ok(ignored_paths)
+}
+
+fn fingerprint_untracked(
+    git: &Git,
+    ignored: &HashSet<PathBuf>,
+    hash: &mut Fnv1a,
+) -> Result<(), GitError> {
     // Without exclude rules Git lists both untracked and ignored entries. Walk collapsed
     // directories below to include every file inside them, including empty directories.
     let (output, truncated) = git.run_bytes_capped(
         &["ls-files", "--others", "--directory", "-z"],
-        MAX_UNTRACKED_LIST_BYTES,
+        MAX_WORKTREE_LIST_BYTES,
     )?;
     if truncated {
         return Err(scan_limit());
@@ -282,16 +310,23 @@ fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
         .filter(|entry| !entry.is_empty())
         .map(|entry| resolve_entry(git.repo(), entry))
         .collect::<Result<_, _>>()?;
-    if pending.len() > MAX_UNTRACKED_ENTRIES {
+    if pending.len() > MAX_UNTRACKED_ENTRIES + MAX_IGNORED_ENTRIES {
         return Err(scan_limit());
     }
     pending.sort_unstable();
     pending.reverse();
     let mut remaining_entries = MAX_UNTRACKED_ENTRIES;
     let mut remaining_bytes = MAX_UNTRACKED_CONTENT_BYTES;
+    let mut remaining_ignored_entries = MAX_IGNORED_ENTRIES;
+    let mut remaining_ignored_bytes = MAX_IGNORED_CONTENT_BYTES;
     let mut buffer = [0; 8192];
     while let Some(path) = pending.pop() {
-        remaining_entries = remaining_entries.checked_sub(1).ok_or_else(scan_limit)?;
+        let (entries, bytes) = if path.ancestors().any(|parent| ignored.contains(parent)) {
+            (&mut remaining_ignored_entries, &mut remaining_ignored_bytes)
+        } else {
+            (&mut remaining_entries, &mut remaining_bytes)
+        };
+        *entries = entries.checked_sub(1).ok_or_else(scan_limit)?;
         let relative = path
             .strip_prefix(git.repo())
             .map_err(|_| unreadable_entry(&path))?;
@@ -305,7 +340,7 @@ fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
             hash.field("directory");
             let mut children = Vec::new();
             for child in fs::read_dir(&path)? {
-                if pending.len() + children.len() >= remaining_entries {
+                if pending.len() + children.len() >= remaining_entries + remaining_ignored_entries {
                     return Err(scan_limit());
                 }
                 children.push(child?.path());
@@ -315,7 +350,7 @@ fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
         } else if kind.is_file() {
             hash.field("file");
             let len = metadata.len();
-            remaining_bytes = remaining_bytes.checked_sub(len).ok_or_else(scan_limit)?;
+            *bytes = bytes.checked_sub(len).ok_or_else(scan_limit)?;
             hash.update(&len.to_le_bytes());
             let mut file = File::open(&path)?.take(len + 1);
             loop {
