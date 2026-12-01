@@ -28,18 +28,28 @@ pub enum ImportError {
 /// Lists the repository's worktrees; the first entry is the main one.
 ///
 /// # Errors
-/// Fails when git cannot list the worktrees.
+/// Fails when git cannot list the worktrees, or a path or branch in the listing is not UTF-8.
 pub fn list_worktrees(git: &Git) -> Result<Vec<WorktreeEntry>, GitError> {
-    let output = git.run_text(&["worktree", "list", "--porcelain"])?;
+    let mut output = Vec::new();
+    git.stream_stdout(&["worktree", "list", "--porcelain", "-z"], |chunk| {
+        output.extend_from_slice(chunk);
+    })?;
+    // A replaced character would name a different folder.
+    let output = String::from_utf8(output).map_err(|_| {
+        GitError::UnexpectedOutput(
+            "Cannot list worktrees: a path or branch name is not valid UTF-8.".into(),
+        )
+    })?;
     Ok(parse_worktree_list(&output))
 }
 
-/// Parses `git worktree list --porcelain`: blocks of `key value` lines separated by blank lines.
+/// Parses `git worktree list --porcelain -z`: NUL-terminated `key value` fields, where a
+/// `worktree` field starts the next entry. Paths may contain newlines.
 #[must_use]
 pub fn parse_worktree_list(output: &str) -> Vec<WorktreeEntry> {
     let mut entries = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
-    for line in output.lines() {
+    for line in output.split('\0') {
         if let Some(path) = line.strip_prefix("worktree ") {
             entries.extend(current.take());
             current = Some(WorktreeEntry {
@@ -87,10 +97,10 @@ pub fn path_key(path: &Path) -> String {
 
 /// The commit git still records as HEAD for the worktree at `folder`, which may no longer exist.
 pub(crate) fn recorded_head(git: &Git, folder: &Path) -> Result<Option<String>, GitError> {
-    let output = git.run_text(&["worktree", "list", "--porcelain"])?;
+    let output = git.run_text(&["worktree", "list", "--porcelain", "-z"])?;
     let wanted = key_of_missing(folder);
     let mut here = false;
-    for line in output.lines() {
+    for line in output.split('\0') {
         if let Some(path) = line.strip_prefix("worktree ") {
             here = key_of_missing(Path::new(path)) == wanted;
         } else if let Some(head) = line.strip_prefix("HEAD ").filter(|_| here) {
@@ -210,16 +220,24 @@ mod tests {
 
     #[test]
     fn the_porcelain_listing_is_parsed_into_entries() {
-        let output = "worktree /src/app\nHEAD aaa\nbranch refs/heads/main\n\n\
-                      worktree /src/app-hotfix\nHEAD bbb\nbranch refs/heads/fix/crash\n\n\
-                      worktree /src/app-detached\nHEAD ccc\ndetached\n\n\
-                      worktree /src/gone\nHEAD ddd\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n";
+        let output = "worktree /src/app\0HEAD aaa\0branch refs/heads/main\0\0\
+                      worktree /src/app-hotfix\0HEAD bbb\0branch refs/heads/fix/crash\0\0\
+                      worktree /src/app-detached\0HEAD ccc\0detached\0\0\
+                      worktree /src/gone\0HEAD ddd\0branch refs/heads/old\0prunable gitdir file points to non-existent location\0\0";
         let entries = parse_worktree_list(output);
         assert_eq!(entries.len(), 4);
         assert_eq!(entries[1].branch.as_deref(), Some("fix/crash"));
         assert_eq!(entries[1].path, PathBuf::from("/src/app-hotfix"));
         assert_eq!(entries[2].branch, None);
         assert!(entries[3].prunable);
+    }
+
+    #[test]
+    fn a_newline_in_a_worktree_path_stays_part_of_the_path() {
+        let entries =
+            parse_worktree_list("worktree /src/two\nbare\0HEAD aaa\0branch refs/heads/main\0\0");
+        assert_eq!(entries[0].path, PathBuf::from("/src/two\nbare"));
+        assert!(!entries[0].bare);
     }
 
     #[test]

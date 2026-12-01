@@ -306,6 +306,28 @@ fn a_worktree_folder_that_was_already_deleted_does_not_block_cleanup() {
     assert!(branches.is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_worktree_with_a_newline_in_its_path_is_listed_and_found_after_removal() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    let tree = trees.path().join("two\nlines");
+    add(&git, "brachio/n-1", &tree);
+
+    let entries = brachio_git::list_worktrees(&git).expect("list worktrees");
+    assert_eq!(
+        entries[1].path.canonicalize().expect("listed path"),
+        tree.canonicalize().expect("made path")
+    );
+    commit_in(&tree, "only here\n");
+    run(&Git::new(&tree), &["checkout", "-q", "--detach"]);
+    commit_in(&tree, "detached\n");
+    fs::remove_dir_all(&tree).expect("delete the folder");
+    let work = brachio_git::unsaved_work(&git, &tree, "brachio/n-1").expect("preview");
+    assert_eq!(work.unpushed_commits, 2);
+}
+
 #[test]
 fn deletion_is_refused_while_flagged_files_hold_content_the_index_does_not() {
     for (set, unset) in [
