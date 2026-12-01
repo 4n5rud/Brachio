@@ -78,6 +78,11 @@ pub enum MailRequest {
         /// Why, in words for a person.
         reason: String,
     },
+    /// Claim a hook notice if any unread message has yet to be announced.
+    UnreadNotice {
+        /// The asking terminal.
+        key: String,
+    },
     /// Take the oldest unread messages, or only look at them with `peek`.
     Check {
         /// The asking terminal.
@@ -249,8 +254,14 @@ pub enum MailResponse {
     Messages {
         /// Oldest first for `check`, newest first for `inbox`.
         messages: Vec<MailMessage>,
-        /// Unread messages left after this request.
+        /// Unread messages outside the returned batch for a consuming check, or the mailbox's
+        /// total unread count for a peek or inbox.
         unread_left: u32,
+    },
+    /// Whether the hook should announce waiting mail.
+    UnreadNotice {
+        /// Total unread messages when a notice was claimed, otherwise absent.
+        unread: Option<u32>,
     },
     /// Tasks for `peers`.
     Peers {
