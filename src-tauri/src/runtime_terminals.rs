@@ -484,7 +484,13 @@ pub async fn forget_task_screens(task_id: &str) {
     forget_task_screens_in(state.as_deref(), &runtime_client::own_endpoints(), task_id).await;
 }
 
+/// Reading a retired journal holds its endpoint for a moment. A second caller in this app that
+/// probes or takes the endpoint then would fail or skip the journal, so one caller runs at a time
+/// and only an owner outside the app can make a journal unavailable.
+static RETIRED_JOURNALS: AsyncMutex<()> = AsyncMutex::const_new(());
+
 async fn forget_task_screens_in(state: Option<&Path>, endpoints: &[String], task_id: &str) {
+    let _turn = RETIRED_JOURNALS.lock().await;
     let prefix = format!("{task_id}:");
     for endpoint in endpoints {
         let client = Client::new(endpoint);
@@ -493,8 +499,9 @@ async fn forget_task_screens_in(state: Option<&Path>, endpoints: &[String], task
             Err(ClientError::NotRunning) => {
                 if let Some(state) = state {
                     let result = async {
-                        if let Some(journal) = OfflineJournal::open(state, endpoint).await? {
-                            journal.forget_task(task_id)?;
+                        match OfflineJournal::open(state, endpoint).await? {
+                            Some(journal) => journal.forget_task(task_id)?,
+                            None => tracing::warn!(%endpoint, "retired runtime's saved screens are in use elsewhere, so they were kept"),
                         }
                         Ok::<(), std::io::Error>(())
                     }
@@ -734,6 +741,7 @@ async fn saved_screen_in(
     endpoints: &[String],
     key: &str,
 ) -> Result<Option<SavedScreen>> {
+    let _turn = RETIRED_JOURNALS.lock().await;
     let mut live_record = None;
     let mut dead_endpoints = Vec::new();
     for endpoint in endpoints {
@@ -781,8 +789,13 @@ async fn saved_screen_in(
     };
     let mut newest = None;
     for endpoint in dead_endpoints {
-        let Some(journal) = OfflineJournal::open(state, endpoint).await? else {
-            continue;
+        let journal = match OfflineJournal::open(state, endpoint).await {
+            Ok(Some(journal)) => journal,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(%error, %endpoint, "could not read the retired runtime's saved screens");
+                continue;
+            }
         };
         if let Some(record) = journal.recover(key) {
             if newest.as_ref().is_none_or(
@@ -1244,6 +1257,69 @@ mod tests {
                 .expect("read after cleanup")
                 .is_none()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simultaneous_reads_of_one_retired_generation_all_find_the_screen() {
+        let folder = tempfile::tempdir().expect("temporary state folder");
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let endpoint = format!("bs-{}-g7", &id[..12]);
+        journal_screen(folder.path(), &endpoint, "task:agent", "first", 10);
+        journal_screen(folder.path(), &endpoint, "task:shell", "second", 10);
+        let endpoints = [endpoint];
+        let state = folder.path().to_path_buf();
+
+        let readers: Vec<_> = (0..16)
+            .map(|index| {
+                let (state, endpoints) = (state.clone(), endpoints.clone());
+                let key = if index % 2 == 0 {
+                    "task:agent"
+                } else {
+                    "task:shell"
+                };
+                tokio::spawn(async move {
+                    let screen = super::saved_screen_in(Some(&state), &endpoints, key).await;
+                    (key, screen.expect("read retired generation"))
+                })
+            })
+            .collect();
+        for reader in readers {
+            let (key, screen) = reader.await.expect("reader finished");
+            let expected = if key == "task:agent" {
+                "first"
+            } else {
+                "second"
+            };
+            assert_eq!(screen.expect("a saved screen").ansi, expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_generation_that_cannot_be_checked_is_skipped_not_fatal() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().expect("temporary state folder");
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let endpoint = format!("bs-{}-g7", &id[..12]);
+        journal_screen(folder.path(), &endpoint, "task:agent", "kept", 10);
+        let endpoints = [endpoint];
+        let journals = folder.path().join("journals");
+        let open = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&journals, std::fs::Permissions::from_mode(0o000))
+            .expect("lock journals folder");
+
+        let blocked = super::saved_screen_in(Some(folder.path()), &endpoints, "task:agent").await;
+        std::fs::set_permissions(&journals, open).expect("unlock journals folder");
+
+        assert!(blocked
+            .expect("an unreadable generation is not an error")
+            .is_none());
+        let saved = super::saved_screen_in(Some(folder.path()), &endpoints, "task:agent")
+            .await
+            .expect("read unlocked generation")
+            .expect("saved screen");
+        assert_eq!(saved.ansi, "kept");
     }
 
     #[tokio::test]

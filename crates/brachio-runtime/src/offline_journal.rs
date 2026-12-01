@@ -1,4 +1,7 @@
 //! Read and remove saved screens only while their runtime endpoint has no other owner.
+//!
+//! Retention: a retired generation's saved screens are removed when their task is deleted. There
+//! is no other automatic expiry.
 
 use std::fs;
 use std::io;
