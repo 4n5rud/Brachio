@@ -719,17 +719,20 @@ mod tests {
     fn a_failed_refresh_cannot_authorize_archiving_using_the_old_merge() {
         let statuses = PrStatuses::default();
         {
-            let mut tracker = statuses.tracker().unwrap();
+            let mut tracker = statuses.tracker().expect("lock tracker");
             tracker.begin("t", 0, false);
             tracker.finish("t", 0, Ok(Some(snapshot(PullRequestState::Merged, "bbb"))));
         }
-        assert_eq!(statuses.merged_head("t").unwrap(), Some((7, "bbb".into())));
+        assert_eq!(
+            statuses.merged_head("t").expect("read merged head"),
+            Some((7, "bbb".into()))
+        );
         {
-            let mut tracker = statuses.tracker().unwrap();
+            let mut tracker = statuses.tracker().expect("lock tracker");
             tracker.begin("t", 60_000, true);
             tracker.finish("t", 60_000, Err(offline()));
         }
-        assert_eq!(statuses.merged_head("t").unwrap(), None);
+        assert_eq!(statuses.merged_head("t").expect("read merged head"), None);
     }
 
     #[test]
