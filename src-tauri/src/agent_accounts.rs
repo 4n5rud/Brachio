@@ -799,6 +799,9 @@ pub async fn open_claude_usage() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_account_env::launch_environment;
+    #[cfg(unix)]
+    use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;
 
     async fn counted(reads: &AtomicUsize, answer: Result<u32, String>) -> Result<u32, String> {
@@ -1124,6 +1127,221 @@ esac
                 "signed-in"
             );
         }
+    }
+
+    // The tests below run on every platform CI covers. Their fake CLI is a shell script on Unix
+    // and a batch file on Windows, and it records the variables it was started with.
+
+    const CLAUDE_AUTH: [&str; 3] = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ];
+    const CODEX_AUTH: [&str; 4] = [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_IDENTITY_TOKEN_FILE",
+    ];
+
+    /// The auth variables a launch of `kind` has to blank, written out here so the test does not
+    /// just repeat the production list.
+    fn auth_names(kind: AgentKind) -> &'static [&'static str] {
+        match kind {
+            AgentKind::ClaudeCode => &CLAUDE_AUTH,
+            _ => &CODEX_AUTH,
+        }
+    }
+
+    /// Starts a fake CLI the way a launch does and returns the `NAME=value` it saw for each name.
+    /// A variable that is unset or empty is reported as an empty value.
+    fn probe(
+        kind: AgentKind,
+        variable: &str,
+        inherited: &[(&str, &str)],
+        environment: &[(String, String)],
+    ) -> Result<HashMap<String, String>, String> {
+        let scripts = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let mut names = vec![variable];
+        names.extend(auth_names(kind));
+        let output = scripts.path().join("seen.txt");
+        let output_arg = output.to_string_lossy().into_owned();
+        #[cfg(unix)]
+        let (program, args) = {
+            let script = scripts.path().join("probe.sh");
+            let body: String = names
+                .iter()
+                .map(|name| format!("printf '{name}=%s\\n' \"${{{name}-}}\" >> \"$1\"\n"))
+                .collect();
+            std::fs::write(&script, body).map_err(|error| error.to_string())?;
+            (
+                PathBuf::from("/bin/sh"),
+                vec![script.to_string_lossy().into_owned(), output_arg],
+            )
+        };
+        #[cfg(windows)]
+        let (program, args) = {
+            let script = scripts.path().join("probe.cmd");
+            // The redirect comes first so a value that ends in a digit is not read as a handle.
+            let body: String = names
+                .iter()
+                .map(|name| {
+                    format!(
+                        "if defined {name} >>\"%~1\" echo {name}=%{name}%\r\n\
+                         if not defined {name} >>\"%~1\" echo {name}=\r\n"
+                    )
+                })
+                .collect();
+            std::fs::write(&script, format!("@echo off\r\nchcp 65001 >nul\r\n{body}"))
+                .map_err(|error| error.to_string())?;
+            (script, vec![output_arg])
+        };
+        let resolved = ResolvedCommand {
+            program,
+            args,
+            env: inherited
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        };
+        let status = configured_cli(resolved, environment)
+            .status()
+            .map_err(|error| error.to_string())?;
+        if !status.success() {
+            return Err(format!("the fake CLI failed: {status}"));
+        }
+        let seen = std::fs::read_to_string(&output).map_err(|error| error.to_string())?;
+        Ok(seen
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect())
+    }
+
+    fn agent_variables() -> [(AgentKind, &'static str); 2] {
+        [
+            (AgentKind::Codex, "CODEX_HOME"),
+            (AgentKind::ClaudeCode, "CLAUDE_CONFIG_DIR"),
+        ]
+    }
+
+    #[test]
+    fn an_isolated_launch_gives_the_cli_the_account_folder_as_its_config_folder(
+    ) -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let db = brachio_store::open_in_memory().map_err(|error| error.to_string())?;
+        for (kind, variable) in agent_variables() {
+            let account = brachio_store::add_agent_account(
+                &db,
+                &format!("{}-id", kind.spec().id.replace('_', "-")),
+                kind.spec().id,
+                "Work",
+                1,
+            )
+            .map_err(|error| error.to_string())?;
+            let environment = account_environment(root.path(), kind, &account)?;
+            // The inherited value is another login's folder and must lose.
+            let seen = probe(
+                kind,
+                variable,
+                &[(variable, "inherited-folder")],
+                &environment,
+            )?;
+            let expected = root.path().join(&account.id);
+            assert_eq!(
+                seen.get(variable).map(String::as_str),
+                Some(expected.to_string_lossy().as_ref()),
+                "{variable}"
+            );
+            assert!(expected.is_dir());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_isolated_launch_blanks_auth_variables_inherited_from_the_parent() -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let db = brachio_store::open_in_memory().map_err(|error| error.to_string())?;
+        for (kind, variable) in agent_variables() {
+            let account = brachio_store::add_agent_account(
+                &db,
+                &format!("{}-id", kind.spec().id.replace('_', "-")),
+                kind.spec().id,
+                "Work",
+                1,
+            )
+            .map_err(|error| error.to_string())?;
+            let environment = account_environment(root.path(), kind, &account)?;
+            let inherited: Vec<(&str, &str)> = auth_names(kind)
+                .iter()
+                .map(|name| (*name, "parent-secret"))
+                .collect();
+            let seen = probe(kind, variable, &inherited, &environment)?;
+            for name in auth_names(kind) {
+                assert_eq!(
+                    seen.get(*name).map(String::as_str),
+                    Some(""),
+                    "{name} must not reach an isolated account"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_system_login_launch_leaves_the_inherited_config_folder_and_auth_variables_alone(
+    ) -> Result<(), String> {
+        let db = brachio_store::open_in_memory().map_err(|error| error.to_string())?;
+        db.execute_batch(
+            "INSERT INTO repos (id, path, default_branch) VALUES ('r', '/x', 'main');
+             INSERT INTO tasks (id, repo_id, title, prompt, branch, worktree_path, state, created_at_ms)
+             VALUES ('t', 'r', 'T', 'p', 'b', '/w', 'new', 0);",
+        )
+        .map_err(|error| error.to_string())?;
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        for (kind, variable) in agent_variables() {
+            let environment = launch_environment(&db, root.path(), "t", kind)?;
+            assert!(environment.is_empty(), "the system login adds nothing");
+            let mut inherited = vec![(variable, "system-folder")];
+            inherited.extend(auth_names(kind).iter().map(|name| (*name, "system-key")));
+            let seen = probe(kind, variable, &inherited, &environment)?;
+            assert_eq!(
+                seen.get(variable).map(String::as_str),
+                Some("system-folder")
+            );
+            for name in auth_names(kind) {
+                assert_eq!(seen.get(*name).map(String::as_str), Some("system-key"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_account_folder_with_spaces_and_non_ascii_text_reaches_the_cli_unchanged(
+    ) -> Result<(), String> {
+        let root = tempfile::Builder::new()
+            .prefix("Brachio 계정 폴더 é ")
+            .tempdir()
+            .map_err(|error| error.to_string())?;
+        let db = brachio_store::open_in_memory().map_err(|error| error.to_string())?;
+        for (kind, variable) in agent_variables() {
+            let account = brachio_store::add_agent_account(
+                &db,
+                &format!("{}-id", kind.spec().id.replace('_', "-")),
+                kind.spec().id,
+                "Work",
+                1,
+            )
+            .map_err(|error| error.to_string())?;
+            let environment = account_environment(root.path(), kind, &account)?;
+            let seen = probe(kind, variable, &[], &environment)?;
+            let expected = root.path().join(&account.id);
+            assert_eq!(
+                seen.get(variable).map(String::as_str),
+                Some(expected.to_string_lossy().as_ref())
+            );
+        }
+        Ok(())
     }
 
     #[test]
