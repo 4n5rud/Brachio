@@ -359,6 +359,7 @@ export const en = {
   "markdown.loadingLinks": "Loading links…",
   "markdown.linkReadFailed": "Could not read backlinks.",
   "markdown.noBacklinks": "No backlinks in the indexed notes.",
+  "markdown.backlinksPartial": "{count} notes could not be checked, so this list may be incomplete.",
   "markdown.newNote": "New note",
   "markdown.preview": "Preview",
   "markdown.outline": "Outline",

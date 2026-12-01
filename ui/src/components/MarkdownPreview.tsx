@@ -158,9 +158,12 @@ export function MarkdownPreview(props: {
       <summary>{t("markdown.backlinks")}</summary>
       <Show when={backlinks.loading}><span role="status">{t("markdown.loadingLinks")}</span></Show>
       <Show when={backlinks() === null}><span role="alert">{t("markdown.linkReadFailed")}</span></Show>
-      <For each={backlinks() ?? []} fallback={!backlinks.loading && backlinks()?.length === 0 && <span>{t("markdown.noBacklinks")}</span>}>
+      <For each={backlinks()?.paths ?? []} fallback={!backlinks.loading && backlinks()?.paths.length === 0 && backlinks()?.skipped === 0 && <span>{t("markdown.noBacklinks")}</span>}>
         {(target) => <button type="button" class="markdown-link" onClick={() => openFile(target)}>{target}</button>}
       </For>
+      <Show when={backlinks()?.skipped}>
+        <span role="status">{t("markdown.backlinksPartial").replace("{count}", String(backlinks()?.skipped ?? 0))}</span>
+      </Show>
     </details>
     <div class="markdown-rendered" ref={preview}>
       <For each={blocks()}>{(block) => <div class="markdown-block">{render(block)}</div>}</For>
