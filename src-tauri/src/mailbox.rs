@@ -8,8 +8,9 @@ use brachio_runtime::mailbox::{
     DEFAULT_BATCH, MAX_BATCH, MAX_WAIT_SECS,
 };
 use brachio_store::{
-    child_reports, mark_read, peek_next_batch, pending_gate, recent_messages, reply_recipient,
-    send_message, unread_counts, Message, NewMessage, TaskRecord,
+    child_reports, claim_unread_notice, mark_read, peek_next_batch, pending_gate, recent_messages,
+    reply_recipient, send_message, unread_count_for, unread_counts, Message, NewMessage,
+    TaskRecord,
 };
 use rusqlite::Connection;
 use serde::Serialize;
@@ -40,7 +41,12 @@ pub fn handle(
             Err("A blocked call is recorded by the hook socket.".to_owned())
         }
         MailRequest::Send(mail) => send(connection, &mail, now_ms, new_id),
-        MailRequest::Check { key, limit, .. } => check(connection, &key, limit),
+        MailRequest::UnreadNotice { key } => agent_owner(connection, &key).and_then(|_| {
+            claim_unread_notice(connection, &key)
+                .map(|unread| (MailResponse::UnreadNotice { unread }, false))
+                .map_err(|error| error.to_string())
+        }),
+        MailRequest::Check { key, limit, peek } => check(connection, &key, limit, peek),
         MailRequest::Ack { .. } => Err("An acknowledgement answers a check.".to_owned()),
         MailRequest::Inbox { key, limit } => inbox(connection, &key, limit),
         MailRequest::Peers { key } => peers(connection, &key),
@@ -217,10 +223,16 @@ fn resolve_target(
 
 /// The next unread messages, still unread: the socket marks them with [`mark_delivered`] once
 /// the client acknowledged them, so a client that left cannot lose them.
-fn check(connection: &mut Connection, key: &str, limit: Option<usize>) -> Outcome {
+fn check(connection: &Connection, key: &str, limit: Option<usize>, peek: bool) -> Outcome {
     agent_owner(connection, key)?;
     let limit = limit.unwrap_or(DEFAULT_BATCH).clamp(1, MAX_BATCH);
     let batch = peek_next_batch(connection, key, limit).map_err(|error| error.to_string())?;
+    let unread_left = if peek {
+        unread_for(connection, key)?
+    } else {
+        let unread = unread_count_for(connection, key).map_err(|error| error.to_string())?;
+        unread.saturating_sub(u32::try_from(batch.len()).unwrap_or(u32::MAX))
+    };
     let messages = batch
         .into_iter()
         .map(|message| mail_message(connection, message, false))
@@ -228,7 +240,7 @@ fn check(connection: &mut Connection, key: &str, limit: Option<usize>) -> Outcom
     Ok((
         MailResponse::Messages {
             messages,
-            unread_left: unread_for(connection, key)?,
+            unread_left,
         },
         false,
     ))
@@ -655,7 +667,7 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].subject, "Which port?");
         assert_eq!(messages[0].from_title.as_deref(), Some("Build API"));
-        assert_eq!(unread_left, 1);
+        assert_eq!(unread_left, 0);
         let (again, _) = check(&mut connection);
         assert!(
             matches!(again, MailResponse::Messages { ref messages, .. } if messages.len() == 1)
@@ -665,6 +677,93 @@ mod tests {
         assert!(!changed);
         assert!(
             matches!(second, MailResponse::Messages { ref messages, .. } if messages.is_empty())
+        );
+    }
+
+    #[test]
+    fn only_consuming_checks_exclude_the_messages_shown_from_the_unread_count() {
+        let mut connection = database();
+        let key = "bbbb2222:agent".to_owned();
+        for id in ["m1", "m2", "m3"] {
+            let (_, changed) = handle(
+                &mut connection,
+                mail("aaaa1111:agent", "write docs", "Which port?"),
+                10,
+                id,
+            );
+            assert!(changed);
+        }
+        for (request, expected) in [
+            (
+                MailRequest::Check {
+                    key: key.clone(),
+                    limit: Some(1),
+                    peek: false,
+                },
+                2,
+            ),
+            (
+                MailRequest::Check {
+                    key: key.clone(),
+                    limit: Some(1),
+                    peek: true,
+                },
+                3,
+            ),
+            (
+                MailRequest::Inbox {
+                    key,
+                    limit: Some(1),
+                },
+                3,
+            ),
+        ] {
+            let (answer, changed) = handle(&mut connection, request, 20, "x");
+            assert!(!changed);
+            assert!(
+                matches!(
+                    answer,
+                    MailResponse::Messages { ref messages, unread_left }
+                        if messages.len() == 1 && unread_left == expected
+                ),
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dismissed_message_in_the_batch_does_not_hide_other_waiting_mail() {
+        let mut connection = database();
+        let key = "bbbb2222:agent".to_owned();
+        for id in ["dismissed", "waiting"] {
+            let (_, changed) = handle(
+                &mut connection,
+                mail("aaaa1111:agent", "write docs", "Which port?"),
+                10,
+                id,
+            );
+            assert!(changed);
+        }
+        brachio_store::dismiss_messages(&mut connection, &key, Some(&["dismissed"]), 15)
+            .expect("dismiss");
+
+        let (answer, _) = handle(
+            &mut connection,
+            MailRequest::Check {
+                key,
+                limit: Some(1),
+                peek: false,
+            },
+            20,
+            "x",
+        );
+        assert!(
+            matches!(
+                answer,
+                MailResponse::Messages { ref messages, unread_left: 1 }
+                    if messages.len() == 1 && messages[0].id == "dismissed"
+            ),
+            "{answer:?}"
         );
     }
 

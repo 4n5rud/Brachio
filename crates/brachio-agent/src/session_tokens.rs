@@ -219,8 +219,7 @@ pub fn encode_claude_cwd(cwd: &Path) -> String {
         .collect()
 }
 
-/// The Claude Code log of a task: its session file when the id is known and present, otherwise the
-/// newest log in the working directory's project folder.
+/// The Claude Code log for a known session, or the newest project log when the id is unknown.
 #[must_use]
 pub fn claude_log_path(cwd: &Path, session_id: Option<&str>) -> Option<PathBuf> {
     claude_log_in(&claude_config_dir()?.join("projects"), cwd, session_id)
@@ -230,13 +229,16 @@ pub fn claude_log_path(cwd: &Path, session_id: Option<&str>) -> Option<PathBuf> 
 #[must_use]
 pub fn claude_log_in(projects: &Path, cwd: &Path, session_id: Option<&str>) -> Option<PathBuf> {
     let folder = projects.join(encode_claude_cwd(cwd));
-    if let Some(id) = session_id {
-        let own = folder.join(format!("{id}.jsonl"));
-        if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && own.is_file() {
-            return Some(own);
+    match session_id {
+        Some(id) => {
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return None;
+            }
+            let own = folder.join(format!("{id}.jsonl"));
+            own.is_file().then_some(own)
         }
+        None => newest_jsonl(&folder),
     }
-    newest_jsonl(&folder)
 }
 
 /// Whether Claude Code kept the conversation `session_id` in any project folder under `config`,
@@ -445,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn the_session_file_is_preferred_then_the_newest_log() {
+    fn a_known_session_requires_its_own_log() {
         let projects = tempfile::tempdir().expect("dir");
         let cwd = Path::new("/work/tree");
         let folder = projects.path().join(encode_claude_cwd(cwd));
@@ -456,8 +458,9 @@ mod tests {
             claude_log_in(projects.path(), cwd, Some("wanted")),
             Some(folder.join("wanted.jsonl"))
         );
-        assert!(claude_log_in(projects.path(), cwd, Some("absent")).is_some());
+        assert!(claude_log_in(projects.path(), cwd, Some("absent")).is_none());
+        assert!(claude_log_in(projects.path(), cwd, None).is_some());
         assert!(claude_log_in(projects.path(), Path::new("/other"), None).is_none());
-        assert!(claude_log_in(projects.path(), cwd, Some("../escape")).is_some());
+        assert!(claude_log_in(projects.path(), cwd, Some("../escape")).is_none());
     }
 }

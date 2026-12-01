@@ -33,10 +33,10 @@ pub use decision_gate_record::{
 };
 pub use linked_pr_record::{add_linked_pr, linked_prs, remove_linked_pr, LinkedPr, MAX_LINKED_PRS};
 pub use message_record::{
-    dismiss_messages, expire_read_messages, forget_task_messages, mark_read, peek_inbox,
-    peek_next_batch, peek_unread, recent_messages, reply_recipient, send_message, take_unread,
-    unread_counts, Message, NewMessage, KINDS, MAX_BODY_BYTES, MAX_PAYLOAD_BYTES,
-    MAX_SUBJECT_CHARS, MAX_UNREAD_FROM_ONE_SENDER,
+    claim_unread_notice, dismiss_messages, expire_read_messages, forget_task_messages, mark_read,
+    peek_inbox, peek_next_batch, peek_unread, recent_messages, reply_recipient, send_message,
+    take_unread, unread_count_for, unread_counts, Message, NewMessage, KINDS, MAX_BODY_BYTES,
+    MAX_PAYLOAD_BYTES, MAX_SUBJECT_CHARS, MAX_UNREAD_FROM_ONE_SENDER,
 };
 pub use orchestration_record::{
     add_dependency, apply_transition, decide_handoff, decide_handoff_then, load_graph,

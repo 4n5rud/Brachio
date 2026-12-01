@@ -300,15 +300,18 @@ impl PrStatuses {
             .map_err(|_| "pull request status lock poisoned".to_owned())
     }
 
-    /// The number of the task's pull request when it is known to be merged.
-    pub(crate) fn merged_number(&self, task: &str) -> Result<Option<u64>, String> {
+    /// The number and head commit of the task's PR when the last lookup confirms it was merged.
+    pub(crate) fn merged_head(&self, task: &str) -> Result<Option<(u64, String)>, String> {
         Ok(self
             .tracker()?
             .entries
             .get(task)
+            .filter(|entry| entry.error.is_none() && !entry.in_flight)
             .and_then(|entry| entry.snapshot.as_ref())
-            .filter(|snapshot| snapshot.state == PullRequestState::Merged)
-            .map(|snapshot| snapshot.number))
+            .filter(|snapshot| {
+                snapshot.state == PullRequestState::Merged && !snapshot.head_sha.is_empty()
+            })
+            .map(|snapshot| (snapshot.number, snapshot.head_sha.clone())))
     }
 }
 
@@ -538,7 +541,7 @@ mod tests {
         StatusError,
     };
 
-    use super::{pull_request_events, Decision, Tracker};
+    use super::{pull_request_events, Decision, PrStatuses, Tracker};
 
     fn snapshot(state: PullRequestState, head: &str) -> PullRequestSnapshot {
         PullRequestSnapshot {
@@ -710,6 +713,26 @@ mod tests {
         tracker.finish("t", 0, Ok(Some(snapshot(PullRequestState::Merged, "bbb"))));
         assert_eq!(tracker.begin("t", 3_600_000, false), Decision::UseKnown);
         assert_eq!(tracker.begin("t", 3_600_000, true), Decision::Fetch);
+    }
+
+    #[test]
+    fn a_failed_refresh_cannot_authorize_archiving_using_the_old_merge() {
+        let statuses = PrStatuses::default();
+        {
+            let mut tracker = statuses.tracker().expect("lock tracker");
+            tracker.begin("t", 0, false);
+            tracker.finish("t", 0, Ok(Some(snapshot(PullRequestState::Merged, "bbb"))));
+        }
+        assert_eq!(
+            statuses.merged_head("t").expect("read merged head"),
+            Some((7, "bbb".into()))
+        );
+        {
+            let mut tracker = statuses.tracker().expect("lock tracker");
+            tracker.begin("t", 60_000, true);
+            tracker.finish("t", 60_000, Err(offline()));
+        }
+        assert_eq!(statuses.merged_head("t").expect("read merged head"), None);
     }
 
     #[test]
