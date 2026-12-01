@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use brachio_fs::{read_or_quarantine, write_atomic, Stored};
+use brachio_runtime::paths::{journal_directory as directory_for, journal_stem as file_stem};
 use serde::{Deserialize, Serialize};
 
 /// What survives a runtime: enough to show the last screen and to start the shell again.
@@ -99,16 +100,6 @@ impl Journal {
     }
 }
 
-/// Keep letters, digits, `-` and `_`; escape every other byte so any key is a safe file name.
-fn file_stem(key: &str) -> String {
-    key.bytes()
-        .map(|byte| match byte {
-            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'_' => char::from(byte).to_string(),
-            _ => format!("%{byte:02x}"),
-        })
-        .collect()
-}
-
 /// Where a runtime keeps its journal unless told otherwise: a folder of its own, named after its
 /// endpoint. A runtime reads every record in its journal as belonging to a runtime that is gone,
 /// so two runtimes alive at once, an old one and the one started after an update, must never
@@ -118,20 +109,6 @@ pub(crate) fn default_directory(endpoint: &str) -> io::Result<PathBuf> {
         &brachio_runtime::paths::state_directory()?,
         endpoint,
     ))
-}
-
-fn directory_for(state: &Path, endpoint: &str) -> PathBuf {
-    let safe: String = endpoint
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '-' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    state.join("journals").join(safe)
 }
 
 #[cfg(test)]
