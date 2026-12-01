@@ -12,6 +12,7 @@ use anyhow::{anyhow, bail, Result};
 use brachio_core::status::AgentState;
 use brachio_pty::SessionId;
 use brachio_runtime::client::{Client, ClientError, Following};
+use brachio_runtime::offline_journal::OfflineJournal;
 use brachio_runtime::wire::{Action, Reply, ResponseResult, StatusInfo, MAX_MESSAGE};
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{spawn, JoinHandle};
@@ -165,35 +166,17 @@ impl RuntimeTerminals {
         Ok(live)
     }
 
-    /// The last screen of a terminal that is gone, from the current runtime or an older one that is
-    /// still up. `None` when the terminal is still running, was never saved, or the runtime is
-    /// not used. Reading starts nothing.
+    /// The last screen of a terminal that is gone, including screens saved by a retired runtime.
+    /// Reading starts nothing.
     ///
     /// # Errors
-    /// Fails when the current runtime cannot be reached.
+    /// Fails when a runtime cannot be checked.
     pub async fn saved_screen(&self, key: &str) -> Result<Option<SavedScreen>> {
-        let Some(current) = self.client().await? else {
+        if !runtime_client::enabled() {
             return Ok(None);
-        };
-        let mut clients = vec![current];
-        clients.extend(runtime_client::older_clients().await);
-        for client in clients {
-            let reply = client
-                .call(Action::Recover {
-                    key: key.to_owned(),
-                })
-                .await;
-            match reply {
-                Ok(Reply { result, .. }) => {
-                    if let Some(screen) = saved_screen_from(result) {
-                        return Ok(Some(screen));
-                    }
-                }
-                Err(ClientError::Refused(_) | ClientError::NotRunning) => {}
-                Err(error) => return Err(error.into()),
-            }
         }
-        Ok(None)
+        let state = brachio_runtime::paths::state_directory().ok();
+        saved_screen_in(state.as_deref(), &runtime_client::own_endpoints(), key).await
     }
 
     /// Attach to the terminal for `key`, starting it when it does not exist. When the shell
@@ -225,7 +208,7 @@ impl RuntimeTerminals {
         // A launch adopted just now is new to the window, which has seen none of its output.
         let attached = existing.is_some() && !adopted;
         if existing.is_none() {
-            show_last_screen(&client, &key, &channel).await;
+            show_last_screen(self, &key, &channel).await;
         }
         let reply = match existing {
             Some(reply) => reply,
@@ -494,21 +477,33 @@ impl RuntimeTerminals {
     }
 }
 
-/// Drops the saved screens of a deleted task from the current runtime and every older one that is
-/// still up. A runtime that is not running or predates the action has none to drop, and a failure
-/// here never undoes the delete.
+/// Drops the saved screens of a deleted task from this installation's runtime generations.
+/// A failure here never undoes the task deletion.
 pub async fn forget_task_screens(task_id: &str) {
-    if !runtime_client::enabled() {
-        return;
-    }
-    let mut clients = vec![Client::new(&runtime_client::endpoint())];
-    clients.extend(runtime_client::older_clients().await);
-    for client in clients {
-        let action = Action::ForgetTask {
-            prefix: format!("{task_id}:"),
-        };
-        match client.call(action).await {
-            Ok(_) | Err(ClientError::NotRunning) => {}
+    let state = brachio_runtime::paths::state_directory().ok();
+    forget_task_screens_in(state.as_deref(), &runtime_client::own_endpoints(), task_id).await;
+}
+
+async fn forget_task_screens_in(state: Option<&Path>, endpoints: &[String], task_id: &str) {
+    let prefix = format!("{task_id}:");
+    for endpoint in endpoints {
+        let client = Client::new(endpoint);
+        match forget_runtime_screens(&client, &prefix).await {
+            Ok(()) => {}
+            Err(ClientError::NotRunning) => {
+                if let Some(state) = state {
+                    let result = async {
+                        if let Some(journal) = OfflineJournal::open(state, endpoint).await? {
+                            journal.forget_task(task_id)?;
+                        }
+                        Ok::<(), std::io::Error>(())
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        tracing::warn!(%error, %endpoint, "could not forget the retired runtime's saved screens");
+                    }
+                }
+            }
             Err(ClientError::Refused(reason)) => {
                 tracing::debug!(%reason, "runtime kept the deleted task's saved screens");
             }
@@ -517,6 +512,32 @@ pub async fn forget_task_screens(task_id: &str) {
             }
         }
     }
+}
+
+async fn forget_runtime_screens(client: &Client, prefix: &str) -> Result<(), ClientError> {
+    match client
+        .call(Action::ForgetTask {
+            prefix: prefix.to_owned(),
+        })
+        .await
+    {
+        Ok(_) => return Ok(()),
+        // The oldest runtimes that wrote journals can only forget one saved screen at a time.
+        Err(ClientError::Refused(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let ResponseResult::Lost { lost } = client.call(Action::Lost).await?.result else {
+        return Err(ClientError::Unexpected(
+            "runtime did not return its saved screens".to_owned(),
+        ));
+    };
+    for record in lost
+        .into_iter()
+        .filter(|record| record.key.starts_with(prefix))
+    {
+        client.call(Action::Forget { key: record.key }).await?;
+    }
+    Ok(())
 }
 
 /// The terminal keys a task can have, as the UI and `terminal_authorization` name them.
@@ -708,18 +729,87 @@ fn remove_pending_launch(record: &PendingLaunch) -> Result<()> {
     Ok(())
 }
 
+async fn saved_screen_in(
+    state: Option<&Path>,
+    endpoints: &[String],
+    key: &str,
+) -> Result<Option<SavedScreen>> {
+    let mut live_record = None;
+    let mut dead_endpoints = Vec::new();
+    for endpoint in endpoints {
+        let client = Client::new(endpoint);
+        match client
+            .call(Action::Inspect {
+                key: key.to_owned(),
+            })
+            .await
+        {
+            Ok(Reply {
+                result: ResponseResult::Success { session, .. },
+                ..
+            }) if !session.exited => {
+                return Ok(None);
+            }
+            Ok(_) | Err(ClientError::Refused(_)) => {}
+            Err(ClientError::NotRunning) => {
+                dead_endpoints.push(endpoint);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        match client
+            .call(Action::Recover {
+                key: key.to_owned(),
+            })
+            .await
+        {
+            Ok(reply) => {
+                if live_record.is_none() {
+                    live_record = saved_screen_from(reply.result);
+                }
+            }
+            Err(ClientError::NotRunning) => dead_endpoints.push(endpoint),
+            Err(ClientError::Refused(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if live_record.is_some() {
+        return Ok(live_record);
+    }
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    let mut newest = None;
+    for endpoint in dead_endpoints {
+        let Some(journal) = OfflineJournal::open(state, endpoint).await? else {
+            continue;
+        };
+        if let Some(record) = journal.recover(key) {
+            if newest.as_ref().is_none_or(
+                |saved: &brachio_runtime::offline_journal::SavedRecord| {
+                    saved.saved_at_ms < record.saved_at_ms
+                },
+            ) {
+                newest = Some(record);
+            }
+        }
+    }
+    Ok(newest.map(|record| SavedScreen {
+        ansi: record.ansi,
+        rows: record.rows,
+        cols: record.cols,
+        exited: record.exited,
+        exit_code: record.exit_code,
+    }))
+}
+
 /// Show what a shell that is gone last displayed, so a restart does not look like a blank slate.
-async fn show_last_screen(client: &Client, key: &str, channel: &Channel<InvokeResponseBody>) {
-    let recovered = client
-        .call(Action::Recover {
-            key: key.to_owned(),
-        })
-        .await;
-    if let Ok(Reply {
-        result: ResponseResult::Recovered { screen, .. },
-        ..
-    }) = recovered
-    {
+async fn show_last_screen(
+    terminals: &RuntimeTerminals,
+    key: &str,
+    channel: &Channel<InvokeResponseBody>,
+) {
+    if let Ok(Some(screen)) = terminals.saved_screen(key).await {
         send(channel, InvokeResponseBody::Raw(screen.ansi.into_bytes()));
         send_message(channel, &ChannelMessage::Restored { restored: true });
     }
@@ -1099,6 +1189,78 @@ mod tests {
     };
 
     use super::{saved_screen_from, skipped_output, task_terminal_keys, SavedScreen};
+
+    fn journal_screen(
+        state: &std::path::Path,
+        endpoint: &str,
+        key: &str,
+        ansi: &str,
+        at: u64,
+    ) -> std::path::PathBuf {
+        use brachio_runtime::paths::{journal_directory, journal_stem};
+
+        let directory = journal_directory(state, endpoint);
+        std::fs::create_dir_all(&directory).expect("create test journal folder");
+        let path = directory.join(format!("{}.json", journal_stem(key)));
+        let record = serde_json::json!({
+            "key": key, "ansi": ansi, "rows": 24, "cols": 80, "exited": true,
+            "exit_code": 3, "saved_at_ms": at
+        });
+        std::fs::write(&path, record.to_string()).expect("write saved screen");
+        path
+    }
+
+    #[tokio::test]
+    async fn a_retired_generation_keeps_its_screens_until_task_deletion() {
+        let folder = tempfile::tempdir().expect("temporary state folder");
+        let state = folder.path();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let prefix = &id[..12];
+        let previous = format!("bs-{prefix}-g7");
+        let older = format!("bs-{prefix}-g6");
+        let unrelated = format!("other-{prefix}-g7");
+        let endpoints = [format!("bs-{prefix}-g8"), previous.clone(), older.clone()];
+        let screen = journal_screen(state, &previous, "task:agent", "recent screen", 10);
+        let old = journal_screen(state, &older, "task:agent", "old screen", 5);
+        let closed_tab = journal_screen(state, &older, "task:shell-closed", "old tab", 5);
+        let other_task = journal_screen(state, &previous, "task2:agent", "other task", 5);
+        let other_install = journal_screen(state, &unrelated, "task:agent", "unrelated", 20);
+        let saved = super::saved_screen_in(Some(state), &endpoints, "task:agent")
+            .await
+            .expect("read retired generation")
+            .expect("saved screen");
+        assert_eq!(saved.ansi, "recent screen");
+        assert_eq!(saved.exit_code, Some(3));
+
+        super::forget_task_screens_in(Some(state), &endpoints, "task").await;
+        assert!(!screen.exists());
+        assert!(!old.exists());
+        assert!(!closed_tab.exists());
+        assert!(other_task.exists());
+        assert!(other_install.exists());
+        assert!(
+            super::saved_screen_in(Some(state), &endpoints, "task:agent")
+                .await
+                .expect("read after cleanup")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_runtime_owner_blocks_offline_journal_access() {
+        let folder = tempfile::tempdir().expect("temporary state folder");
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let endpoint = format!("bs-{}-g7", &id[..12]);
+        let record = journal_screen(folder.path(), &endpoint, "task:agent", "saved", 10);
+        let listener = brachio_runtime::transport::listen(&endpoint).expect("endpoint owner");
+
+        assert!(super::OfflineJournal::open(folder.path(), &endpoint)
+            .await
+            .expect("check endpoint ownership")
+            .is_none());
+        assert!(record.exists());
+        drop(listener);
+    }
 
     fn page_reply(truncated: bool) -> Reply {
         Reply {

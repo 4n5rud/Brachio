@@ -29,6 +29,33 @@ pub fn state_directory() -> io::Result<PathBuf> {
     Ok(base.join("runtime"))
 }
 
+/// The journal belonging to one runtime endpoint.
+#[must_use]
+pub fn journal_directory(state: &Path, endpoint: &str) -> PathBuf {
+    let safe: String = endpoint
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    state.join("journals").join(safe)
+}
+
+/// Keep letters, digits, `-` and `_`; escape every other byte for a safe, unique file name.
+#[must_use]
+pub fn journal_stem(key: &str) -> String {
+    key.bytes()
+        .map(|byte| match byte {
+            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'_' => char::from(byte).to_string(),
+            _ => format!("%{byte:02x}"),
+        })
+        .collect()
+}
+
 /// Creates `directory`, and the state folder above it, readable by this user alone where the
 /// platform has file modes. On Windows the folder sits under the user's profile, which other
 /// accounts cannot read.
