@@ -10,6 +10,8 @@ export interface SubagentWorktree {
 }
 
 const POLL_MS = 15_000;
+/** The most tasks the backend looks up in one call (`MAX_SUBAGENT_TASKS` in `src-tauri/src/worktree_import.rs`). */
+export const BATCH = 64;
 const NONE: readonly SubagentWorktree[] = [];
 
 const [found, setFound] = createSignal<ReadonlyMap<string, readonly SubagentWorktree[]>>(new Map());
@@ -66,11 +68,21 @@ export function watchSubagentWorktrees(ids: () => readonly string[]): { refresh:
     }
     reading = true;
     try {
-      const wanted = ids();
-      const next = wanted.length === 0
-        ? {}
-        : await invoke<Record<string, SubagentWorktree[]>>("task_subagent_worktrees", { ids: wanted });
-      if (!stopped) setFound((previous) => keepUnchanged(previous, next));
+      const wanted = [...ids()];
+      const next: Record<string, SubagentWorktree[]> = {};
+      let stale = false;
+      for (let start = 0; start < wanted.length && !stopped; start += BATCH) {
+        const batch = wanted.slice(start, start + BATCH);
+        Object.assign(next, await invoke<Record<string, SubagentWorktree[]>>("task_subagent_worktrees", { ids: batch }));
+        // The list of tasks changed during the lookup: the answer may name deleted tasks or miss new ones.
+        const now = ids();
+        if (now.length !== wanted.length || now.some((id, index) => id !== wanted[index])) {
+          stale = true;
+          break;
+        }
+      }
+      if (stale) again = true;
+      else if (!stopped) setFound((previous) => keepUnchanged(previous, next));
     } catch {
       // The rows are a convenience; when git cannot list the worktrees the last answer stays.
     } finally {
