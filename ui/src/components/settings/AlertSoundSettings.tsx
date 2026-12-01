@@ -25,7 +25,10 @@ function AlertSoundRows(props: { kind: AlertSoundKind }) {
     }
     picker.value = "";
   };
-  const test = useAsyncAction(() => previewAlertSound(props.kind), { minMs: 1000 });
+  const test = useAsyncAction(async () => {
+    const played = await previewAlertSound(props.kind);
+    setProblem(played ? "" : t("sound.fileUnplayable"));
+  }, { minMs: 1000 });
   return (
     <>
       <Toggle checked={setting().on} label={t(props.kind === "ask" ? "sound.ask" : "sound.finished")}
