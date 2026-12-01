@@ -289,6 +289,67 @@ fn untracked_contents_over_the_scan_limit_block_delete_confirmation() {
 }
 
 #[test]
+fn ignored_folders_over_the_scan_limit_do_not_block_delete_confirmation() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    fs::write(
+        repo.path().join(".gitignore"),
+        "node_modules/\ntarget/\n.env.local\n",
+    )
+    .expect("write ignore");
+    run(&git, &["add", ".gitignore"]);
+    run(&git, &["commit", "-q", "-m", "ignore build output"]);
+    let tree = trees.path().join("big");
+    let branch = "brachio/big";
+    add(&git, branch, &tree);
+    fs::create_dir(tree.join("node_modules")).expect("create ignored folder");
+    for number in 0..20_001 {
+        fs::write(tree.join(format!("node_modules/f{number}")), "").expect("write ignored file");
+    }
+    fs::create_dir(tree.join("target")).expect("create ignored folder");
+    fs::File::create(tree.join("target/huge"))
+        .expect("create large ignored output")
+        .set_len(257 * 1024 * 1024)
+        .expect("resize output");
+    fs::write(tree.join(".env.local"), "SECRET=1\n").expect("write ignored secret");
+    let fingerprint = || {
+        brachio_git::unsaved_work(&git, &tree, branch)
+            .expect("preview must succeed")
+            .fingerprint
+    };
+
+    let first = fingerprint();
+    assert_eq!(first, fingerprint());
+    // A small ignored file beside the oversized folders is still checked.
+    fs::write(tree.join(".env.local"), "SECRET=2\n").expect("edit ignored secret");
+    assert_ne!(first, fingerprint());
+    // An untracked file that git does not ignore still changes the fingerprint.
+    let before = fingerprint();
+    fs::write(tree.join("note.txt"), "new\n").expect("write untracked");
+    assert_ne!(before, fingerprint());
+
+    brachio_git::discard_worktree(&git, &tree, branch).expect("discard");
+}
+
+#[test]
+fn many_untracked_files_that_are_not_ignored_still_block_delete_confirmation() {
+    let repo = temp_dir();
+    let trees = temp_dir();
+    let git = init_repo(repo.path());
+    let tree = trees.path().join("many");
+    let branch = "brachio/many";
+    add(&git, branch, &tree);
+    fs::create_dir(tree.join("out")).expect("create folder");
+    for number in 0..20_001 {
+        fs::write(tree.join(format!("out/f{number}")), "").expect("write untracked file");
+    }
+
+    let error = brachio_git::unsaved_work(&git, &tree, branch).expect_err("scan must be bounded");
+    assert!(error.to_string().contains("exceed the scan limits"));
+}
+
+#[test]
 fn a_worktree_folder_that_was_already_deleted_does_not_block_cleanup() {
     let repo = temp_dir();
     let trees = temp_dir();
