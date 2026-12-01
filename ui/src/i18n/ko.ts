@@ -361,6 +361,7 @@ export const ko: Messages = {
   "markdown.loadingLinks": "링크 불러오는 중…",
   "markdown.linkReadFailed": "백링크를 읽을 수 없습니다.",
   "markdown.noBacklinks": "색인된 노트에 백링크가 없습니다.",
+  "markdown.backlinksPartial": "노트 {count}개를 검사하지 못해 이 목록이 전부가 아닐 수 있습니다.",
   "markdown.newNote": "새 노트",
   "markdown.preview": "미리보기",
   "markdown.outline": "목차",

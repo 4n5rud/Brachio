@@ -65,11 +65,30 @@ function noteLinksTo(text: string, from: string, target: string, find: (title: s
   });
 }
 
-export async function noteBacklinks(taskId: string, target: string): Promise<string[]> {
+const NOTE_BATCH = 128;
+
+interface NoteSources {
+  sources: { path: string; text: string }[];
+  scanned: number;
+  skippedTooLarge: number;
+  skippedUnreadable: number;
+  deferred: string[];
+}
+
+/** Notes that link to `target`, plus how many candidates could not be checked (so "none" is only trusted when skipped is 0). */
+export async function noteBacklinks(taskId: string, target: string): Promise<{ paths: string[]; skipped: number }> {
   const paths = (await listTaskFiles(taskId)).filter(isMarkdown);
-  const sources = await invoke<{ path: string; text: string }[]>("task_note_sources", {
-    id: taskId, paths: paths.filter((path) => path !== target).slice(0, 128),
-  });
   const find = indexedNames(paths);
-  return sources.filter(({ path, text }) => noteLinksTo(text, path, target, find)).map(({ path }) => path);
+  const queue = paths.filter((path) => path !== target);
+  const found: string[] = [];
+  let skipped = 0;
+  while (queue.length) {
+    const batch = queue.splice(0, NOTE_BATCH);
+    const result = await invoke<NoteSources>("task_note_sources", { id: taskId, paths: batch });
+    for (const { path, text } of result.sources) if (noteLinksTo(text, path, target, find)) found.push(path);
+    skipped += result.skippedTooLarge + result.skippedUnreadable;
+    if (result.deferred.length === batch.length && result.scanned === 0) skipped += result.deferred.length;
+    else queue.unshift(...result.deferred);
+  }
+  return { paths: found, skipped };
 }
