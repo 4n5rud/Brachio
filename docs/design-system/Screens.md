@@ -43,7 +43,7 @@ The smallest window is 1000 × 600.
 | StatesSidebar | every task status, hover, selected, focus, long and Korean titles, lead and workers, unread mail, all PR chips, empty, collapsed and folder projects |
 | StatesChrome | title bar on macOS and Windows, badge counts, tooltips, status bar loading and unreadable resource use |
 | StatesTerminal | tabs, every terminal notice (restore, reattach, resume, Codex conversation choice, lost connection, exited, could not start, prompt held back, setup copy failed), unknown launch in two steps, original prompt, file drop, background tabs |
-| StatesApproval | tool requests, sending, long command, setup commands, QA run, answered in the terminal, focus |
+| StatesApproval | child task request, sending, long request, setup commands, QA run, closed without an answer, focus |
 | StatesChanges | loading, empty, file states, staged and untracked, conflicts, cut diff, merge check (idle, checking, clean, conflicts, local only), PR feedback, commit, agent drafts, push and create PR, done, failed |
 | StatesDiff | unified, selected line, line comment, agent prompt not ready, draft check before paste |
 | StatesFilesQA | file list, no match, too many, previews; QA never run, waiting, not allowed, passed, failed, unverified, timed out, too much output, could not start |
@@ -85,8 +85,6 @@ Whole windows, 1440 × 900, one moment each: menus, tooltips, drags, dialogs, pa
 | ScreenCloseShell | Close a shell tab that still runs a program (Status: Planned) |
 | ScreenManyTabs | Seven tabs: a tab beyond the six kept on screen (Status: Planned) |
 | ScreenOtherTabWaiting | Another tab waits for approval while you read this one |
-| ScreenApprovalEdit | Approval bar: a file edit shows the whole change |
-| ScreenApprovalSending | Approval bar: sending the answer |
 | ScreenChildCreated | After allowing a child task: the worker appears under its lead |
 | ScreenUnknownLaunchConfirm | Unknown launch, step 2: the second click is asked in place |
 | ScreenFileDrop | Drag files over the terminal |

@@ -16,7 +16,7 @@ A published advisory for one of Brachio's dependencies does not need a private r
 
 - Brachio runs on your own machine with your own agent accounts. Agents and the shells you open run with your user's permissions. They can read and change anything your user can, including files outside the task's worktree.
 - A Git worktree separates files between tasks. It is not a sandbox: it does not limit processes, network access, ports, databases or other files on your machine.
-- Approvals in the app cover the actions Brachio gates itself (supported Claude Code permission requests, setup commands, QA runs and new child tasks). They do not restrict what an agent does inside its own terminal.
+- Approvals in the app cover the actions Brachio gates itself (setup commands, QA runs and new child tasks). Agents ask for tool permission in their own terminal; the app does not answer for them and does not restrict what an agent does there.
 - Run agents only on projects you trust.
 
 ## Sensitive data
@@ -32,11 +32,11 @@ The terminal runtime listens only on a local endpoint that your user can open (a
 
 ## Hook socket and saved screens
 
-Agents ask the app for approvals and exchange messages through a second local endpoint, the hook socket. It has the same owner-only protection as the runtime endpoint, and it also asks every connection for a token.
+Agents exchange messages and ask for new child tasks through a second local endpoint, the hook socket. It has the same owner-only protection as the runtime endpoint, and it also asks every connection for a token.
 
 - Each time the app starts it makes a new random token and writes it to a file in your private state folder (`brachio/runtime/hook-tokens` on Linux, `Library/Application Support/Brachio/runtime/hook-tokens` on macOS, `%LOCALAPPDATA%\Brachio\runtime\hook-tokens` on Windows). On macOS and Linux the folders are mode 0700.
 - The `brachio` helper reads that file for every connection and sends the token first. The token is not kept in an agent's environment, so an agent that started before an app update or restart uses the new token on its next call, with no restart.
-- A connection without the right token is closed without an answer. The helper then leaves the question to the agent's own terminal prompt, so a failed check never approves anything. An agent that still runs an older `brachio` helper copy falls back to terminal prompts until it is restarted.
+- A connection without the right token is closed without an answer, so a failed check never approves anything. An agent that still runs an older `brachio` helper copy gets no answer until it is restarted.
 - What this protects: processes that can reach the socket but cannot read your private state folder, stale or foreign clients, and clients of a previous app launch. What it does not protect: any process running as your user can read the token file, just as it can read your files and attach to your terminals. Treat it as one more layer on top of the owner-only endpoint, not as a sandbox.
 - If the token file cannot be written, the app logs a warning and the socket keeps working without the token check, as before.
 

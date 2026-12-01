@@ -5,8 +5,6 @@ export interface AgentEntry {
   name: string;
   /** Where the agent's status comes from. */
   status: "hooks" | "osc7501" | "none";
-  /** Whether the app answers the agent's permission questions; otherwise the user answers in its terminal. */
-  approvalRelay: boolean;
   /** Whether a closed conversation can be continued. */
   resume: boolean;
   /**
@@ -19,13 +17,13 @@ export interface AgentEntry {
 }
 
 export const AGENT_CATALOG = {
-  claude: { coreId: "claude_code", name: "Claude Code", status: "hooks", approvalRelay: true, resume: true, steer: "enter", icon: "claude" },
-  codex: { coreId: "codex", name: "Codex", status: "osc7501", approvalRelay: false, resume: true, steer: "enter", icon: "codex" },
-  grok: { coreId: "grok", name: "Grok", status: "osc7501", approvalRelay: false, resume: false, steer: null, icon: null },
-  gemini: { coreId: "gemini", name: "Gemini", status: "none", approvalRelay: false, resume: false, steer: null, icon: "gemini" },
-  opencode: { coreId: "opencode", name: "OpenCode", status: "none", approvalRelay: false, resume: false, steer: null, icon: "opencode" },
-  cursor: { coreId: "cursor", name: "Cursor", status: "none", approvalRelay: false, resume: false, steer: null, icon: "cursor" },
-  copilot: { coreId: "copilot", name: "Copilot", status: "none", approvalRelay: false, resume: false, steer: null, icon: "copilot" },
+  claude: { coreId: "claude_code", name: "Claude Code", status: "hooks", resume: true, steer: "enter", icon: "claude" },
+  codex: { coreId: "codex", name: "Codex", status: "osc7501", resume: true, steer: "enter", icon: "codex" },
+  grok: { coreId: "grok", name: "Grok", status: "osc7501", resume: false, steer: null, icon: null },
+  gemini: { coreId: "gemini", name: "Gemini", status: "none", resume: false, steer: null, icon: "gemini" },
+  opencode: { coreId: "opencode", name: "OpenCode", status: "none", resume: false, steer: null, icon: "opencode" },
+  cursor: { coreId: "cursor", name: "Cursor", status: "none", resume: false, steer: null, icon: "cursor" },
+  copilot: { coreId: "copilot", name: "Copilot", status: "none", resume: false, steer: null, icon: "copilot" },
 } as const satisfies Record<string, AgentEntry>;
 
 /** The short agent names the window uses. */

@@ -10,7 +10,6 @@ import { DialogsStates } from "./dialogs-states";
 import { FilesQaStates } from "./files-qa-states";
 import { SettingsStates } from "./settings-states";
 import { ApprovalBar } from "../components/ApprovalBar";
-import { AlwaysAllowList } from "../components/TaskAlwaysAllow";
 import { PlanGraph } from "../components/PlanGraph";
 import type { ChildView } from "../lib/orchestration";
 import { BoardTile } from "../components/BoardTile";
@@ -106,9 +105,8 @@ const STATES: readonly AgentState[] = [
   { state: "working" }, { state: "blocked", reason: "permission" }, { state: "idle" },
   { state: "error" }, { state: "exited", code: 101 }, { state: "exited", code: 0 }, { state: "unknown" },
 ];
-const REQUEST = "tool     Bash\ncommand  cargo test -p brachio-auth\ncwd      ~/code/brachio.worktrees/rate-limit-7f2a\nreason   Run the auth crate tests after adding the limiter";
-const EDIT_REQUEST = "tool     Edit\nfile     crates/brachio-auth/src/login.rs\nchange   - let user = find_user(&body.email)?;\n         + if !limiter.allow(ip) {\n         +     return Err(TooMany::retry_after(60));\n         + }";
-const LONG_REQUEST = Array.from({ length: 14 }, (_, line) => `edit     crates/auth/src/limiter/window_${line}.rs`).join("\n");
+const REQUEST = "Create task\n{\n  \"title\": \"Write docs\",\n  \"agent\": \"Codex\",\n  \"base\": null,\n  \"after\": [],\n  \"prompt\": \"Document the rate limiter API\"\n}";
+const LONG_REQUEST = `Create task\n${JSON.stringify({ title: "Split the limiter", agent: "Claude Code", base: null, after: [], prompt: Array.from({ length: 14 }, (_, line) => `Move window_${line}.rs into crates/auth/src/limiter.`).join("\n") }, null, 2)}`;
 const TITLE_BAR = { repo: "brachio", view: "tasks" as const, onView: () => {}, needsYou: 2, onActivity: () => {}, onQuickOpen: () => {},
   sidebarOpen: true, inspectorOpen: true, onToggleSidebar: () => {}, onToggleInspector: () => {} };
 
@@ -543,9 +541,7 @@ function Catalog() {
 
       <Section title="ApprovalBar">
         <div class="catalog-stack" style={{ width: "100%" }}>
-          <div class="catalog-frame"><ApprovalBar review={REQUEST} agent="Claude Code" onAllow={() => {}} onAllowAlways={() => {}} onDeny={() => {}} /></div>
-          <div class="catalog-frame"><ApprovalBar review="Bash: gh pr merge 483 --merge" alwaysPrefix="gh pr merge" agent="Claude Code" onAllow={() => {}} onAllowAlways={() => {}} onDeny={() => {}} /></div>
-          <div class="catalog-frame"><ApprovalBar review={EDIT_REQUEST} agent="Claude Code" onAllow={() => {}} onDeny={() => {}} /></div>
+          <div class="catalog-frame"><ApprovalBar review={REQUEST} agent="Claude Code" onAllow={() => {}} onDeny={() => {}} /></div>
           <div class="catalog-frame"><ApprovalBar review={REQUEST} agent="Claude Code" sending onAllow={() => {}} onDeny={() => {}} /></div>
           <div class="catalog-frame">
             <ApprovalBar title={t("setup.title")} agent="brachio.toml" body={t("setup.body")}
@@ -566,13 +562,6 @@ function Catalog() {
           <div class="catalog-frame">
             <Notice tone="info" lead={t("approval.closedElsewhere")}
               actions={<Button size="sm">{t("approval.dismiss")}</Button>}>{t("approval.closedElsewhereNote")}</Notice>
-          </div>
-          <div class="catalog-frame">
-            <AlwaysAllowList onRevoke={() => {}} rules={[
-              { id: 1, tool: "Bash", kind: "prefix", target: "gh pr merge" },
-              { id: 2, tool: "Bash", kind: "exact", target: "for i in 1 2 3 4 5 6; do m=$(gh pr view 494 --json mergeable --jq .mergeable); [ \"$m\" != \"UNKNOWN\" ] && break; sleep 8; done" },
-              { id: 3, tool: "Edit", kind: "exact", target: "crates/brachio-auth/src/login.rs" },
-            ]} />
           </div>
           <div class="catalog-frame"><ApprovalBar review={LONG_REQUEST} agent="Claude Code" onAllow={() => {}} onDeny={() => {}} /></div>
           <div class="catalog-frame">

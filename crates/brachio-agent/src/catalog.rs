@@ -37,9 +37,6 @@ pub struct AgentSpec {
     pub chooses_session_id: bool,
     /// Where the agent's status comes from.
     pub status: StatusChannel,
-    /// Whether the app answers the agent's permission questions. Without it the user approves
-    /// in the agent's own terminal.
-    pub approval_relay: bool,
     /// The icon the window draws for it.
     pub brand_icon: &'static str,
     /// Whether the first prompt can be passed as the one positional argument. When it cannot, the
@@ -54,7 +51,6 @@ pub const CLAUDE_CODE: AgentSpec = AgentSpec {
     resume: ResumeSupport::Flag("--resume"),
     chooses_session_id: true,
     status: StatusChannel::Hooks,
-    approval_relay: true,
     brand_icon: "claude",
     prompt_argument: true,
 };
@@ -66,7 +62,6 @@ pub const CODEX: AgentSpec = AgentSpec {
     resume: ResumeSupport::Subcommand("resume"),
     chooses_session_id: false,
     status: StatusChannel::Osc7501,
-    approval_relay: false,
     brand_icon: "codex",
     prompt_argument: true,
 };
@@ -78,7 +73,6 @@ pub const GROK: AgentSpec = AgentSpec {
     resume: ResumeSupport::None,
     chooses_session_id: false,
     status: StatusChannel::Osc7501,
-    approval_relay: false,
     brand_icon: "grok",
     prompt_argument: true,
 };
@@ -90,7 +84,6 @@ pub const GEMINI: AgentSpec = AgentSpec {
     resume: ResumeSupport::None,
     chooses_session_id: false,
     status: StatusChannel::None,
-    approval_relay: false,
     brand_icon: "gemini",
     prompt_argument: true,
 };
@@ -102,7 +95,6 @@ pub const OPENCODE: AgentSpec = AgentSpec {
     resume: ResumeSupport::None,
     chooses_session_id: false,
     status: StatusChannel::None,
-    approval_relay: false,
     brand_icon: "opencode",
     prompt_argument: false,
 };
@@ -114,7 +106,6 @@ pub const CURSOR: AgentSpec = AgentSpec {
     resume: ResumeSupport::None,
     chooses_session_id: false,
     status: StatusChannel::None,
-    approval_relay: false,
     brand_icon: "cursor",
     prompt_argument: true,
 };
@@ -126,7 +117,6 @@ pub const COPILOT: AgentSpec = AgentSpec {
     resume: ResumeSupport::None,
     chooses_session_id: false,
     status: StatusChannel::None,
-    approval_relay: false,
     brand_icon: "copilot",
     prompt_argument: false,
 };

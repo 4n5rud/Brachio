@@ -143,7 +143,7 @@ describe("handoff review", () => {
 });
 
 describe("approval re-fetch after the listener was lost", () => {
-  const question: ApprovalQuestion = { id: 5, key: "t1:agent", review: "Bash", kind: "tool", canAlwaysAllow: true };
+  const question: ApprovalQuestion = { id: 5, key: "t1:agent", review: "Create task", kind: "create_task" };
 
   it("shows a question asked while the window had no listener", async () => {
     host.handle("pending_approvals", () => [question]);

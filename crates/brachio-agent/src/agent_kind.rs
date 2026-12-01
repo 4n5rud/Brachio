@@ -242,15 +242,6 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_relays_approvals_into_the_app() {
-        let relaying: Vec<_> = AgentKind::ALL
-            .into_iter()
-            .filter(|kind| kind.spec().approval_relay)
-            .collect();
-        assert_eq!(relaying, [AgentKind::ClaudeCode]);
-    }
-
-    #[test]
     fn grok_reports_by_osc_7501_and_cannot_resume() {
         let grok = AgentKind::Grok.spec();
         assert_eq!(grok.status, crate::catalog::StatusChannel::Osc7501);

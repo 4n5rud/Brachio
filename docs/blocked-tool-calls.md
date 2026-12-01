@@ -2,7 +2,7 @@
 
 Status: implemented for Claude Code tasks.
 
-Brachio adds a `PreToolUse` hook to the Claude Code sessions it starts. The hook refuses a short, fixed set of tool calls that read or change the files where credentials live. It is a guard against clear mistakes, not a sandbox, and it does not replace the approval bar: every call it does not refuse goes through the usual permission flow unchanged.
+Brachio adds a `PreToolUse` hook to the Claude Code sessions it starts. The hook refuses a short, fixed set of tool calls that read or change the files where credentials live. It is a guard against clear mistakes, not a sandbox, and it does not replace the agent's own permission prompt: every call it does not refuse goes through the agent's usual permission flow in its terminal, unchanged.
 
 The list below is the same as the one in `crates/brachio-agent/src/dangerous.rs`. Change both together.
 
@@ -34,7 +34,7 @@ Relative paths are not resolved, and project files such as `.env` are not on the
 ## What the agent and the user see
 
 - The agent gets the tool call refused with a reason that names what it touched and tells it to ask the user.
-- The user sees no approval bar. The task's Activity history shows a line "blocked credential access" with the tool and the reason, under the label used for calls refused by project rules.
+- The user is not asked. The task's Activity history shows a line "blocked credential access" with the tool and the reason, under the label used for calls refused by project rules.
 
 ## Failure behavior
 

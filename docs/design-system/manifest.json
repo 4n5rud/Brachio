@@ -159,16 +159,6 @@
       "page": true
     },
     {
-      "name": "ScreenApprovalEdit",
-      "group": "Interactions",
-      "page": true
-    },
-    {
-      "name": "ScreenApprovalSending",
-      "group": "Interactions",
-      "page": true
-    },
-    {
       "name": "ScreenArchiveConfirm",
       "group": "Interactions",
       "page": true

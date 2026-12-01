@@ -1,8 +1,12 @@
-//! Receives permission questions from agents' hooks and hands the user's answers back.
+//! Serves the requests that agents' hooks and helper commands send the app, and asks the user
+//! the questions some of them need: creating a task, or running QA.
 //!
-//! A question stays open for as long as the hook's connection does. When the connection ends
-//! first, because the user answered in the terminal or the hook gave up, the question is closed
-//! and a late click is ignored.
+//! A tool permission question is not one of them: agents ask those in their own terminal. A
+//! permission question from an older `brachio` helper gets no answer, so the agent asks in its
+//! terminal as usual.
+//!
+//! A question stays open for as long as the asking connection does. When the connection ends
+//! first, because the agent stopped waiting, the question is closed and a late click is ignored.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,8 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use brachio_agent::PolicyDecision;
-use brachio_runtime::approval::{ApprovalRequest, Decision};
+use brachio_runtime::approval::Decision;
 use brachio_runtime::hook_token;
 use brachio_runtime::mailbox::{self, MailRequest, MailResponse};
 use brachio_runtime::wire::{read_message, write_message, MAX_MESSAGE, MAX_RESPONSE};
@@ -22,28 +25,11 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 
-use crate::always_allow::{self, AlwaysAllow, Candidate, Rule};
 use crate::child_task_request::{ChildRequest, ChildTasks};
 
-/// How long a hook may take to send its question once connected.
+/// How long a client may take to send its request once connected.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const REVIEW_PROMPT_CHARS: usize = 2000;
-
-/// The tool and its main input, for the Activity history.
-fn policy_summary(tool: &str, input: &Value) -> String {
-    let target = [
-        "command",
-        "file_path",
-        "path",
-        "notebook_path",
-        "url",
-        "pattern",
-    ]
-    .iter()
-    .find_map(|field| input.get(field)?.as_str())
-    .unwrap_or("");
-    format!("{tool}: {target}")
-}
 
 /// True when the client sends back an acknowledgement of exactly `ids` in time.
 ///
@@ -66,11 +52,10 @@ async fn acknowledged(reader: &mut BufReader<Stream>, ids: &[String]) -> bool {
     acked == expected
 }
 
-/// Who raised a question. Only a tool request can be remembered with "always allow".
+/// What the user is asked to allow.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionKind {
-    Tool,
     QaRun,
     CreateTask,
 }
@@ -80,29 +65,13 @@ pub enum QuestionKind {
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     pub kind: QuestionKind,
-    /// "Always allow in this task" is offered for this question.
-    pub can_always_allow: bool,
-    /// The leading words "always allow" could cover instead of the exact command, such as
-    /// `gh pr merge`; `None` when only the exact request can be remembered.
-    pub always_prefix: Option<String>,
     /// Identifies the question in [`Approvals::answer`].
     pub id: u64,
-    /// The terminal the agent runs in, such as `<task id>:agent`.
+    /// The terminal the question belongs to, such as `<task id>:agent`.
     pub key: String,
-    /// The complete tool name and arguments, ready to display as text.
+    /// What would happen, ready to display as text.
     pub review: String,
-    /// Why the project's permission rules were not used for this question, when they were not.
-    pub policy_note: Option<String>,
 }
-
-/// What the project's `[permissions]` say about a request, or why they cannot be used.
-pub enum PolicyAnswer {
-    Decided(PolicyDecision),
-    /// The rules could not be read; the user is asked, and told why.
-    Unusable(String),
-}
-
-type PolicyLookup = Box<dyn Fn(&str, &str, &Value) -> PolicyAnswer + Send + Sync>;
 
 /// What the interface needs to hear about.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,12 +80,9 @@ pub enum Notice {
     Asked(Question),
     /// A question is over, answered or not, and its bar should go away.
     Closed(u64),
-    /// The hook hung up before the user answered in the app, sent before `Closed`. The user
-    /// answered in the terminal, or the agent stopped waiting: the hook cannot say which.
+    /// The client hung up before the user answered in the app, sent before `Closed`.
     HungUp(u64),
-    /// A remembered rule allowed a request without asking.
-    AutoAllowed { key: String, summary: String },
-    /// The project's `[permissions]` answered a request without asking.
+    /// A hook refused a tool call on its own, for the task's Activity history.
     PolicyDecided {
         key: String,
         summary: String,
@@ -128,7 +94,6 @@ pub enum Notice {
 struct Pending {
     question: Question,
     sender: oneshot::Sender<Decision>,
-    remember: Option<Candidate>,
 }
 
 type Delivered = Box<dyn Fn(&[String]) + Send + Sync>;
@@ -136,7 +101,6 @@ type Delivered = Box<dyn Fn(&[String]) + Send + Sync>;
 /// The open questions, and who to tell about changes.
 pub struct Approvals {
     pending: Mutex<HashMap<u64, Pending>>,
-    always: AlwaysAllow,
     next: AtomicU64,
     knows: Box<dyn Fn(&str) -> bool + Send + Sync>,
     notify: Box<dyn Fn(Notice) + Send + Sync>,
@@ -145,12 +109,11 @@ pub struct Approvals {
     children: Box<dyn ChildTasks>,
     /// When set, a connection must open with this token or it is dropped unanswered.
     token: OnceLock<String>,
-    policy: OnceLock<PolicyLookup>,
 }
 
 impl Approvals {
-    /// `knows` says whether a terminal key belongs to a task of this app; questions from any
-    /// other key are dropped. `notify` is called for every change.
+    /// `knows` says whether a terminal key belongs to an agent task of this app; a blocked tool
+    /// call from any other key is not recorded. `notify` is called for every change.
     #[cfg(test)]
     pub fn new(
         knows: impl Fn(&str) -> bool + Send + Sync + 'static,
@@ -168,7 +131,7 @@ impl Approvals {
 
     /// Like [`Approvals::new`], and `mail` answers the message requests that arrive on the same
     /// socket. `children` checks and carries out requests to create tasks, which wait for the
-    /// user like a permission question.
+    /// user's answer in the app.
     #[cfg(test)]
     pub fn with_mail(
         knows: impl Fn(&str) -> bool + Send + Sync + 'static,
@@ -194,14 +157,12 @@ impl Approvals {
         Arc::new(Self {
             delivered: Box::new(delivered),
             pending: Mutex::default(),
-            always: AlwaysAllow::default(),
             next: AtomicU64::new(1),
             knows: Box::new(knows),
             notify: Box::new(notify),
             mail: Arc::new(mail),
             children: Box::new(children),
             token: OnceLock::new(),
-            policy: OnceLock::new(),
         })
     }
 
@@ -211,66 +172,10 @@ impl Approvals {
         let _ = self.token.set(token);
     }
 
-    /// Sets how a project's `[permissions]` are found for a terminal key. Without it every
-    /// request is asked. Only the first call has an effect.
-    pub fn set_policy(
-        &self,
-        lookup: impl Fn(&str, &str, &Value) -> PolicyAnswer + Send + Sync + 'static,
-    ) {
-        let _ = self.policy.set(Box::new(lookup));
-    }
-
-    /// Passes the user's choice to the waiting hook. `false` when the question is already over.
+    /// Passes the user's choice to the waiting request. `false` when the question is already over.
     pub fn answer(&self, id: u64, decision: Decision) -> bool {
         let sender = self.pending.lock().ok().and_then(|mut map| map.remove(&id));
         sender.is_some_and(|pending| pending.sender.send(decision).is_ok())
-    }
-
-    /// Allows an open tool request and remembers it for its task. `false` when the question is
-    /// already over or cannot be remembered, in which case nothing is answered.
-    pub fn answer_always(&self, id: u64) -> bool {
-        self.answer_always_as(id, false)
-    }
-
-    /// Like [`Self::answer_always`], but remembers the command's leading words instead of the
-    /// exact command. `false`, with nothing answered, when the request has no prefix to offer.
-    pub fn answer_always_prefix(&self, id: u64) -> bool {
-        self.answer_always_as(id, true)
-    }
-
-    fn answer_always_as(&self, id: u64, prefix: bool) -> bool {
-        let Ok(mut map) = self.pending.lock() else {
-            return false;
-        };
-        if map.get(&id).is_none_or(|pending| {
-            pending
-                .remember
-                .as_ref()
-                .is_none_or(|candidate| prefix && candidate.prefix_label().is_none())
-        }) {
-            return false;
-        }
-        let Some(pending) = map.remove(&id) else {
-            return false;
-        };
-        drop(map);
-        if let Some(candidate) = &pending.remember {
-            let task = always_allow::task_of(&pending.question.key);
-            if prefix {
-                self.always.add_prefix(task, candidate);
-            } else {
-                self.always.add(task, candidate);
-            }
-        }
-        pending.sender.send(Decision::Allow).is_ok()
-    }
-
-    pub fn always_rules(&self, task_id: &str) -> Vec<Rule> {
-        self.always.list(task_id)
-    }
-
-    pub fn revoke_always(&self, task_id: &str, rule_id: u64) -> bool {
-        self.always.revoke(task_id, rule_id)
     }
 
     /// The questions still waiting, oldest first, for an interface that missed their `Asked`
@@ -292,9 +197,7 @@ impl Approvals {
     /// Shows the user a question raised by the app itself and blocks until they answer. Call it
     /// off the async runtime. `None` when the question could not be shown.
     pub fn ask_blocking(&self, key: String, review: String) -> Option<Decision> {
-        let (id, receiver) = self
-            .open(key, review, QuestionKind::QaRun, None, None)
-            .ok()?;
+        let (id, receiver) = self.open(key, review, QuestionKind::QaRun).ok()?;
         let decision = receiver.blocking_recv().ok();
         if let Ok(mut map) = self.pending.lock() {
             map.remove(&id);
@@ -308,42 +211,36 @@ impl Approvals {
         key: String,
         review: String,
         kind: QuestionKind,
-        remember: Option<Candidate>,
-        policy_note: Option<String>,
     ) -> Result<(u64, oneshot::Receiver<Decision>)> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         let question = Question {
             kind,
-            can_always_allow: remember.is_some(),
-            always_prefix: remember.as_ref().and_then(Candidate::prefix_label),
             id,
             key,
             review,
-            policy_note,
         };
         self.pending
             .lock()
-            .map_err(|_| anyhow!("approval list lock poisoned"))?
+            .map_err(|_| anyhow!("question list lock poisoned"))?
             .insert(
                 id,
                 Pending {
                     question: question.clone(),
                     sender,
-                    remember,
                 },
             );
         (self.notify)(Notice::Asked(question));
         Ok((id, receiver))
     }
 
-    /// Serves hooks until the listener fails.
+    /// Serves hooks and helper commands until the listener fails.
     pub async fn serve(self: Arc<Self>, listener: Listener) {
         while let Ok(stream) = listener.accept().await {
             let approvals = Arc::clone(&self);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = approvals.handle(stream).await {
-                    tracing::debug!(%error, "permission question ended");
+                    tracing::debug!(%error, "hook request ended");
                 }
             });
         }
@@ -361,155 +258,87 @@ impl Approvals {
         }
         let message = tokio::time::timeout(READ_TIMEOUT, read_message(&mut reader, MAX_MESSAGE))
             .await??
-            .ok_or_else(|| anyhow!("connection closed before a question"))?;
+            .ok_or_else(|| anyhow!("connection closed before a request"))?;
         let value: Value = serde_json::from_slice(&message)?;
-        if mailbox::is_mail(&value) {
-            let request: MailRequest = serde_json::from_value(value)?;
-            let consuming = matches!(request, MailRequest::Check { peek: false, .. });
-            let response = match request {
-                MailRequest::CreateTask {
+        if !mailbox::is_mail(&value) {
+            // An older helper's permission question. Closing without an answer leaves it to the
+            // agent's own terminal prompt.
+            return Err(anyhow!("not a request this app answers"));
+        }
+        let request: MailRequest = serde_json::from_value(value)?;
+        let consuming = matches!(request, MailRequest::Check { peek: false, .. });
+        let response = match request {
+            MailRequest::CreateTask {
+                key,
+                title,
+                prompt,
+                agent,
+                base,
+                after,
+            } => {
+                let request = ChildRequest {
                     key,
                     title,
                     prompt,
                     agent,
                     base,
                     after,
-                } => {
-                    let request = ChildRequest {
-                        key,
-                        title,
-                        prompt,
-                        agent,
-                        base,
-                        after,
-                    };
-                    self.create_task(&mut reader, request).await
-                }
-                MailRequest::WaitTasks {
-                    key,
-                    all,
-                    timeout_secs,
-                } => {
-                    let timeout =
-                        Duration::from_secs(timeout_secs.clamp(1, mailbox::MAX_WAIT_SECS));
-                    let poll = || {
-                        (self.mail)(MailRequest::WaitTasks {
-                            key: key.clone(),
-                            all,
-                            timeout_secs,
-                        })
-                    };
-                    let waiting = crate::mailbox::wait_for_reports(
-                        poll,
+                };
+                self.create_task(&mut reader, request).await
+            }
+            MailRequest::WaitTasks {
+                key,
+                all,
+                timeout_secs,
+            } => {
+                let timeout = Duration::from_secs(timeout_secs.clamp(1, mailbox::MAX_WAIT_SECS));
+                let poll = || {
+                    (self.mail)(MailRequest::WaitTasks {
+                        key: key.clone(),
                         all,
-                        timeout,
-                        crate::mailbox::WAIT_INTERVAL,
-                    );
-                    tokio::select! {
-                        response = waiting => response,
-                        // The agent was interrupted and its command closed the connection.
-                        _ = reader.fill_buf() => return Ok(()),
-                    }
-                }
-                MailRequest::ToolBlocked { key, tool, reason } => {
-                    // Already refused by the hook; this only leaves a record in Activity.
-                    if (self.knows)(&key) {
-                        (self.notify)(Notice::PolicyDecided {
-                            summary: format!("{tool}: {reason}"),
-                            key,
-                            allowed: false,
-                            rule: "blocked credential access".to_owned(),
-                        });
-                    }
-                    MailResponse::ToolBlocked
-                }
-                other => {
-                    // Mail handling takes the database lock and may run Git.
-                    let mail = Arc::clone(&self.mail);
-                    tauri::async_runtime::spawn_blocking(move || mail(other))
-                        .await
-                        .unwrap_or_else(|error| MailResponse::Error {
-                            message: format!("The request could not be handled: {error}"),
-                        })
-                }
-            };
-            write_message(reader.get_mut(), &response, MAX_RESPONSE).await?;
-            if let (true, MailResponse::Messages { messages, .. }) = (consuming, &response) {
-                let ids: Vec<String> = messages.iter().map(|message| message.id.clone()).collect();
-                if !ids.is_empty() && acknowledged(&mut reader, &ids).await {
-                    (self.delivered)(&ids);
+                        timeout_secs,
+                    })
+                };
+                let waiting = crate::mailbox::wait_for_reports(
+                    poll,
+                    all,
+                    timeout,
+                    crate::mailbox::WAIT_INTERVAL,
+                );
+                tokio::select! {
+                    response = waiting => response,
+                    // The agent was interrupted and its command closed the connection.
+                    _ = reader.fill_buf() => return Ok(()),
                 }
             }
-            return Ok(());
-        }
-        let request: ApprovalRequest = serde_json::from_value(value)?;
-        if !(self.knows)(&request.key) {
-            return Ok(());
-        }
-        let Some(review) = request.review() else {
-            return Ok(());
-        };
-        let input = serde_json::from_str::<Value>(&request.review_input).ok();
-        let mut policy_note = None;
-        if let (Some(lookup), Some(input)) = (self.policy.get(), &input) {
-            match lookup(&request.key, &request.tool_name, input) {
-                PolicyAnswer::Decided(PolicyDecision::Allow { rule }) => {
+            MailRequest::ToolBlocked { key, tool, reason } => {
+                // Already refused by the hook; this only leaves a record in Activity.
+                if (self.knows)(&key) {
                     (self.notify)(Notice::PolicyDecided {
-                        key: request.key.clone(),
-                        summary: policy_summary(&request.tool_name, input),
-                        allowed: true,
-                        rule,
-                    });
-                    write_message(reader.get_mut(), &Decision::Allow, MAX_RESPONSE).await?;
-                    return Ok(());
-                }
-                PolicyAnswer::Decided(PolicyDecision::Deny { rule }) => {
-                    (self.notify)(Notice::PolicyDecided {
-                        key: request.key.clone(),
-                        summary: policy_summary(&request.tool_name, input),
+                        summary: format!("{tool}: {reason}"),
+                        key,
                         allowed: false,
-                        rule: rule.clone(),
+                        rule: "blocked credential access".to_owned(),
                     });
-                    let denied = Decision::Deny {
-                        message: format!(
-                            "Refused by this project's brachio.toml [permissions] ({rule})."
-                        ),
-                    };
-                    write_message(reader.get_mut(), &denied, MAX_RESPONSE).await?;
-                    return Ok(());
                 }
-                PolicyAnswer::Decided(PolicyDecision::Ask) => {}
-                PolicyAnswer::Unusable(note) => policy_note = Some(note),
+                MailResponse::ToolBlocked
             }
-        }
-        let candidate = input
-            .as_ref()
-            .and_then(|input| always_allow::candidate(&request.tool_name, input));
-        if let Some(candidate) = &candidate {
-            if self
-                .always
-                .allows(always_allow::task_of(&request.key), candidate)
-            {
-                (self.notify)(Notice::AutoAllowed {
-                    key: request.key,
-                    summary: format!("{}: {}", candidate.tool, candidate.target),
-                });
-                write_message(reader.get_mut(), &Decision::Allow, MAX_RESPONSE).await?;
-                return Ok(());
+            other => {
+                // Mail handling takes the database lock and may run Git.
+                let mail = Arc::clone(&self.mail);
+                tauri::async_runtime::spawn_blocking(move || mail(other))
+                    .await
+                    .unwrap_or_else(|error| MailResponse::Error {
+                        message: format!("The request could not be handled: {error}"),
+                    })
             }
-        }
-        let asked = self
-            .ask_user(
-                &mut reader,
-                request.key,
-                review,
-                QuestionKind::Tool,
-                candidate,
-                policy_note,
-            )
-            .await?;
-        if let Some(decision) = asked {
-            write_message(reader.get_mut(), &decision, MAX_RESPONSE).await?;
+        };
+        write_message(reader.get_mut(), &response, MAX_RESPONSE).await?;
+        if let (true, MailResponse::Messages { messages, .. }) = (consuming, &response) {
+            let ids: Vec<String> = messages.iter().map(|message| message.id.clone()).collect();
+            if !ids.is_empty() && acknowledged(&mut reader, &ids).await {
+                (self.delivered)(&ids);
+            }
         }
         Ok(())
     }
@@ -521,14 +350,12 @@ impl Approvals {
         key: String,
         review: String,
         kind: QuestionKind,
-        remember: Option<Candidate>,
-        policy_note: Option<String>,
     ) -> Result<Option<Decision>> {
-        let (id, receiver) = self.open(key, review, kind, remember, policy_note)?;
+        let (id, receiver) = self.open(key, review, kind)?;
         let mut hung_up = false;
         let outcome = tokio::select! {
             decision = receiver => decision.ok(),
-            // The hook closed its end: answered in the terminal, or it gave up waiting.
+            // The client closed its end: the agent stopped waiting.
             _ = reader.fill_buf() => {
                 hung_up = true;
                 None
@@ -569,7 +396,7 @@ impl Approvals {
         );
         let key = request.key.clone();
         match self
-            .ask_user(reader, key, review, QuestionKind::CreateTask, None, None)
+            .ask_user(reader, key, review, QuestionKind::CreateTask)
             .await
         {
             Ok(Some(Decision::Allow)) => {}
@@ -605,7 +432,7 @@ impl ChildTasks for NoChildTasks {
     }
 }
 
-/// Why in-app approval is off for this run, when it is.
+/// Why the app cannot take requests from agents' hooks for this run, when it cannot.
 pub struct ApprovalOff(pub Option<String>);
 
 #[tauri::command]
@@ -617,39 +444,6 @@ pub fn approval_unavailable(off: tauri::State<'_, ApprovalOff>) -> Option<String
 #[tauri::command]
 pub fn pending_approvals(approvals: tauri::State<'_, Arc<Approvals>>) -> Vec<Question> {
     approvals.pending_questions()
-}
-
-/// Allows an open tool request and remembers it for the task until the app closes.
-#[tauri::command]
-pub fn approval_answer_always(
-    approvals: tauri::State<'_, Arc<Approvals>>,
-    id: u64,
-    prefix: Option<bool>,
-) -> bool {
-    if prefix == Some(true) {
-        approvals.answer_always_prefix(id)
-    } else {
-        approvals.answer_always(id)
-    }
-}
-
-/// The remembered answers of a task, for its Inspector.
-#[tauri::command]
-pub fn always_allow_list(
-    approvals: tauri::State<'_, Arc<Approvals>>,
-    task_id: String,
-) -> Vec<Rule> {
-    approvals.always_rules(&task_id)
-}
-
-/// Forgets one remembered answer, so the request is asked again.
-#[tauri::command]
-pub fn always_allow_revoke(
-    approvals: tauri::State<'_, Arc<Approvals>>,
-    task_id: String,
-    rule_id: u64,
-) -> bool {
-    approvals.revoke_always(&task_id, rule_id)
 }
 
 /// The user's choice for an open question. Nothing else can answer one.
@@ -670,23 +464,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use brachio_runtime::approval::{self, ApprovalRequest, Decision};
+    use brachio_runtime::approval::Decision;
     use brachio_runtime::transport;
-    use brachio_runtime::wire::{write_message, MAX_MESSAGE};
+    use brachio_runtime::wire::{read_message, write_message, MAX_MESSAGE, MAX_RESPONSE};
     use serde_json::json;
 
     use super::{Approvals, BufReader, Notice, Stream};
     use crate::child_task_request::{ChildRequest, ChildTask, ChildTasks, CreateFuture};
-
-    fn request(key: &str) -> ApprovalRequest {
-        ApprovalRequest {
-            key: key.to_owned(),
-            session_id: "s".to_owned(),
-            tool_name: "Bash".to_owned(),
-            review_input: r#"{"command":"pnpm add zod"}"#.to_owned(),
-            tool_use_id: "t".to_owned(),
-        }
-    }
 
     fn start(known: &'static str) -> (String, Arc<Approvals>, Arc<Mutex<Vec<Notice>>>) {
         let name = format!(
@@ -723,247 +507,43 @@ mod tests {
         }
     }
 
+    /// The message an older `brachio hook permission-request` sends.
+    fn legacy_permission_question() -> serde_json::Value {
+        json!({
+            "key": "task1:agent",
+            "session_id": "s",
+            "tool_name": "Bash",
+            "review_input": "{\"command\":\"pnpm add zod\"}",
+            "tool_use_id": "t"
+        })
+    }
+
     #[test]
-    fn a_question_the_interface_missed_can_be_listed_and_answered_until_it_closes() {
+    fn an_older_helpers_permission_question_gets_no_answer_and_opens_nothing() {
         tauri::async_runtime::block_on(async {
             let (name, approvals, notices) = start("task1:agent");
-            let waiting = tokio::spawn({
-                let name = name.clone();
-                async move {
-                    approval::ask(&name, &request("task1:agent"), Duration::from_secs(10)).await
-                }
-            });
-            let id = first_question(&notices).await;
-            let listed = approvals.pending_questions();
-            assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].id, id);
-            assert_eq!(listed[0].key, "task1:agent");
-            assert!(approvals.answer(id, Decision::Allow));
-            assert_eq!(waiting.await.expect("hook task"), Some(Decision::Allow));
+            let mut stream = transport::connect(&name).await.expect("connect");
+            write_message(&mut stream, &legacy_permission_question(), MAX_MESSAGE)
+                .await
+                .expect("send question");
+            let mut reader = BufReader::new(stream);
+            let answer = tokio::time::timeout(
+                Duration::from_secs(5),
+                read_message(&mut reader, MAX_RESPONSE),
+            )
+            .await
+            .expect("the app closes the connection at once");
+            assert!(
+                !matches!(answer, Ok(Some(_))),
+                "the app answered: {answer:?}"
+            );
+            assert!(notices.lock().expect("lock").is_empty());
             assert!(approvals.pending_questions().is_empty());
         });
     }
 
     #[test]
-    fn a_connection_without_the_token_is_dropped_and_one_with_it_is_asked() {
-        tauri::async_runtime::block_on(async {
-            let (name, approvals, notices) = start("task1:agent");
-            approvals.require_token("secret".to_owned());
-            let refused =
-                approval::ask(&name, &request("task1:agent"), Duration::from_secs(3)).await;
-            assert_eq!(refused, None);
-            assert!(notices.lock().expect("lock").is_empty());
-
-            // The app may close the connection before these writes finish.
-            let mut stream = transport::connect(&name).await.expect("connect");
-            let _ =
-                write_message(&mut stream, &json!({ "hook_token": "wrong" }), MAX_MESSAGE).await;
-            let _ = write_message(&mut stream, &request("task1:agent"), MAX_MESSAGE).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert!(notices.lock().expect("lock").is_empty());
-
-            let mut stream = transport::connect(&name).await.expect("connect");
-            write_message(&mut stream, &json!({ "hook_token": "secret" }), MAX_MESSAGE)
-                .await
-                .expect("send hello");
-            write_message(&mut stream, &request("task1:agent"), MAX_MESSAGE)
-                .await
-                .expect("send request");
-            let id = first_question(&notices).await;
-            assert!(approvals.answer(id, Decision::Allow));
-        });
-    }
-
-    #[test]
-    fn a_click_reaches_the_waiting_hook_and_closes_the_question() {
-        tauri::async_runtime::block_on(async {
-            let (name, approvals, notices) = start("task1:agent");
-            let waiting = tokio::spawn({
-                let name = name.clone();
-                async move {
-                    approval::ask(&name, &request("task1:agent"), Duration::from_secs(10)).await
-                }
-            });
-            let id = first_question(&notices).await;
-            assert!(approvals.answer(id, Decision::Allow));
-            assert_eq!(waiting.await.expect("hook task"), Some(Decision::Allow));
-            assert!(notices.lock().expect("lock").contains(&Notice::Closed(id)));
-            assert!(
-                !approvals.answer(id, Decision::Allow),
-                "a second click is ignored"
-            );
-        });
-    }
-
-    #[test]
-    fn a_hook_that_gives_up_closes_the_question_and_a_late_click_is_ignored() {
-        tauri::async_runtime::block_on(async {
-            let (name, approvals, notices) = start("task1:agent");
-            let question = request("task1:agent");
-            let waiting = approval::ask(&name, &question, Duration::from_millis(300));
-            assert_eq!(waiting.await, None);
-            let id = first_question(&notices).await;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !notices.lock().expect("lock").contains(&Notice::Closed(id)) {
-                assert!(Instant::now() < deadline, "question stayed open");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert!(!approvals.answer(id, Decision::Allow));
-        });
-    }
-
-    fn bash(key: &str, command: &str) -> ApprovalRequest {
-        let mut question = request(key);
-        question.review_input = serde_json::json!({ "command": command }).to_string();
-        question
-    }
-
-    fn asked_count(notices: &Arc<Mutex<Vec<Notice>>>) -> usize {
-        notices
-            .lock()
-            .expect("lock")
-            .iter()
-            .filter(|notice| matches!(notice, Notice::Asked(_)))
-            .count()
-    }
-
-    #[test]
-    fn a_project_rule_answers_without_a_question_and_is_logged_while_others_are_asked() {
-        tauri::async_runtime::block_on(async {
-            let (name, approvals, notices) = start("task1:agent");
-            approvals.set_policy(|_, tool, _| match tool {
-                "Read" => super::PolicyAnswer::Decided(brachio_agent::PolicyDecision::Allow {
-                    rule: "allow = \"Read\"".to_owned(),
-                }),
-                "WebFetch" => super::PolicyAnswer::Decided(brachio_agent::PolicyDecision::Deny {
-                    rule: "deny = \"WebFetch\"".to_owned(),
-                }),
-                _ => super::PolicyAnswer::Decided(brachio_agent::PolicyDecision::Ask),
-            });
-            let mut read = request("task1:agent");
-            read.tool_name = "Read".to_owned();
-            read.review_input = r#"{"file_path":"a.txt"}"#.to_owned();
-            let allowed = approval::ask(&name, &read, Duration::from_secs(5)).await;
-            assert_eq!(allowed, Some(Decision::Allow));
-
-            let mut fetch = request("task1:agent");
-            fetch.tool_name = "WebFetch".to_owned();
-            fetch.review_input = r#"{"url":"https://example.com"}"#.to_owned();
-            let refused = approval::ask(&name, &fetch, Duration::from_secs(5)).await;
-            assert!(
-                matches!(refused, Some(Decision::Deny { .. })),
-                "{refused:?}"
-            );
-
-            assert_eq!(asked_count(&notices), 0, "no bar for a decided request");
-            let decided: Vec<bool> = notices
-                .lock()
-                .expect("lock")
-                .iter()
-                .filter_map(|notice| match notice {
-                    Notice::PolicyDecided { allowed, .. } => Some(*allowed),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(decided, vec![true, false]);
-
-            let waiting = tokio::spawn({
-                let name = name.clone();
-                async move {
-                    approval::ask(&name, &request("task1:agent"), Duration::from_secs(5)).await
-                }
-            });
-            let id = first_question(&notices).await;
-            assert!(approvals.answer(id, Decision::Allow));
-            assert_eq!(waiting.await.expect("hook task"), Some(Decision::Allow));
-        });
-    }
-
-    #[test]
-    fn an_always_allowed_command_is_allowed_by_the_app_and_logged_but_others_are_asked() {
-        tauri::async_runtime::block_on(async {
-            let (name, approvals, notices) = start("task1:agent");
-            let first = tokio::spawn({
-                let name = name.clone();
-                async move {
-                    approval::ask(
-                        &name,
-                        &bash("task1:agent", "cargo test"),
-                        Duration::from_secs(10),
-                    )
-                    .await
-                }
-            });
-            let id = first_question(&notices).await;
-            assert!(approvals.answer_always(id));
-            assert_eq!(first.await.expect("hook task"), Some(Decision::Allow));
-
-            let again = approval::ask(
-                &name,
-                &bash("task1:agent", "cargo test"),
-                Duration::from_secs(5),
-            )
-            .await;
-            assert_eq!(again, Some(Decision::Allow));
-            assert_eq!(asked_count(&notices), 1, "the repeat was not asked");
-            assert!(notices
-                .lock()
-                .expect("lock")
-                .contains(&Notice::AutoAllowed {
-                    key: "task1:agent".to_owned(),
-                    summary: "Bash: cargo test".to_owned(),
-                }));
-
-            let other = approval::ask(
-                &name,
-                &bash("task1:agent", "cargo test --all"),
-                Duration::from_millis(300),
-            )
-            .await;
-            assert_eq!(other, None);
-            assert_eq!(asked_count(&notices), 2, "another command is asked");
-        });
-    }
-
-    #[test]
-    fn a_rule_of_one_task_does_not_allow_another_task_and_revoking_asks_again() {
-        tauri::async_runtime::block_on(async {
-            let name = format!(
-                "approvals-{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..10]
-            );
-            let notices = Arc::new(Mutex::new(Vec::new()));
-            let sink = Arc::clone(&notices);
-            let approvals = Approvals::new(
-                |_| true,
-                move |notice| sink.lock().expect("lock").push(notice),
-            );
-            let listener = transport::listen(&name).expect("listen");
-            tauri::async_runtime::spawn(Arc::clone(&approvals).serve(listener));
-            let first = tokio::spawn({
-                let name = name.clone();
-                async move {
-                    approval::ask(&name, &bash("a:agent", "ls"), Duration::from_secs(10)).await
-                }
-            });
-            let id = first_question(&notices).await;
-            assert!(approvals.answer_always(id));
-            first.await.expect("hook task");
-
-            let other_task =
-                approval::ask(&name, &bash("b:agent", "ls"), Duration::from_millis(300)).await;
-            assert_eq!(other_task, None, "task b has no rule");
-            let rules = approvals.always_rules("a");
-            assert_eq!(rules.len(), 1);
-            assert!(approvals.revoke_always("a", rules[0].id));
-            let revoked =
-                approval::ask(&name, &bash("a:agent", "ls"), Duration::from_millis(300)).await;
-            assert_eq!(revoked, None, "a revoked rule asks again");
-        });
-    }
-
-    #[test]
-    fn qa_runs_and_task_creation_can_never_be_remembered() {
+    fn a_qa_run_question_is_listed_until_it_is_answered() {
         let approvals = Approvals::new(|_| true, |_| {});
         let asking = Arc::clone(&approvals);
         let thread =
@@ -971,63 +551,18 @@ mod tests {
         let id = loop {
             if let Some(question) = approvals.pending_questions().first() {
                 assert_eq!(question.kind, super::QuestionKind::QaRun);
-                assert!(!question.can_always_allow);
+                assert_eq!(question.key, "t:agent");
                 break question.id;
             }
             std::thread::yield_now();
         };
-        assert!(!approvals.answer_always(id));
-        assert!(approvals.always_rules("t").is_empty());
         assert!(approvals.answer(id, Decision::Allow));
-        thread.join().expect("join");
-    }
-
-    #[test]
-    fn a_hook_that_hangs_up_is_reported_before_its_question_closes() {
-        tauri::async_runtime::block_on(async {
-            let (name, _approvals, notices) = start("task1:agent");
-            let question = request("task1:agent");
-            let waiting = approval::ask(&name, &question, Duration::from_millis(300));
-            assert_eq!(waiting.await, None);
-            let id = first_question(&notices).await;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !notices.lock().expect("lock").contains(&Notice::Closed(id)) {
-                assert!(Instant::now() < deadline, "question stayed open");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            let seen = notices.lock().expect("lock").clone();
-            let hung = seen.iter().position(|n| *n == Notice::HungUp(id));
-            let closed = seen.iter().position(|n| *n == Notice::Closed(id));
-            assert!(hung.is_some() && hung < closed);
-        });
-    }
-
-    #[test]
-    fn a_question_from_a_terminal_the_app_does_not_know_is_dropped() {
-        tauri::async_runtime::block_on(async {
-            let (name, _approvals, notices) = start("task1:agent");
-            let answer = approval::ask(
-                &name,
-                &request("someone-else:agent"),
-                Duration::from_secs(5),
-            )
-            .await;
-            assert_eq!(answer, None);
-            assert!(notices.lock().expect("lock").is_empty());
-        });
-    }
-
-    #[test]
-    fn unreviewable_input_never_creates_a_pending_approval() {
-        tauri::async_runtime::block_on(async {
-            let (name, approvals, notices) = start("task1:agent");
-            let mut question = request("task1:agent");
-            question.review_input = format!(r#"{{"content":"{}"}}"#, "x".repeat(3_000));
-            let answer = approval::ask(&name, &question, Duration::from_secs(5)).await;
-            assert_eq!(answer, None);
-            assert!(notices.lock().expect("lock").is_empty());
-            assert!(!approvals.answer(1, Decision::Allow));
-        });
+        assert_eq!(thread.join().expect("join"), Some(Decision::Allow));
+        assert!(approvals.pending_questions().is_empty());
+        assert!(
+            !approvals.answer(id, Decision::Allow),
+            "a second click is ignored"
+        );
     }
 
     #[test]
@@ -1464,6 +999,61 @@ mod tests {
                 MailResponse::Error {
                     message: "The user did not allow creating the task.".to_owned()
                 }
+            );
+            assert!(created.lock().expect("lock").is_empty());
+        });
+    }
+
+    #[test]
+    fn a_connection_without_the_token_is_dropped_and_one_with_it_is_asked() {
+        tauri::async_runtime::block_on(async {
+            let (name, approvals, notices, _created) = start_with_children();
+            approvals.require_token("secret".to_owned());
+
+            // The app may close the connection before these writes finish.
+            let mut stream = transport::connect(&name).await.expect("connect");
+            let _ = write_message(&mut stream, &create_request(), MAX_MESSAGE).await;
+            let mut stream = transport::connect(&name).await.expect("connect");
+            let _ =
+                write_message(&mut stream, &json!({ "hook_token": "wrong" }), MAX_MESSAGE).await;
+            let _ = write_message(&mut stream, &create_request(), MAX_MESSAGE).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(notices.lock().expect("lock").is_empty());
+
+            let mut stream = transport::connect(&name).await.expect("connect");
+            write_message(&mut stream, &json!({ "hook_token": "secret" }), MAX_MESSAGE)
+                .await
+                .expect("send hello");
+            write_message(&mut stream, &create_request(), MAX_MESSAGE)
+                .await
+                .expect("send request");
+            let id = first_question(&notices).await;
+            assert!(approvals.answer(id, Decision::Allow));
+        });
+    }
+
+    #[test]
+    fn a_client_that_hangs_up_is_reported_before_its_question_closes() {
+        tauri::async_runtime::block_on(async {
+            let (name, approvals, notices, created) = start_with_children();
+            let mut stream = transport::connect(&name).await.expect("connect");
+            write_message(&mut stream, &create_request(), MAX_MESSAGE)
+                .await
+                .expect("send request");
+            let id = first_question(&notices).await;
+            drop(stream);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !notices.lock().expect("lock").contains(&Notice::Closed(id)) {
+                assert!(Instant::now() < deadline, "question stayed open");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let seen = notices.lock().expect("lock").clone();
+            let hung = seen.iter().position(|n| *n == Notice::HungUp(id));
+            let closed = seen.iter().position(|n| *n == Notice::Closed(id));
+            assert!(hung.is_some() && hung < closed);
+            assert!(
+                !approvals.answer(id, Decision::Allow),
+                "a late click is ignored"
             );
             assert!(created.lock().expect("lock").is_empty());
         });
