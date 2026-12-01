@@ -39,7 +39,7 @@ A lead task splits work into child tasks (`brachio task create`), with dependenc
 Tasks can also message each other. Nothing is merged on its own.
 
 ### Git workflow built in
-Review changed files and diffs, comment on diff lines, stage, commit, push and open pull requests, with pull request and CI status beside the task. Supported Claude Code permission requests, setup commands and QA runs wait in an approval bar for you to decide.
+Review changed files and diffs, comment on diff lines, stage, commit, push and open pull requests, with pull request and CI status beside the task. Setup commands, QA runs and child tasks an agent asks for wait in an approval bar for you to decide. Agents ask for tool permission in their own terminal, as they do outside Brachio.
 
 ### Local and open source
 Brachio runs on your machine under the MIT license. It uses your existing Claude Code or Codex account and never provides or proxies agent accounts. It is a Rust and Tauri app.
@@ -110,15 +110,7 @@ env = { TEAM = "docs" }
 
 To run one prompt with several agents or profiles, use "Duplicate as comparison task..." in a task's menu. Each run gets its own worktree and the tasks are grouped for comparison.
 
-Permission rules answer some of Brachio's own approval questions for the project, so you do not click the same answer every time. They never change an agent's flags or its own settings, and anything not listed is still asked:
-
-```toml
-[permissions]
-allow = ["Read", "Grep", "Glob"]                  # read-only tools only, inside the project folder
-deny = ["WebFetch", "Write:.env", "Edit:infra/"]  # a tool, or a tool and a project path; deny wins
-```
-
-An `Edit` rule also covers `MultiEdit` and `NotebookEdit`; other tool names match only themselves. A rule that decides is recorded in the task's Activity, and Settings shows each project's rules. If the section is not valid, nothing is applied and every request is asked.
+Older versions read a `[permissions]` section here to answer agents' tool requests in the app. Agents now ask in their own terminal, so the section is ignored and can be removed.
 
 ## Current scope and limitations
 
