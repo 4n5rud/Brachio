@@ -145,7 +145,7 @@ impl RuntimeTerminals {
             return Ok(Vec::new());
         };
         let mut clients = vec![current];
-        clients.extend(runtime_client::older_clients().await);
+        clients.extend(runtime_client::checked_older_clients().await?);
         let mut live = Vec::new();
         for key in task_terminal_keys(task_id, extra_tabs) {
             for client in &clients {
@@ -158,7 +158,8 @@ impl RuntimeTerminals {
                         live.push((key.clone(), session.pid));
                         break;
                     }
-                    Ok(_) | Err(ClientError::Refused(_) | ClientError::NotRunning) => {}
+                    Ok(_) | Err(ClientError::NotRunning) => {}
+                    Err(ClientError::Refused(message)) if missing_terminal(&message, &key) => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -568,17 +569,23 @@ async fn locate(current: &Client, key: &str) -> Result<(Client, Option<Reply>), 
     };
     match current.call(inspect()).await {
         Ok(reply) => return Ok((current.clone(), Some(reply))),
-        Err(ClientError::Refused(_)) => {}
+        Err(ClientError::Refused(message)) if missing_terminal(&message, key) => {}
         Err(error) => return Err(error),
     }
-    for old in runtime_client::older_clients().await {
+    for old in runtime_client::checked_older_clients().await? {
         match old.call(inspect()).await {
             Ok(reply) => return Ok((old, Some(reply))),
-            Err(ClientError::Refused(_) | ClientError::NotRunning) => {}
+            Err(ClientError::NotRunning) => {}
+            Err(ClientError::Refused(message)) if missing_terminal(&message, key) => {}
             Err(error) => return Err(error),
         }
     }
     Ok((current.clone(), None))
+}
+
+/// Only the runtime's explicit missing-key response proves this terminal is absent.
+fn missing_terminal(message: &str, key: &str) -> bool {
+    message == format!("no active terminal for {key}")
 }
 
 /// Forgets a recorded launch once the runtime says what became of it.
@@ -1203,7 +1210,25 @@ mod tests {
         LostInfo, OutputPage, Reply, ResponseResult, ScreenSnapshot, SessionInfo,
     };
 
-    use super::{saved_screen_from, skipped_output, task_terminal_keys, SavedScreen};
+    use super::{
+        missing_terminal, saved_screen_from, skipped_output, task_terminal_keys, SavedScreen,
+    };
+
+    #[test]
+    fn only_an_explicit_missing_key_is_safe_to_ignore() {
+        assert!(missing_terminal(
+            "no active terminal for task:agent",
+            "task:agent"
+        ));
+        assert!(!missing_terminal(
+            "Inspect requires protocol 3",
+            "task:agent"
+        ));
+        assert!(!missing_terminal(
+            "no active terminal for another:agent",
+            "task:agent"
+        ));
+    }
 
     fn journal_screen(
         state: &std::path::Path,

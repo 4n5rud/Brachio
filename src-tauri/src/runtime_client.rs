@@ -106,6 +106,42 @@ pub async fn older_clients() -> Vec<Client> {
     running
 }
 
+/// Older runtimes for operations that must not treat an unresponsive owner as absent.
+///
+/// # Errors
+/// Fails if any endpoint cannot be proved absent or reachable.
+pub async fn checked_older_clients() -> Result<Vec<Client>, ClientError> {
+    checked_clients_with(older_endpoints(), |name| async move {
+        let reply = Client::new(&name).call(Action::Hello).await?;
+        match reply.result {
+            brachio_runtime::wire::ResponseResult::Hello { .. } => Ok(()),
+            _ => Err(ClientError::Unexpected(
+                "runtime did not answer Hello".into(),
+            )),
+        }
+    })
+    .await
+}
+
+async fn checked_clients_with<F, Fut>(
+    names: Vec<String>,
+    probe: F,
+) -> Result<Vec<Client>, ClientError>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), ClientError>>,
+{
+    let mut running = Vec::new();
+    for name in names {
+        match probe(name.clone()).await {
+            Ok(()) => running.push(Client::new(&name)),
+            Err(ClientError::NotRunning) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(running)
+}
+
 fn current_user() -> String {
     env::var("USERNAME")
         .or_else(|_| env::var("USER"))
@@ -328,6 +364,56 @@ mod tests {
     use anyhow::Context;
 
     use super::endpoint;
+
+    #[tokio::test]
+    async fn strict_old_runtime_discovery_refuses_unknown_liveness() {
+        use brachio_runtime::client::ClientError;
+        let names = vec!["missing".to_owned(), "stalled".to_owned()];
+        let result = super::checked_clients_with(names, |name| async move {
+            if name == "missing" {
+                Err(ClientError::NotRunning)
+            } else {
+                Err(ClientError::Connection("hello timed out".into()))
+            }
+        })
+        .await;
+        assert!(matches!(result, Err(ClientError::Connection(_))));
+    }
+
+    #[tokio::test]
+    async fn strict_old_runtime_discovery_skips_only_confirmed_absence() {
+        use brachio_runtime::client::ClientError;
+        let names = vec!["missing".to_owned(), "running".to_owned()];
+        let clients = super::checked_clients_with(names, |name| async move {
+            if name == "missing" {
+                Err(ClientError::NotRunning)
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .expect("confirmed state");
+        assert_eq!(clients.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn strict_old_runtime_discovery_propagates_a_broken_hello_connection() {
+        use brachio_runtime::{client::Client, transport, wire::Action};
+        use interprocess::local_socket::traits::tokio::Listener as _;
+
+        let name = format!("br-test-{}", uuid::Uuid::new_v4().simple());
+        let listener = transport::listen(&name).expect("listen");
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.expect("accept");
+            drop(stream);
+        });
+        let result = super::checked_clients_with(vec![name], |endpoint| async move {
+            Client::new(&endpoint).call(Action::Hello).await.map(|_| ())
+        })
+        .await;
+        server.await.expect("server");
+        assert!(result.is_err(), "a broken Hello must not count as absence");
+    }
 
     #[test]
     fn conpty_upgrade_keeps_each_running_version_with_its_own_helpers() -> anyhow::Result<()> {
