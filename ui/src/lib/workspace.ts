@@ -111,6 +111,8 @@ export interface TaskLoss {
   /** Files git ignores, never committed, such as `.env.local`. */
   ignoredEntries: number;
   ignoredExamples: string[];
+  /** Ignored roots whose contents were too large to verify. */
+  unverifiedIgnored: string[];
   /** Identifies the state shown; `deleteTask` must send it back. */
   fingerprint: string;
   runningTerminals: number;

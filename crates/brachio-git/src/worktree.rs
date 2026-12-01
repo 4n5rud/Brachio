@@ -90,10 +90,12 @@ pub struct UnsavedWork {
     pub ignored_entries: u32,
     /// Some of their names, top level only.
     pub ignored_examples: Vec<String>,
-    /// Identifies exactly this state: the facts above, the branch head, the worktree's HEAD,
+    /// Ignored roots whose contents exceeded the scan limits and were not verified.
+    pub unverified_ignored: Vec<String>,
+    /// Identifies the verified state: the facts above, the branch head, the worktree's HEAD,
     /// tracked changes, the index, the names and contents of untracked entries, and the names and (up
     /// to the scan limits) contents of ignored entries.
-    /// A later difference means the user saw stale facts.
+    /// Changes inside `unverified_ignored` may not change this fingerprint.
     pub fingerprint: String,
 }
 
@@ -115,11 +117,12 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
     let mut ignored = IgnoredEntries::default();
     let mut tracked_changes = Fnv1a::new();
     let mut index = Fnv1a::new();
+    let mut unverified_ignored = Vec::new();
     if path.is_dir() {
         let worktree = Git::new(path);
         refuse_unrecorded_content(&worktree)?;
         fingerprint_untracked(&worktree, &mut hash)?;
-        fingerprint_ignored(&worktree, &mut hash)?;
+        unverified_ignored = fingerprint_ignored(&worktree, &mut hash)?;
         stream_records(
             &worktree,
             &["status", "--porcelain", "--untracked-files=normal", "-z"],
@@ -197,6 +200,7 @@ pub fn unsaved_work(git: &Git, path: &Path, branch: &str) -> Result<UnsavedWork,
         unpushed_commits,
         ignored_entries,
         ignored_examples: ignored.examples,
+        unverified_ignored,
         fingerprint: hash.finish(),
     })
 }
@@ -288,11 +292,8 @@ fn fingerprint_untracked(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
     Ok(())
 }
 
-/// Fingerprints the contents of ignored entries one top-level entry at a time. An entry over the
-/// scan limits, such as `node_modules` or `target`, is build output that can be recreated, so only
-/// its name (already part of the fingerprint) and an oversized marker count; the rest still
-/// need a full scan, so a small secret file such as `.env.local` stays protected.
-fn fingerprint_ignored(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
+/// Fingerprints ignored roots within the limits and reports every root whose contents were skipped.
+fn fingerprint_ignored(git: &Git, hash: &mut Fnv1a) -> Result<Vec<String>, GitError> {
     let mut roots = list_entries(
         git,
         &[
@@ -305,6 +306,7 @@ fn fingerprint_ignored(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
         ],
     )?;
     roots.sort_unstable();
+    let mut unverified = Vec::new();
     for root in roots {
         let mut entry = Fnv1a::new();
         if fingerprint_paths(git, vec![root.clone()], &mut entry)? {
@@ -315,9 +317,10 @@ fn fingerprint_ignored(git: &Git, hash: &mut Fnv1a) -> Result<(), GitError> {
                 .map_err(|_| unreadable_entry(&root))?;
             hash.bytes(relative.as_os_str().as_encoded_bytes());
             hash.field("oversized");
+            unverified.push(relative.to_string_lossy().into_owned());
         }
     }
-    Ok(())
+    Ok(unverified)
 }
 
 fn list_entries(git: &Git, args: &[&str]) -> Result<Vec<PathBuf>, GitError> {

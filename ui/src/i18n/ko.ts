@@ -156,6 +156,7 @@ export const ko: Messages = {
   "task.deleteBlockedUnknown": "터미널 실행 여부를 확인하지 못해 삭제할 수 없습니다. 잠시 뒤 다시 시도하세요.",
   "task.deleteBlockedClose": "닫기",
   "task.deleteIgnoredNote": "무시된 항목은 커밋된 적이 없어 삭제하면 되돌릴 수 없습니다.",
+  "task.deleteUnverifiedIgnored": "크기 제한으로 {names} 등 무시된 항목 {count}개의 내용은 확인하지 못했습니다. 미리보기 이후 내부 변경도 감지할 수 없으며, 삭제하면 복구할 수 없습니다.",
   "taskMenu.label": "작업 메뉴",
   "taskMenu.open": "열기",
   "taskMenu.pin": "맨 위에 고정",

@@ -155,6 +155,7 @@ export const en = {
   "task.deleteBlockedUnknown": "Brachio could not check whether this task's terminals are still running, so it cannot be deleted yet. Try again in a moment.",
   "task.deleteBlockedClose": "Close",
   "task.deleteIgnoredNote": "Ignored items were never committed, so deleting loses them for good.",
+  "task.deleteUnverifiedIgnored": "The contents of {count} ignored item(s) were not checked because they are too large, including {names}. Changes inside them after this preview cannot be detected. Deleting removes them permanently.",
   "taskMenu.label": "Task actions",
   "taskMenu.open": "Open",
   "taskMenu.pin": "Pin to top",

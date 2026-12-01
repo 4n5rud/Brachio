@@ -1293,7 +1293,10 @@ export function App() {
         }
       : {
           title: t("task.deleteTitle"),
-          body: t("task.deleteBody").replace("{branch}", () => task.branch),
+          body: t("task.deleteBody").replace("{branch}", () => task.branch) + (loss.unverifiedIgnored.length > 0
+            ? `\n\n${t("task.deleteUnverifiedIgnored").replace("{names}", () => loss.unverifiedIgnored.slice(0, 5).join(", "))
+              .replace("{count}", () => String(loss.unverifiedIgnored.length))}`
+            : ""),
           loss: [
             { label: t("task.lossUncommitted"), count: loss.uncommittedFiles },
             { label: t("task.lossCommits"), count: loss.unpushedCommits },
