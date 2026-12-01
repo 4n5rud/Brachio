@@ -6,14 +6,14 @@ import { StatusGlyph } from "./ui/StatusBadge";
 import "./ApprovalBar.css";
 
 /**
- * The request an agent waits on, docked under its terminal with the whole request in view.
+ * A request Brachio waits on before it goes ahead, docked under the task's terminal with the whole request in view.
  * Enter allows and Escape denies only while keyboard focus is inside the bar; the terminal keeps its own keys.
  */
 export function ApprovalBar(props: {
   review: string;
   /** Product name of the agent that asks. */
   agent?: string;
-  /** The question; defaults to the tool request one. */
+  /** The question; defaults to a general one. */
   title?: string;
   /** Plain sentence above the request, for questions the agent did not ask. */
   body?: string;
@@ -23,10 +23,6 @@ export function ApprovalBar(props: {
   /** The answer is on its way: buttons stay off and Allow shows the working arc. */
   sending?: boolean;
   onAllow?: () => void;
-  /** The leading words that "always allow" can cover instead of the exact request, such as "gh pr merge". */
-  alwaysPrefix?: string;
-  /** `prefix` is true for the leading words, false for the exact request. */
-  onAllowAlways?: (prefix: boolean) => void;
   onDeny?: () => void;
 }) {
   const canAllow = () => !!props.review && !!props.onAllow && !props.sending;
@@ -65,25 +61,6 @@ export function ApprovalBar(props: {
           onClick={allow}>
           {props.allowLabel ?? t("approval.allowOnce")}
         </Button>
-        <Show when={props.onAllowAlways}>
-          <Show when={props.alwaysPrefix} fallback={
-            <Button size="sm" disabled={!!props.sending} onClick={() => props.onAllowAlways?.(false)}>
-              {t("approval.allowAlways")}
-            </Button>
-          }>
-            {(prefix) => (
-              <>
-                <Button size="sm" disabled={!!props.sending} title={t("approval.allowAlwaysPrefixHint").replace("{prefix}", () => prefix())}
-                  onClick={() => props.onAllowAlways?.(true)}>
-                  {t("approval.allowAlwaysPrefix").replace("{prefix}", () => prefix())}
-                </Button>
-                <Button size="sm" disabled={!!props.sending} onClick={() => props.onAllowAlways?.(false)}>
-                  {t("approval.allowAlwaysExact")}
-                </Button>
-              </>
-            )}
-          </Show>
-        </Show>
         <Button variant="ghost" size="sm" kbd="Esc" disabled={!canDeny()} onClick={deny}>
           {props.denyLabel ?? t("approval.deny")}
         </Button>

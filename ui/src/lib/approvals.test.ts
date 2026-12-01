@@ -18,7 +18,7 @@ describe("approval questions", () => {
 });
 
 describe("watchApprovals", () => {
-  const question = (id: number) => ({ id, key: "t:agent", review: "Bash", kind: "tool", canAlwaysAllow: false } as ApprovalQuestion);
+  const question = (id: number) => ({ id, key: "t:agent", review: "Create task", kind: "create_task" } as ApprovalQuestion);
 
   function listeners() {
     const handlers = new Map<string, (event: { payload: unknown }) => void>();

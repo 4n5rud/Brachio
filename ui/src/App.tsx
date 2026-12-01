@@ -5,7 +5,7 @@ import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Board } from "./components/Board";
-import { answerApproval, answerApprovalAlways, approvalUnavailable, isStillPending, partitionHeld, taskIdOf, watchApprovals, type ApprovalQuestion } from "./lib/approvals";
+import { answerApproval, approvalUnavailable, isStillPending, partitionHeld, taskIdOf, watchApprovals, type ApprovalQuestion } from "./lib/approvals";
 import { ConfirmHost, confirmDialog } from "./components/ui/ConfirmDialog";
 import { QuitConfirmHost, askQuit } from "./components/QuitConfirmDialog";
 import { SystemCheckHost, openSystemCheck } from "./components/SystemCheckDialog";
@@ -539,7 +539,7 @@ export function App() {
   // the app restarted, so their agent picks up its last conversation.
   const createdThisRun = new Set<string>();
   const shouldResume = (taskId: string) => !createdThisRun.has(taskId);
-  // Questions that agents' hooks have asked and the user has not answered.
+  // Questions Brachio asked (a QA run, a task an agent wants created) that the user has not answered.
   // Questions whose task or agent tab is not known yet; shown once it is.
   const [heldQuestions, setHeldQuestions] = createSignal<readonly ApprovalQuestion[]>([]);
   const admitQuestion = (question: ApprovalQuestion) => {
@@ -561,20 +561,19 @@ export function App() {
     const { admitted, rest } = untrack(() => partitionHeld(waiting, admitQuestion));
     if (admitted) setHeldQuestions(rest);
   });
-  const answer = async (id: number, allow: boolean, always = false, prefix = false) => {
+  const answer = async (id: number, allow: boolean) => {
     const pending = questions().find((question) => question.id === id);
     if (!pending || !activeAgentKey(taskIdOf(pending.key), pending.key)) return;
     setQuestions((open) => open.filter((question) => question.id !== id));
     try {
-      if (always && pending.canAlwaysAllow) await answerApprovalAlways(id, prefix);
-      else await answerApproval(id, allow);
+      await answerApproval(id, allow);
     } catch (failure) {
       report(failure);
       // Keep the request answerable while the host still waits on it.
       if (await isStillPending(id)) setQuestions((open) => open.some((question) => question.id === id) ? open : [...open, pending]);
     }
   };
-  // Questions the hook dropped before the user answered here: answered in the terminal, or the agent gave up.
+  // Questions dropped before the user answered here, because the agent stopped waiting.
   const hungUp = new Set<number>();
   const [closedElsewhere, setClosedElsewhere] = createSignal<readonly string[]>([]);
   // Setup commands of tasks created in this run, typed into the task's shell once.
@@ -1700,7 +1699,6 @@ export function App() {
               onSecondaryClosed={closeSecondarySession}
               confirmCloseLastTab={confirmCloseLastTab}
               onAnswer={(id, allow) => void answer(id, allow)}
-              onAnswerAlways={(id, prefix) => void answer(id, true, true, prefix)}
               closedElsewhere={closedElsewhere().filter((key) => taskIdOf(key) === task().id)}
               onDismissClosedElsewhere={(key) => setClosedElsewhere((keys) => keys.filter((open) => open !== key))}
               hasSetupInput={hasSetupInput}

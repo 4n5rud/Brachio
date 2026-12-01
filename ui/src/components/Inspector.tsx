@@ -21,7 +21,6 @@ import { TaskPorts } from "./TaskPorts";
 import { TaskProcesses } from "./TaskProcesses";
 import { TaskOrchestration } from "./TaskOrchestration";
 import { TaskActivityList } from "./TaskActivityList";
-import { TaskAlwaysAllow } from "./TaskAlwaysAllow";
 import { TaskOverlaps } from "./TaskOverlaps";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { TaskCommits } from "./TaskCommits";
@@ -203,7 +202,6 @@ export function Inspector(props: {
           </section>
         </Match>
         <Match when={pane() === "activity"}>
-          <Show when={props.task.id} keyed>{(id) => <TaskAlwaysAllow taskId={id} />}</Show>
           <TaskActivityList items={history.latest?.id === props.task.id ? history.latest.items : []} now={props.now}
             taskId={props.task.id} />
         </Match>

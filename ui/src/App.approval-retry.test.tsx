@@ -27,7 +27,7 @@ test("a request restored after a failed answer can be answered again", async () 
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
   });
-  const question = { id: 7, key: "t1:agent", review: "Bash: make", kind: "tool", canAlwaysAllow: false };
+  const question = { id: 7, key: "t1:agent", review: "Create task", kind: "create_task" };
   let answers = 0;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "approval_answer") {
