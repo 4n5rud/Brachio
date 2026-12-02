@@ -53,6 +53,7 @@ export function Combobox(props: ComboboxProps) {
   const optionId = (index: number) => `${id}-${index}`;
   const [open, setOpen] = createSignal(false);
   const [active, setActive] = createSignal(0);
+  const [navigated, setNavigated] = createSignal(false);
   const [box, setBox] = createSignal({ left: 0, top: 0, width: 0 });
   let input!: HTMLInputElement;
   let shell!: HTMLDivElement;
@@ -66,7 +67,10 @@ export function Combobox(props: ComboboxProps) {
     setBox({ left: rect.left, top: rect.bottom + 4, width: rect.width });
     setOpen(true);
   };
-  const close = () => setOpen(false);
+  const close = () => {
+    setOpen(false);
+    setNavigated(false);
+  };
   const pick = (option: ComboboxOption) => {
     props.onValue(option.value);
     props.onPick?.(option);
@@ -84,7 +88,7 @@ export function Combobox(props: ComboboxProps) {
     if (step === 0) {
       if (event.key === "Enter" && shown()) {
         const chosen = props.options[at()];
-        if (chosen && chosen.value !== props.value) {
+        if (chosen && (chosen.value !== props.value || (navigated() && chosen.id !== undefined))) {
           event.preventDefault();
           pick(chosen);
         } else {
@@ -95,6 +99,7 @@ export function Combobox(props: ComboboxProps) {
     }
     if (props.options.length === 0 && !props.footer) return;
     event.preventDefault();
+    setNavigated(true);
     if (!open()) {
       show();
     } else if (step === 1 && at() === props.options.length - 1 && footerRow()) {
@@ -137,6 +142,7 @@ export function Combobox(props: ComboboxProps) {
             onInput={(event) => {
               props.onValue(event.currentTarget.value);
               setActive(0);
+              setNavigated(false);
               show();
             }} />
           <button type="button" class="combobox-chevron" classList={{ open: shown() }} tabIndex={-1}
