@@ -43,6 +43,7 @@ export function ArchiveGrid(props: {
     setMarked(new Set<string>());
   };
   const onRowKey = (event: KeyboardEvent, task: TaskRow, index: number) => {
+    if (event.target !== event.currentTarget) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       focusRow(stepRow(index, shown().length, event.key === "ArrowDown" ? 1 : -1));
