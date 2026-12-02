@@ -20,6 +20,7 @@ function setup() {
   dispose = render(() => <ArchiveGrid archived={tasks} repos={[]} now={0}
     onRestore={restore} onDelete={remove} />, document.body);
   const [first, second] = document.querySelectorAll<HTMLElement>('[role="option"]');
+  if (!first || !second) throw new Error("Expected two archive rows");
   return { tasks, first, second, restore, remove };
 }
 
@@ -34,7 +35,8 @@ test("focused archive controls retain their default keyboard actions", async () 
   first.focus();
   expect(key(first, " ")).toBe(false);
   const [restoreButton, deleteButton] = second.querySelectorAll<HTMLButtonElement>("button");
-  const checkbox = second.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const checkbox = second.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  if (!restoreButton || !deleteButton || !checkbox) throw new Error("Expected archive controls");
 
   for (const control of [deleteButton, restoreButton, checkbox]) {
     control.focus();
@@ -53,7 +55,7 @@ test("focused archive controls retain their default keyboard actions", async () 
   expect(restore).not.toHaveBeenCalled();
   await Promise.resolve();
   restoreButton.click();
-  expect(restore).toHaveBeenCalledExactlyOnceWith(tasks[1].id);
+  expect(restore).toHaveBeenCalledExactlyOnceWith("second");
   checkbox.click();
   expect(second.getAttribute("aria-selected")).toBe("true");
 });
