@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createSignal } from "solid-js";
 import { rememberPrompt } from "./prompt-history";
+import { createLatestRequests } from "./latest-request";
 
 export type CueKind = "prompt" | "shell";
 
@@ -32,19 +33,25 @@ export const closeCueManager = () => setManagerRepo(undefined);
 export const canRunShellCues = (): boolean => shellRunner() !== undefined;
 
 const setFor = (repoId: string, cues: readonly ProjectCue[]) => setCuesByRepo((all) => new Map(all).set(repoId, cues));
+const beginCueLoad = createLatestRequests();
 
 export async function loadCues(repoId: string): Promise<void> {
   if (!("__TAURI_INTERNALS__" in window)) return;
-  setFor(repoId, await invoke<ProjectCue[]>("cue_list", { repoId }));
+  const isLatest = beginCueLoad(repoId);
+  const cues = await invoke<ProjectCue[]>("cue_list", { repoId });
+  if (isLatest()) setFor(repoId, cues);
 }
 
 export async function addCue(repoId: string, kind: CueKind, label: string, body: string): Promise<void> {
   const cue = await invoke<ProjectCue>("cue_add", { repoId, kind, label, body });
-  setFor(repoId, [...cuesOf(repoId), cue]);
+  beginCueLoad(repoId);
+  const cues = cuesOf(repoId);
+  if (!cues.some((item) => item.id === cue.id)) setFor(repoId, [...cues, cue]);
 }
 
 export async function deleteCue(cue: ProjectCue): Promise<void> {
   await invoke("cue_delete", { id: cue.id });
+  beginCueLoad(cue.repoId);
   setFor(cue.repoId, cuesOf(cue.repoId).filter((item) => item.id !== cue.id));
 }
 
