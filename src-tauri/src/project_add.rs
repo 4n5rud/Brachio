@@ -1,12 +1,12 @@
 //! Adding a project that does not exist on this computer yet: clone one from a URL, or start an
 //! empty one. Both end in an ordinary project entry, the same as choosing an existing folder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brachio_git::Git;
 use brachio_process::Ended;
@@ -22,31 +22,52 @@ const CANCELLED: &str = "cancelled";
 const CLONE_TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 const MAX_URL_LEN: usize = 2048;
 const MAX_NAME_LEN: usize = 100;
+const EARLY_CANCEL_LIMIT: usize = 256;
+const EARLY_CANCEL_TTL: Duration = Duration::from_secs(60);
 
-/// Clones that are running, by the id the window gave them, so one can be cancelled.
+/// Clones that are running and cancellations that arrived before registration.
 #[derive(Default)]
-pub struct CloneJobs(Mutex<HashMap<String, Arc<AtomicBool>>>);
+pub struct CloneJobs(Mutex<CloneJobState>);
+
+#[derive(Default)]
+struct CloneJobState {
+    running: HashMap<String, Arc<AtomicBool>>,
+    early: VecDeque<(String, Instant)>,
+}
 
 impl CloneJobs {
     fn begin(&self, id: &str) -> Result<Arc<AtomicBool>, String> {
         let mut jobs = self.0.lock().map_err(|error| error.to_string())?;
-        if jobs.contains_key(id) {
+        jobs.early.retain(|(_, at)| at.elapsed() < EARLY_CANCEL_TTL);
+        if let Some(index) = jobs.early.iter().position(|(job, _)| job == id) {
+            jobs.early.remove(index);
+            return Err(CANCELLED.to_owned());
+        }
+        if jobs.running.contains_key(id) {
             return Err("This clone is already running.".to_owned());
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        jobs.insert(id.to_owned(), Arc::clone(&cancel));
+        jobs.running.insert(id.to_owned(), Arc::clone(&cancel));
         Ok(cancel)
     }
 
     fn finish(&self, id: &str) {
         if let Ok(mut jobs) = self.0.lock() {
-            jobs.remove(id);
+            jobs.running.remove(id);
         }
     }
 
     fn cancel(&self, id: &str) {
-        if let Some(cancel) = self.0.lock().ok().and_then(|jobs| jobs.get(id).cloned()) {
+        let Ok(mut jobs) = self.0.lock() else { return };
+        if let Some(cancel) = jobs.running.get(id) {
             cancel.store(true, Ordering::Release);
+        } else if id.len() <= 128 {
+            jobs.early
+                .retain(|(job, at)| job != id && at.elapsed() < EARLY_CANCEL_TTL);
+            if jobs.early.len() == EARLY_CANCEL_LIMIT {
+                jobs.early.pop_front();
+            }
+            jobs.early.push_back((id.to_owned(), Instant::now()));
         }
     }
 }
@@ -338,7 +359,7 @@ pub async fn project_clone(
     add_project(&database, &target, true)
 }
 
-/// Stops a running clone. Nothing happens when the id is unknown or the clone already ended.
+/// Stops a running clone or remembers cancellation briefly if registration is still pending.
 #[tauri::command]
 pub fn project_clone_cancel(jobs: State<'_, CloneJobs>, job_id: String) {
     jobs.cancel(&job_id);
@@ -522,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_a_clone_job_sets_its_flag_once_and_an_unknown_id_does_nothing() {
+    fn cancelling_a_clone_job_only_sets_its_own_flag() {
         let jobs = CloneJobs::default();
         let flag = jobs.begin("one").expect("starts");
         assert!(jobs.begin("one").is_err());
@@ -532,6 +553,14 @@ mod tests {
         assert!(flag.load(Ordering::Acquire));
         jobs.finish("one");
         assert!(jobs.begin("one").is_ok());
+    }
+
+    #[test]
+    fn cancellation_before_registration_prevents_the_clone_from_starting() {
+        let jobs = CloneJobs::default();
+        jobs.cancel("early");
+        assert_eq!(jobs.begin("early").expect_err("cancelled first"), CANCELLED);
+        assert!(jobs.begin("unrelated").is_ok());
     }
 
     #[test]
