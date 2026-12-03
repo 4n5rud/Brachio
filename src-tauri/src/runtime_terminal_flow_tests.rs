@@ -866,3 +866,71 @@ async fn redraw_from_previous_generation(key: &str, busy: bool) {
     }
     let _ = Client::new(&current).call(Action::Drain).await;
 }
+
+#[tokio::test]
+async fn an_unresponsive_previous_runtime_blocks_deletion_and_replacement() {
+    use interprocess::local_socket::tokio::prelude::*;
+
+    let mut world = World::start().await;
+    world.kill_runtime();
+    std::env::remove_var("BRACHIO_RUNTIME_ENDPOINT");
+    // Isolate the entire set of generation names, including when USERPROFILE takes precedence.
+    world
+        .restore
+        .push(("USERPROFILE", std::env::var_os("USERPROFILE")));
+    std::env::set_var("USERPROFILE", world.folder.path());
+    let endpoints = crate::runtime_client::own_endpoints();
+    world.endpoint.clone_from(&endpoints[0]);
+    world.executable = built_runtime_executable();
+    std::env::set_var("BRACHIO_RUNTIME_EXECUTABLE", &world.executable);
+    world.start_runtime().await;
+
+    let previous =
+        brachio_runtime::transport::listen(&endpoints[1]).expect("own previous endpoint");
+    let hung = tokio::spawn(async move {
+        let mut connections = Vec::new();
+        while let Ok(stream) = previous.accept().await {
+            // Keep every probe connected without answering Hello.
+            connections.push(stream);
+        }
+    });
+    let terminals = RuntimeTerminals::default();
+    crate::workspace::folder_task_deletion_tests::assert_unknown_runtime_blocks_task_deletion(
+        &terminals,
+    )
+    .await;
+
+    let key = "t1:agent";
+    let window = Window::default();
+    let launch_polled = std::cell::Cell::new(false);
+    let open = terminals
+        .open(
+            key.to_owned(),
+            async {
+                launch_polled.set(true);
+                Ok(world.launch())
+            },
+            window.channel(),
+            true,
+        )
+        .await;
+    assert!(open.is_err());
+    assert!(
+        !launch_polled.get(),
+        "replacement launch must not be prepared"
+    );
+    assert!(world.pid_of(key).await.is_none());
+
+    hung.abort();
+    assert!(hung
+        .await
+        .expect_err("hung listener cancelled")
+        .is_cancelled());
+    let (id, attached) = open_new(&terminals, &world, key, &window).await;
+    assert!(!attached);
+    terminals
+        .stop(id)
+        .await
+        .expect("attachment")
+        .expect("stop replacement");
+}

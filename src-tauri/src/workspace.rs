@@ -1098,9 +1098,18 @@ pub async fn task_delete_preview(
     in_app: State<'_, Terminals>,
     id: String,
 ) -> Result<TaskLoss, String> {
-    let (task, repo) = archived_task(&database, &id)?;
+    delete_preview(&database, &terminals, &in_app, &id).await
+}
+
+async fn delete_preview(
+    database: &Database,
+    terminals: &RuntimeTerminals,
+    in_app: &Terminals,
+    id: &str,
+) -> Result<TaskLoss, String> {
+    let (task, repo) = archived_task(database, id)?;
     let (running_terminals, terminals_unknown) =
-        match live_task_terminals(&database, &terminals, &in_app, &id).await {
+        match live_task_terminals(database, terminals, in_app, id).await {
             Ok(keys) => (keys.len(), false),
             Err(error) => {
                 tracing::warn!(%error, "could not check the task's terminals");
@@ -2175,7 +2184,7 @@ mod github_output_tests {
 }
 
 #[cfg(test)]
-mod folder_task_deletion_tests {
+pub(crate) mod folder_task_deletion_tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
@@ -2204,6 +2213,24 @@ mod folder_task_deletion_tests {
             )
             .expect("insert task");
         Database(Mutex::new(connection))
+    }
+
+    pub(crate) async fn assert_unknown_runtime_blocks_task_deletion(runtime: &RuntimeTerminals) {
+        let database = folder_task_database();
+        let locks = TaskWorktreeLocks::default();
+        let in_app = Terminals(Arc::new(SessionManager::default()), SessionKeys::default());
+        let preview = super::delete_preview(&database, runtime, &in_app, "t1")
+            .await
+            .expect("preview preserves the unknown state");
+        assert!(preview.terminals_unknown);
+        let refusal = delete_task(&database, &locks, runtime, &in_app, "t1", "")
+            .await
+            .expect_err("cannot delete when terminal status is unknown");
+        assert_eq!(
+            refusal,
+            "could not verify that the task's terminals are stopped"
+        );
+        assert!(TaskRecord::get(&database.lock().expect("lock"), "t1").is_ok());
     }
 
     fn long_running() -> SpawnSpec {
@@ -2389,6 +2416,7 @@ mod git_task_deletion_tests {
 
     #[test]
     fn a_removal_git_refuses_keeps_the_restore_points() {
+        let _runtime_off = crate::runtime_client::RuntimeOff::hold();
         let root = tempfile::tempdir().expect("temp dir");
         let repo_path = root.path().join("repo");
         let locks = TaskWorktreeLocks::default();
@@ -2418,6 +2446,7 @@ mod git_task_deletion_tests {
 
     #[test]
     fn work_added_after_the_preview_refuses_deletion_and_a_fresh_preview_deletes() {
+        let _runtime_off = crate::runtime_client::RuntimeOff::hold();
         let root = tempfile::tempdir().expect("temp dir");
         let repo_path = root.path().join("repo");
         let locks = TaskWorktreeLocks::default();
