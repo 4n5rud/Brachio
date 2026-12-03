@@ -12,6 +12,10 @@ export interface Rect {
   height: number;
 }
 
+interface MonitorRect extends Rect {
+  scaleFactor: number;
+}
+
 export interface WindowState extends Rect {
   maximized: boolean;
 }
@@ -24,14 +28,14 @@ const overlap = (a: Rect, b: Rect): number => {
 
 /**
  * Where the window may open: on the monitor it overlapped most (the first one when its monitor
- * is gone), no larger than that monitor, no smaller than the minimum, fully on screen.
+ * is gone), fully inside that monitor and at least the logical window minimum when it fits.
  */
-export function clampToMonitors(saved: Rect, monitors: readonly Rect[], minWidth = MIN_WIDTH, minHeight = MIN_HEIGHT): Rect | undefined {
+export function clampToMonitors(saved: Rect, monitors: readonly MonitorRect[]): Rect | undefined {
   const first = monitors[0];
   if (!first) return undefined;
   const monitor = monitors.reduce((best, candidate) => (overlap(saved, candidate) > overlap(saved, best) ? candidate : best), first);
-  const width = Math.min(monitor.width, Math.max(minWidth, saved.width));
-  const height = Math.min(monitor.height, Math.max(minHeight, saved.height));
+  const width = Math.min(monitor.width, Math.max(Math.ceil(MIN_WIDTH * monitor.scaleFactor), saved.width));
+  const height = Math.min(monitor.height, Math.max(Math.ceil(MIN_HEIGHT * monitor.scaleFactor), saved.height));
   return {
     width,
     height,
@@ -67,13 +71,14 @@ export async function restoreWindowState(): Promise<void> {
   if (!saved) return;
   const monitors = (await availableMonitors()).map((monitor) => ({
     x: monitor.position.x, y: monitor.position.y, width: monitor.size.width, height: monitor.size.height,
+    scaleFactor: monitor.scaleFactor,
   }));
   const appWindow = getCurrentWindow();
-  const scale = await appWindow.scaleFactor();
-  const target = clampToMonitors(saved, monitors, MIN_WIDTH * scale, MIN_HEIGHT * scale);
+  const target = clampToMonitors(saved, monitors);
   if (!target) return;
-  await appWindow.setSize(new PhysicalSize(target.width, target.height));
+  // Move first so the native minimum reflects the destination monitor when resizing.
   await appWindow.setPosition(new PhysicalPosition(target.x, target.y));
+  await appWindow.setSize(new PhysicalSize(target.width, target.height));
   if (saved.maximized) await appWindow.maximize();
 }
 
