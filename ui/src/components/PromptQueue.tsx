@@ -21,22 +21,25 @@ export function PromptQueue(props: {
 }) {
   const [draft, setDraft] = createSignal("");
   const items = () => queuedPrompts(props.tabKey);
-  const [steering, setSteering] = createSignal(false);
+  const [pendingDraft, setPendingDraft] = createSignal<string>();
+  const alreadySteering = () => pendingDraft()?.trim() === draft().trim();
   const block = () => steerBlock({ agent: props.agent, tone: props.tone, userTyped: false, text: draft() });
   const steerNote = () => {
     const reason = steerBlock({ agent: props.agent, tone: props.tone, userTyped: false, text: "x" });
     return reason ? t(`queue.steer.${reason}`) : t("queue.steerHint");
   };
   const steer = async () => {
-    setSteering(true);
+    if (pendingDraft() !== undefined || block() !== undefined) return;
+    const submitted = draft();
+    setPendingDraft(submitted);
     try {
-      if (await props.onSteer(draft().trim())) setDraft("");
+      if (await props.onSteer(submitted.trim()) && draft() === submitted) setDraft("");
     } finally {
-      setSteering(false);
+      setPendingDraft(undefined);
     }
   };
   const add = () => {
-    if (enqueuePrompt(props.tabKey, draft())) setDraft("");
+    if (!alreadySteering() && enqueuePrompt(props.tabKey, draft())) setDraft("");
   };
   return (
     <div class="prompt-queue">
@@ -62,8 +65,8 @@ export function PromptQueue(props: {
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); add(); }
           }} />
-        <Button disabled={!draft().trim() || items().length >= MAX_QUEUED_PROMPTS} onClick={add}>{t("queue.addButton")}</Button>
-        <Button disabled={block() !== undefined || steering()} title={steerNote()} onClick={() => void steer()}>{t("queue.steerButton")}</Button>
+        <Button disabled={!draft().trim() || items().length >= MAX_QUEUED_PROMPTS || alreadySteering()} onClick={add}>{t("queue.addButton")}</Button>
+        <Button disabled={block() !== undefined || pendingDraft() !== undefined} title={steerNote()} onClick={() => void steer()}>{t("queue.steerButton")}</Button>
       </div>
       <p class="form-hint">{steerNote()}</p>
     </div>

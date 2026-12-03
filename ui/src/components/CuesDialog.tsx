@@ -33,12 +33,16 @@ export function CuesDialog(props: { repoId: string; repoName: string; onClose: (
     }
   };
   const add = async () => {
+    if (saving()) return;
+    const submitted = { kind: kind(), label: label(), body: body() };
     setError("");
     setSaving(true);
     try {
-      await addCue(props.repoId, kind(), label(), body());
-      setLabel("");
-      setBody("");
+      await addCue(props.repoId, submitted.kind, submitted.label, submitted.body);
+      if (kind() === submitted.kind && label() === submitted.label && body() === submitted.body) {
+        setLabel("");
+        setBody("");
+      }
     } catch (failure) {
       setError(String(failure));
     } finally {
