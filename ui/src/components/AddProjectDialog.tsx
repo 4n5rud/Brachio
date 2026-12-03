@@ -37,12 +37,9 @@ export function AddProjectDialog(props: {
   const [percent, setPercent] = createSignal(0);
   const [urlShown, setUrlShown] = createSignal(false);
   const [error, setError] = createSignal<string>();
-  let jobId = "";
+  let cloneJob: { id: string; submitted: boolean; cancelled: boolean } | undefined;
   let first!: HTMLInputElement;
   onMount(() => first.focus());
-  onCleanup(() => {
-    if (busy() && jobId) void cancelClone(jobId).catch(() => undefined);
-  });
 
   const urlError = () => {
     const problem = cloneUrlProblem(url());
@@ -60,8 +57,11 @@ export function AddProjectDialog(props: {
     }
   };
   const stop = () => {
-    if (jobId) void cancelClone(jobId).catch(() => undefined);
+    if (!cloneJob || cloneJob.cancelled) return;
+    cloneJob.cancelled = true;
+    if (cloneJob.submitted) void cancelClone(cloneJob.id).catch(() => undefined);
   };
+  onCleanup(stop);
   const requestClose = () => {
     if (busy() && cloning()) stop();
     else if (!busy()) props.onClose();
@@ -73,12 +73,19 @@ export function AddProjectDialog(props: {
     setBusy(true);
     setError(undefined);
     setPercent(0);
-    jobId = crypto.randomUUID();
-    const unwatch = cloning() ? await watchCloneProgress(jobId, setPercent).catch(() => undefined) : undefined;
+    const job = cloning() ? { id: crypto.randomUUID(), submitted: false, cancelled: false } : undefined;
+    cloneJob = job;
+    const unwatch = job ? await watchCloneProgress(job.id, setPercent).catch(() => undefined) : undefined;
     try {
-      const project = cloning()
-        ? await cloneProject(jobId, url().trim(), parent().trim(), name().trim() || undefined)
+      if (job?.cancelled) {
+        setBusy(false);
+        return;
+      }
+      if (job) job.submitted = true;
+      const project = job
+        ? await cloneProject(job.id, url().trim(), parent().trim(), name().trim() || undefined)
         : await initProject(parent().trim(), folder());
+      cloneJob = undefined;
       try {
         localStorage.setItem(PARENT_KEY, parent().trim());
       } catch {
@@ -90,6 +97,7 @@ export function AddProjectDialog(props: {
       if (message !== "cancelled") setError(message);
       setBusy(false);
     } finally {
+      cloneJob = undefined;
       unwatch?.();
     }
   };
