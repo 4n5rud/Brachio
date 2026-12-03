@@ -1,7 +1,7 @@
-name: Packaged macOS cross-version reattach
+name: macOS terminal renderer comparison
 on:
   push:
-    branches: [test/653-observe-terminal-buffer]
+    branches: [test/653-macos-dom-renderer]
 permissions:
   contents: read
 jobs:
@@ -25,7 +25,7 @@ jobs:
       - run: pnpm --dir ui install --frozen-lockfile
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         with:
-          args: --config src-tauri/tauri.release.conf.json --bundles app
+          args: --debug --config src-tauri/tauri.release.conf.json --bundles app
       - name: Check the packaged xterm buffer after prior-runtime reattach
         shell: bash
         run: |
@@ -43,7 +43,7 @@ jobs:
             hdiutil detach "$fixture/mount"
           }
           install_dmg 0.2.0-rc.3 3340507ff1a66266f98c044c3c6cbabd16a3d7d81fa85712f37538a933525b85
-          ditto target/release/bundle/macos/Brachio.app "$fixture/0.2.0-rc.7.app"
+          ditto target/debug/bundle/macos/Brachio.app "$fixture/0.2.0-rc.7.app"
           endpoint=$(python3 - <<'PY'
           import os
           h=0xcbf29ce484222325

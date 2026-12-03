@@ -233,7 +233,7 @@ export function TerminalPane(props: {
     onCleanup(() => systemTheme.removeEventListener("change", applyTheme));
     let webgl: WebglAddon | null = null;
     const startWebgl = () => {
-      if (webgl) return;
+      if (webgl || isMac) return;
       try {
         const addon = new WebglAddon();
         // The GPU can drop the context (sleep, driver reset). Disposing the
