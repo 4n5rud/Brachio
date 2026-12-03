@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { browserSupport } from "./browser-view";
 import { requestContentTab } from "./tab-request";
 import { registeredPorts, validPort } from "./task-ports";
@@ -18,7 +19,7 @@ export function localhostPort(link: string): number | undefined {
 }
 
 /**
- * The link rewritten to 127.0.0.1, so the tab and the registered ports agree on one host. The
+ * The link rewritten to 127.0.0.1, so Brachio and the registered ports agree on one host. The
  * browser tab never opens `localhost`, where the app's own pages live.
  */
 export function loopbackUrl(link: string): string {
@@ -33,16 +34,29 @@ export async function firstLocalPage(taskId: string): Promise<string | undefined
   return first && `${first.secure ? "https" : "http"}://127.0.0.1:${first.port}/`;
 }
 
+export interface PreviewTarget {
+  taskId: string;
+  /** Loopback address with the port from the terminal link. */
+  url: string;
+  port: number;
+}
+
+const [preview, setPreview] = createSignal<PreviewTarget>();
+export const localPreview = preview;
+export const closePreview = () => setPreview(undefined);
+
 /**
- * Opens the link in a browser tab of the task when it points at one of the task's registered
- * ports and this build has browser tabs. Returns false otherwise, so the caller opens it in the
- * system browser.
+ * Opens a terminal link to one of the task's registered ports inside Brachio: in a browser tab
+ * when this build has browser tabs, otherwise in the preview dialog. Returns false for any other
+ * link, so the caller opens it in the system browser.
  */
-export async function openInTaskBrowser(taskId: string, link: string): Promise<boolean> {
+export async function openLocalLink(taskId: string, link: string): Promise<boolean> {
   const port = localhostPort(link);
   if (port === undefined) return false;
   const [known, support] = await Promise.all([registeredPorts(taskId), browserSupport()]);
-  if (!support.available || !known.some((entry) => entry.port === port)) return false;
-  requestContentTab({ taskId, kind: "browser", target: loopbackUrl(link) });
+  if (!known.some((entry) => entry.port === port)) return false;
+  const url = loopbackUrl(link);
+  if (support.available) requestContentTab({ taskId, kind: "browser", target: url });
+  else setPreview({ taskId, url, port });
   return true;
 }
