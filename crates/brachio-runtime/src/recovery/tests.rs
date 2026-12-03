@@ -244,3 +244,52 @@ fn a_last_screen_that_could_not_be_written_stays_readable_and_is_written_later()
         .is_some_and(|record| record.exited));
     let _ = std::fs::remove_dir_all(directory);
 }
+
+#[test]
+fn drain_waits_for_final_exit_before_persisting_recovery_without_followers() {
+    let folder = scratch("final-drain");
+    let journal = Journal::open(&folder).expect("journal");
+    let runtime = Runtime::new(Some(journal));
+    let (updates, receiver) = tokio::sync::watch::channel(());
+    let output = Arc::new(Mutex::default());
+    let key = "task:agent";
+    lock(&runtime.sessions).expect("sessions").insert(
+        key.into(),
+        Session {
+            id: brachio_pty::SessionId::from_raw(1),
+            pid: 1,
+            cwd: PathBuf::new(),
+            output: Arc::clone(&output),
+            updates: receiver,
+        },
+    );
+    // The PTY manager has already removed the child. Delay the sink's final events.
+    runtime
+        .draining
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    runtime.maintain();
+    assert!(runtime.recover(key).is_err());
+    assert!(!runtime.finished());
+
+    {
+        let mut state = lock(&output).expect("output");
+        state.record(b"final output");
+        state.exit_code = Some(7);
+        state.exited = true;
+    }
+    updates.send(()).expect("publish exit");
+    runtime.maintain();
+    assert!(runtime.finished());
+    for source in [
+        &runtime,
+        &Runtime::new(Some(Journal::open(&folder).expect("journal"))),
+    ] {
+        let ResponseResult::Recovered { lost, screen } = source.recover(key).expect("saved screen")
+        else {
+            panic!("expected recovered screen");
+        };
+        assert!(screen.ansi.contains("final output"));
+        assert_eq!(lost.exit_code, Some(7));
+    }
+    std::fs::remove_dir_all(folder).expect("remove test directory");
+}
