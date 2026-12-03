@@ -343,6 +343,7 @@ export function TerminalPane(props: {
       if (!session) return;
       const launch = ++generation;
       let streamEnded = false;
+      let reportedStatus = false;
       const earlyOutput = createEarlyOutput(EARLY_OUTPUT_MAX_BYTES);
       const flushEarlyOutput = (write: (bytes: Uint8Array) => void) => {
         if (earlyOutput.overflowed()) setOutputTrimmed(true);
@@ -377,6 +378,7 @@ export function TerminalPane(props: {
         }
         if (message.type === "status") {
           if (exited) return;
+          reportedStatus = true;
           blocked = message.status.state === "blocked";
           setAuthNeeded(message.status.state === "blocked" && message.status.reason === "auth");
           working = message.status.state === "working";
@@ -437,6 +439,7 @@ export function TerminalPane(props: {
             return;
           }
           handle = opened;
+          if (session.agent && !reportedStatus) props.onStatus?.({ state: "unknown" }, null);
           hostAnswersQueries = opened.hosted;
           props.onHosted?.(opened.hosted);
           if (opened.attached) setContinuity("terminal.liveAttached");
