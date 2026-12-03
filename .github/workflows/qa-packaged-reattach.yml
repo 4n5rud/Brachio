@@ -62,6 +62,9 @@ jobs:
               db.execute("INSERT INTO repos(id,path,name,default_branch) VALUES (?,?,?,?)",("fixture-repo",sys.argv[1],"Reattach QA","main"))
               db.execute("INSERT INTO tasks(id,repo_id,title,prompt,branch,worktree_path,state,created_at_ms,agent_kind) VALUES (?,?,?,?,?,?,?,?,?)",("fixture-task","fixture-repo","Long screen reattach","","main",sys.argv[1],"running",1,"codex"))
           PY
+          "$old" --pipe "$endpoint" send snapshot fixture-task:agent > "$fixture/before.json"
+          jq -e '.screen.alternate_screen and (.screen.ansi | contains("BRACHIO SCREEN RECOVERED"))' "$fixture/before.json"
+          jq -c '.screen | {rows,cols,alternate_screen,cursor,resume_offset}' "$fixture/before.json"
           "$fixture/0.2.0-rc.7.app/Contents/MacOS/brachio-app" >"$fixture/app.log" 2>&1 &
           app=$!
           trap 'kill "$app" "$runtime" 2>/dev/null || true; cat "$fixture/app.log"; cat "$fixture/runtime.log"' EXIT
@@ -115,6 +118,9 @@ jobs:
           SWIFT
           swiftc "$fixture/ax.swift" -o "$fixture/ax"
           "$fixture/ax" "$app"
+          "$old" --pipe "$endpoint" send snapshot fixture-task:agent > "$fixture/after.json"
+          jq -c '.screen | {rows,cols,alternate_screen,cursor,resume_offset,has_marker:(.ansi|contains("BRACHIO SCREEN RECOVERED")),has_ready:(.ansi|contains("READY"))}' "$fixture/after.json"
+
           cat > "$fixture/window.swift" <<'SWIFT'
           import CoreGraphics
           import Foundation
