@@ -13,12 +13,12 @@ cargo build -p brachio-app --features browser-tab
 cargo clippy -p brachio-app --all-targets --features browser-tab --locked -- -D warnings
 ```
 
-Turning the feature on does not change `Cargo.lock`. Without it, the "+" menu has no Browser entry, a stored browser tab says the build has no browser tab, and terminal links to the task's ports open in the system browser.
+Turning the feature on does not change `Cargo.lock`. Without it, the "+" menu has no Browser entry, a stored browser tab says the build has no browser tab, and a terminal link to one of the task's ports opens in the preview dialog, as before the browser tab existed. The preview dialog goes away once the feature is on in release builds.
 
 ## What a person can do
 
 - Open a browser tab from the "+" menu of the tab strip. It asks for an address and offers the task's first registered port.
-- Ctrl-click (⌘-click on macOS) a terminal link to one of the task's registered ports. It opens in a browser tab of that task, at `127.0.0.1`.
+- Ctrl-click (⌘-click on macOS) a terminal link to one of the task's registered ports. It opens in a browser tab of that task, at `127.0.0.1` (in builds without the feature, in the preview dialog). Links to other ports and sites open in the system browser.
 - Use back, forward and reload, type an address, open the page in the system browser, and switch the page size between desktop (the whole tab), tablet (768 x 1024) and phone (390 x 844).
 - See the page title and the site icon (`https` sites only) on the tab.
 - Clear every project's cookies and site data in Settings, General, "Clear browsing data".
@@ -27,14 +27,16 @@ Turning the feature on does not change `Cargo.lock`. Without it, the "+" menu ha
 
 | Rule | Where |
 | --- | --- |
-| Only `http` and `https` addresses with a host load. `localhost`, `*.localhost` (the app's own origins) and, in a development build, the interface's development address on any loopback host never load. On macOS the check also runs for redirects and frames. A typed `localhost` opens as `127.0.0.1`. | `src-tauri/src/browser_guard.rs` (`may_load`), `ui/src/lib/browser-view.ts` (`normalizeAddress`) |
+| Only `http` and `https` addresses with a host load. `localhost`, `*.localhost` (the app's own origins) and, in a development build, the interface's development address on any loopback host never load. On macOS the check also runs for redirects and frames, where `about:blank` and `about:srcdoc` frames are allowed too. A typed `localhost` opens as `127.0.0.1`. | `src-tauri/src/browser_guard.rs` (`may_load`, `may_navigate`), `ui/src/lib/browser-view.ts` (`normalizeAddress`) |
 | Downloads, permission prompts (camera, microphone, location, notifications) and new windows are refused, and the tab shows what it refused. A link meant for a new window opens in the same tab when its address may load. | `src-tauri/src/browser_view_native.rs` |
 | Each project has its own cookies and storage, apart from the interface and the system browser: a data store identifier per project on macOS 14 and later, a data folder per project on Windows. macOS 13 and earlier have no store identifiers, so the page gets a store that lasts only while its view is open. | `storage` in `browser_view_native.rs` |
 | The interface owns the view's place. It sends the rectangle of the tab area, and the narrow presets inside it, whenever the area moves or resizes. | `ui/src/components/BrowserTab.tsx` |
 | The view hides while an overlay covers it, because no element of the interface can be drawn over a native view. A modal dialog hides it wherever it is drawn; menus, popovers, combobox lists, tooltips, toasts and the drop veil hide it only when they overlap it. | `ui/src/lib/native-overlay.ts` |
-| A hidden tab hides its view and closes it after 5 minutes. A parked task closes the views of its browser tabs at once. Closing a tab closes its view. A closed view opens again at its last address when its tab is shown. | `ui/src/lib/browser-view.ts`, `ui/src/components/TaskView.tsx` |
+| A hidden tab hides its view and closes it after 5 minutes. A parked task closes the views of its browser tabs at once. Closing a tab closes its view. A closed view opens again at its last address when its tab is shown. When the interface starts, including after a reload, it closes every view left from before, before it opens any. | `ui/src/lib/browser-view.ts`, `ui/src/components/TaskView.tsx` |
 
 A new overlay component must report itself with `reportOverlay` while it is open, or it will be drawn behind the page.
+
+A failed browser command answers a short code (`unavailable`, `refused`, `not_open` or `failed`) and logs the details. The interface shows the `browser.error.*` message for the code, in the person's language.
 
 ## Shortcuts while the page has focus
 
@@ -48,3 +50,11 @@ The view was built and its unit tests run on macOS only. Nothing below was check
 - any behaviour on Windows: placement, storage folders, clearing browsing data while WebView2 releases its folder, refused downloads and permission prompts;
 - redirects and frames that point at the app's origins on Windows;
 - memory with one and with three browser tabs in the app (measure with [the memory benchmark](memory-benchmark.md) and `scripts/measure-memory-macos.sh`).
+
+## Before the feature is turned on in release builds
+
+- Narrow the app's capability from `"windows": ["main"]` to `"webviews": ["main"]`, so a page in a browser view cannot call app commands even if the address check misses it, and test frames on Windows.
+- Treat `[::ffff:127.0.0.1]` and `[::]` as loopback hosts in the address check.
+- Have the file drop picture report itself as an overlay.
+- Close the views of an archived task at once instead of after 5 minutes.
+- Remove the preview dialog, since terminal links then open in browser tabs.
