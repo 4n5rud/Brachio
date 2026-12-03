@@ -58,7 +58,7 @@ Brachio는 MIT 라이선스로 내 컴퓨터에서 실행됩니다. 이미 쓰�
 - **Windows:** SmartScreen이 설치 파일을 막으면 **추가 정보**를 누른 다음 **실행**을 누르세요.
 - **macOS:** **시스템 설정 > 개인정보 보호 및 보안**에서 Brachio의 **그래도 열기**를 누르세요.
 
-macOS 지원은 실험적입니다. CI가 macOS에서 Rust 코드를 빌드하고 테스트하지만, 터미널 런타임은 아직 실제 Mac에서 테스트하지 못했습니다.
+macOS 지원은 실험적입니다. 설치본에 포함된 터미널 런타임은 Apple silicon Mac에서 PTY 기본 동작 검사를 통과했습니다.
 
 **필요한 것:** Git 2.38 이상, 그리고 본인의 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 또는 [Codex](https://github.com/openai/codex) 계정.
 

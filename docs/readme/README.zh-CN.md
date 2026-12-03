@@ -58,7 +58,7 @@ Brachio 在你的机器上运行，采用 MIT 许可证。它使用你已有的 
 - **Windows：** 如果 SmartScreen 拦截了安装包，请选择 **更多信息**，然后选择 **仍要运行**。
 - **macOS：** 打开 **系统设置 > 隐私与安全性**，为 Brachio 选择 **仍要打开**。
 
-macOS 支持是实验性的：CI 会在 macOS 上构建并测试 Rust 代码，但终端运行时尚未在真实的 Mac 上测试过。
+macOS 支持仍处于实验阶段。安装包中自带的终端运行时已在 Apple silicon Mac 上通过 PTY 基本功能测试。
 
 **需要：** Git 2.38 或更高版本，以及你自己的 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 或 [Codex](https://github.com/openai/codex) 账号。
 
