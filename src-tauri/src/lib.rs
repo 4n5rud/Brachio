@@ -331,6 +331,7 @@ pub fn run() {
         .setup(|app| {
             open_database(app)?;
             start_approvals(app)?;
+            runtime_terminals::prune_retired_journals(app.handle().clone());
             if let Err(error) = install_tray(app) {
                 tracing::warn!(%error, "could not install tray");
             }
