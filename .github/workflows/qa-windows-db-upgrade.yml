@@ -1,0 +1,74 @@
+name: Packaged Windows database migration
+on:
+  push:
+    branches: [test/755-windows-db-upgrade]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Open rc.3 app data in the rc.7 installer build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'brachio-db-upgrade'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          $destination = Join-Path $fixture 'installed'
+          $db = Join-Path $env:APPDATA 'dev.brachio.app\brachio.db'
+          if (Test-Path $db) { throw 'The fixture requires an empty app data directory' }
+          $env:BRACHIO_RUNTIME_ENDPOINT = 'brachio-db-755'
+          function Install-Candidate($version, $checksum) {
+            $installer = Join-Path $fixture "Brachio_${version}_x64-setup.exe"
+            Invoke-WebRequest "https://github.com/4n5rud/Brachio/releases/download/v$version/Brachio_${version}_x64-setup.exe" -OutFile $installer
+            if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $checksum) { throw "Setup hash mismatch for $version" }
+            $setup = Start-Process $installer -ArgumentList @('/S', "/D=$destination") -PassThru -Wait
+            if ($setup.ExitCode -ne 0) { throw "Setup exit $($setup.ExitCode)" }
+          }
+          function Wait-Schema($expected, $process) {
+            for ($i = 0; $i -lt 30; $i++) {
+              $process.Refresh()
+              if ($process.HasExited) { throw "App exited with $($process.ExitCode)" }
+              if (Test-Path $db) {
+                $actual = python -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("PRAGMA user_version").fetchone()[0])' $db
+                if ($LASTEXITCODE -eq 0 -and $actual -eq "$expected") { return }
+              }
+              Start-Sleep -Seconds 1
+            }
+            throw "Expected schema $expected"
+          }
+          Install-Candidate '0.2.0-rc.3' 'e7779401f116e69f3abcca62a4249c9824d1f2a6a1d8455ab41ba6c584004299'
+          $old = Start-Process (Join-Path $destination 'brachio-app.exe') -PassThru
+          try { Wait-Schema 28 $old } finally {
+            if (!$old.HasExited) { Stop-Process -Id $old.Id; $old.WaitForExit() }
+          }
+          $seed = @'
+          import sqlite3, sys
+          with sqlite3.connect(sys.argv[1]) as db:
+              db.execute("PRAGMA foreign_keys=ON")
+              db.execute("INSERT INTO repos(id,path,name,default_branch) VALUES (?,?,?,?)",("fixture-repo",sys.argv[2],"Migration QA","main"))
+              db.execute("INSERT INTO tasks(id,repo_id,title,prompt,branch,worktree_path,state,created_at_ms,agent_kind) VALUES (?,?,?,?,?,?,?,?,?)",("fixture-task","fixture-repo","Keep this task","Keep the prompt","main",sys.argv[2],"completed",1,"codex"))
+              db.execute("INSERT INTO sessions(id,task_id,agent_kind,mode,status,started_at_ms) VALUES (?,?,?,?,?,?)",("fixture-session","fixture-task","codex","pty","exited",1))
+          '@
+          python -c $seed $db $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Could not seed the shipped rc.3 database' }
+          Install-Candidate '0.2.0-rc.7' '8ccf771f667f888da027c8345e7b3e3faa00ff72290cbef451c15937bddc1b38'
+          $new = Start-Process (Join-Path $destination 'brachio-app.exe') -PassThru
+          try {
+            Wait-Schema 32 $new
+            $verify = @'
+          import sqlite3, sys
+          with sqlite3.connect(sys.argv[1]) as db:
+              assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
+              assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+              assert db.execute("SELECT name FROM repos WHERE id='fixture-repo'").fetchone()==("Migration QA",)
+              assert db.execute("SELECT title,prompt FROM tasks WHERE id='fixture-task'").fetchone()==("Keep this task", "Keep the prompt")
+              assert db.execute("SELECT task_id,mode FROM sessions WHERE id='fixture-session'").fetchone()==("fixture-task", "pty")
+          print("Shipped rc.7 migrated the actual rc.3 Windows database from schema 28 to 32 and preserved all seed rows")
+          '@
+            python -c $verify $db
+            if ($LASTEXITCODE -ne 0) { throw 'Upgraded database failed validation' }
+          } finally {
+            if (!$new.HasExited) { Stop-Process -Id $new.Id }
+          }
