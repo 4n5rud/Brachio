@@ -154,6 +154,7 @@ jobs:
             if "$fixture/read" "$fixture/window.png" BRACHIOSCREENRECOVERED; then exit 0; fi
             sleep 1
           done
+          cp "$fixture/window.png" "$RUNNER_TEMP/brachio-reattach.png"
           "$old" --pipe "$endpoint" send write fixture-task:agent $'LIVE OUTPUT CHECK\n' > /dev/null
           sleep 2
           screencapture -x -o -l "$window" "$fixture/window.png"
@@ -161,3 +162,11 @@ jobs:
             echo "Live output is visible even though the original frame was not recognized"
           fi
           exit 1
+      - name: Save synthetic terminal screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-terminal-window
+          path: ${{ runner.temp }}/brachio-reattach.png
+          if-no-files-found: ignore
+          retention-days: 3
