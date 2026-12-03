@@ -140,6 +140,25 @@ export function browserSupport(): Promise<BrowserSupport> {
   return support;
 }
 
+/** Why a browser command failed, as the app answers it. */
+export type BrowserErrorCode = "unavailable" | "refused" | "not_open" | "failed";
+const ERROR_CODES: ReadonlySet<unknown> = new Set<BrowserErrorCode>(["unavailable", "refused", "not_open", "failed"]);
+
+/** The message for a failed browser command. Anything that is not one of the app's codes reads as `failed`. */
+export function browserErrorKey(error: unknown): `browser.error.${BrowserErrorCode}` {
+  return `browser.error.${ERROR_CODES.has(error) ? error as BrowserErrorCode : "failed"}`;
+}
+
+let leftovers: Promise<void> | undefined;
+/**
+ * Closes the views a reload of the interface left behind, once per start of the interface. Every
+ * view opens only after this, so a reload never leaves a page over the interface.
+ */
+function closeLeftoverViews(): Promise<void> {
+  leftovers ??= invoke<void>("browser_close_all").catch(() => {});
+  return leftovers;
+}
+
 const releaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 const cancelRelease = (tabId: string) => {
@@ -147,8 +166,9 @@ const cancelRelease = (tabId: string) => {
   releaseTimers.delete(tabId);
 };
 
-export function showView(taskId: string, tabId: string, url: string, bounds: ViewBounds): Promise<void> {
+export async function showView(taskId: string, tabId: string, url: string, bounds: ViewBounds): Promise<void> {
   cancelRelease(tabId);
+  await closeLeftoverViews();
   return invoke("browser_show", { taskId, tabId, url, bounds });
 }
 

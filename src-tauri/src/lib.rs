@@ -384,6 +384,7 @@ pub fn run() {
             browser_view::browser_place,
             browser_view::browser_hide,
             browser_view::browser_close,
+            browser_view::browser_close_all,
             browser_view::browser_go,
             browser_view::browser_step,
             browser_view::browser_clear_data,

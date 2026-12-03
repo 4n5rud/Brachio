@@ -1,7 +1,7 @@
 import { Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
-import { t } from "../i18n";
+import { t, type MessageKey } from "../i18n";
 import {
-  browserSupport, dismissRefusal, goTo, listenToViews, normalizeAddress, pageOf, placeView, presetBounds, refusalOf,
+  browserErrorKey, browserSupport, dismissRefusal, goTo, listenToViews, normalizeAddress, pageOf, placeView, presetBounds, refusalOf,
   releaseLater, hideView, showView, stepView, viewGeneration, type SizePreset, type ViewBounds,
 } from "../lib/browser-view";
 import { openOverlays, overlayCovers } from "../lib/native-overlay";
@@ -26,7 +26,10 @@ const isSavedPage = (value: unknown): value is SavedPage =>
 /** How often the tab checks that its area has not moved, which a resize observer does not see. */
 const PLACE_CHECK_MS = 500;
 
-const sameBounds = (a: ViewBounds | undefined, b: ViewBounds) =>
+/** `url` when it is an http or https address, which the system browser may be asked to open. */
+const webAddress = (url: string | undefined) => (url && /^https?:\/\//i.test(url) ? url : undefined);
+
+const sameBounds =(a: ViewBounds | undefined, b: ViewBounds) =>
   a !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 /**
@@ -40,7 +43,7 @@ export function BrowserTab(props: TabSurfaceProps) {
   const [support] = createResource(browserSupport);
   const [preset, setPreset] = createSignal<SizePreset>(saved?.preset ?? "desktop");
   const [address, setAddress] = createSignal(pageOf(props.tab.id)?.url ?? start);
-  const [failure, setFailure] = createSignal("");
+  const [failure, setFailure] = createSignal<MessageKey>();
   const page = () => pageOf(props.tab.id);
   const current = () => page()?.url ?? start;
   let field!: HTMLInputElement;
@@ -73,9 +76,9 @@ export function BrowserTab(props: TabSurfaceProps) {
       const call = !shown ? hideView(props.tab.id)
         : created && wasShown ? placeView(props.tab.id, bounds)
           : showView(props.taskId, props.tab.id, current(), bounds);
-      call.then(() => setFailure(""), (error: unknown) => {
+      call.then(() => setFailure(undefined), (error: unknown) => {
         sent = undefined;
-        setFailure(String(error));
+        setFailure(browserErrorKey(error));
       });
     });
   };
@@ -105,16 +108,16 @@ export function BrowserTab(props: TabSurfaceProps) {
     event.preventDefault();
     const url = normalizeAddress(address());
     if (!url) {
-      setFailure(t("browser.badAddress"));
+      setFailure("browser.badAddress");
       return;
     }
     setAddress(url);
     field.blur();
-    goTo(props.tab.id, url).then(() => setFailure(""), (error: unknown) => setFailure(String(error)));
+    goTo(props.tab.id, url).then(() => setFailure(undefined), (error: unknown) => setFailure(browserErrorKey(error)));
   };
   const step = (which: "back" | "forward" | "reload") =>
-    void stepView(props.tab.id, which).catch((error: unknown) => setFailure(String(error)));
-  const openOutside = () => void openExternalLink(current()).catch((error: unknown) => setFailure(String(error)));
+    void stepView(props.tab.id, which).catch((error: unknown) => setFailure(browserErrorKey(error)));
+  const openOutside = (url: string) => void openExternalLink(url).catch(() => setFailure("browser.openOutsideFailed"));
 
   return (
     <div class="browser-tab">
@@ -139,15 +142,15 @@ export function BrowserTab(props: TabSurfaceProps) {
           { value: "tablet", label: t("browser.tablet"), icon: "tablet" },
           { value: "phone", label: t("browser.phone"), icon: "phone" },
         ]} />
-        <IconButton icon="external" size="sm" label={t("browser.openOutside")} onClick={openOutside} />
+        <IconButton icon="external" size="sm" label={t("browser.openOutside")} onClick={() => openOutside(current())} />
       </form>
       <Show when={refusalOf(props.tab.id)}>
         {(refusal) => (
           <Notice tone="info" lead={t(`browser.refused.${refusal().reason}`)}
             actions={<>
-              <Show when={refusal().url}>
+              <Show when={webAddress(refusal().url)}>
                 {(url) => (
-                  <Button size="sm" onClick={() => void openExternalLink(url()).catch((error: unknown) => setFailure(String(error)))}>
+                  <Button size="sm" onClick={() => openOutside(url())}>
                     {t("browser.openOutside")}
                   </Button>
                 )}
@@ -158,7 +161,7 @@ export function BrowserTab(props: TabSurfaceProps) {
           </Notice>
         )}
       </Show>
-      <Show when={failure()}>{(message) => <Notice tone="error" lead={t("browser.failed")}>{message()}</Notice>}</Show>
+      <Show when={failure()}>{(key) => <Notice tone="error" lead={t(key())} />}</Show>
       <div ref={area} class="browser-page" data-preset={preset()}>
         <Show when={support() && !support()?.available}>
           <div class="tab-surface-placeholder" role="status">

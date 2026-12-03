@@ -8,8 +8,8 @@ use tauri::webview::{
 };
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
 
-use super::{BrowserSupport, ViewBounds};
-use crate::browser_guard::may_load;
+use super::{BrowserError, BrowserResult, BrowserSupport, ViewBounds};
+use crate::browser_guard::{may_load, may_navigate};
 
 /// Every browser view's label starts with this, followed by its tab id.
 const LABEL_PREFIX: &str = "browser-";
@@ -63,12 +63,13 @@ fn persistent_store() -> bool {
     true
 }
 
-fn label(tab_id: &str) -> Result<String, String> {
-    uuid::Uuid::parse_str(tab_id).map_err(|_| "Invalid tab ID.".to_owned())?;
+fn label(tab_id: &str) -> Result<String, BrowserError> {
+    uuid::Uuid::parse_str(tab_id)
+        .map_err(|error| BrowserError::failed("a browser tab id is not a UUID", error))?;
     Ok(format!("{LABEL_PREFIX}{tab_id}"))
 }
 
-fn view(app: &AppHandle, tab_id: &str) -> Result<Option<Webview>, String> {
+fn view(app: &AppHandle, tab_id: &str) -> Result<Option<Webview>, BrowserError> {
     Ok(app.get_webview(&label(tab_id)?))
 }
 
@@ -81,14 +82,11 @@ fn dev_url(app: &AppHandle) -> Option<Url> {
     }
 }
 
-fn web_url(app: &AppHandle, text: &str) -> Result<Url, String> {
-    let url =
-        Url::parse(text).map_err(|_| "A browser tab needs an http or https address.".to_owned())?;
-    if may_load(&url, dev_url(app).as_ref()) {
-        Ok(url)
-    } else {
-        Err("A browser tab cannot open this address.".to_owned())
-    }
+fn web_url(app: &AppHandle, text: &str) -> Result<Url, BrowserError> {
+    Url::parse(text)
+        .ok()
+        .filter(|url| may_load(url, dev_url(app).as_ref()))
+        .ok_or(BrowserError::Refused)
 }
 
 fn rect(bounds: ViewBounds) -> tauri::Rect {
@@ -104,31 +102,40 @@ pub(super) fn show(
     tab_id: &str,
     url: &str,
     bounds: ViewBounds,
-) -> Result<(), String> {
+) -> BrowserResult {
     if let Some(view) = view(app, tab_id)? {
         view.set_bounds(rect(bounds))
-            .map_err(|error| error.to_string())?;
-        return view.show().map_err(|error| error.to_string());
+            .map_err(|error| BrowserError::failed("could not place a browser view", error))?;
+        return view
+            .show()
+            .map_err(|error| BrowserError::failed("could not show a browser view", error));
     }
     let url = web_url(app, url)?;
-    let window = app.get_window(MAIN).ok_or("The main window is not open.")?;
+    let window = app
+        .get_window(MAIN)
+        .ok_or_else(|| BrowserError::failed("could not open a browser view", "no main window"))?;
     let builder = storage(app, builder(app, tab_id, url)?, project_id)?;
     let area = rect(bounds);
     window
         .add_child(builder, area.position, area.size)
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| BrowserError::failed("could not open a browser view", error))
 }
 
 /// A view on `url` that loads only web addresses and refuses downloads, permission prompts and
 /// new windows, reporting each to the interface.
-fn builder(app: &AppHandle, tab_id: &str, url: Url) -> Result<WebviewBuilder<tauri::Wry>, String> {
+fn builder(
+    app: &AppHandle,
+    tab_id: &str,
+    url: Url,
+) -> Result<WebviewBuilder<tauri::Wry>, BrowserError> {
     let label = label(tab_id)?;
     let dev = dev_url(app);
     let on_navigation = {
         let (app, tab_id, dev) = (app.clone(), tab_id.to_owned(), dev.clone());
+        // Runs for the main frame and, on macOS, for every frame and redirect.
         move |url: &Url| {
-            let allowed = may_load(url, dev.as_ref());
+            let allowed = may_navigate(url, dev.as_ref());
             if !allowed {
                 refuse(&app, &tab_id, "address", Some(url.as_str()));
             }
@@ -211,7 +218,7 @@ fn storage(
     _app: &AppHandle,
     builder: WebviewBuilder<tauri::Wry>,
     project_id: &str,
-) -> Result<WebviewBuilder<tauri::Wry>, String> {
+) -> Result<WebviewBuilder<tauri::Wry>, BrowserError> {
     Ok(if persistent_store() {
         builder.data_store_identifier(crate::browser_guard::store_id(project_id))
     } else {
@@ -224,8 +231,10 @@ fn storage(
     app: &AppHandle,
     builder: WebviewBuilder<tauri::Wry>,
     project_id: &str,
-) -> Result<WebviewBuilder<tauri::Wry>, String> {
-    let folder = browser_folder(app)?.join(crate::browser_guard::store_folder(project_id));
+) -> Result<WebviewBuilder<tauri::Wry>, BrowserError> {
+    let folder = browser_folder(app)
+        .map_err(|error| BrowserError::failed("could not find the browser folder", error))?
+        .join(crate::browser_guard::store_folder(project_id));
     Ok(builder.data_directory(folder))
 }
 
@@ -255,58 +264,71 @@ fn refuse(app: &AppHandle, tab_id: &str, reason: &'static str, url: Option<&str>
     }
 }
 
-pub(super) fn place(app: &AppHandle, tab_id: &str, bounds: ViewBounds) -> Result<(), String> {
+pub(super) fn place(app: &AppHandle, tab_id: &str, bounds: ViewBounds) -> BrowserResult {
     match view(app, tab_id)? {
         Some(view) => view
             .set_bounds(rect(bounds))
-            .map_err(|error| error.to_string()),
+            .map_err(|error| BrowserError::failed("could not place a browser view", error)),
         None => Ok(()),
     }
 }
 
-pub(super) fn hide(app: &AppHandle, tab_id: &str) -> Result<(), String> {
+pub(super) fn hide(app: &AppHandle, tab_id: &str) -> BrowserResult {
     match view(app, tab_id)? {
-        Some(view) => view.hide().map_err(|error| error.to_string()),
+        Some(view) => view
+            .hide()
+            .map_err(|error| BrowserError::failed("could not hide a browser view", error)),
         None => Ok(()),
     }
 }
 
-pub(super) fn close(app: &AppHandle, tab_id: &str) -> Result<(), String> {
+pub(super) fn close(app: &AppHandle, tab_id: &str) -> BrowserResult {
     match view(app, tab_id)? {
-        Some(view) => view.close().map_err(|error| error.to_string()),
+        Some(view) => close_view(&view),
         None => Ok(()),
     }
 }
 
-pub(super) fn go(app: &AppHandle, tab_id: &str, url: &str) -> Result<(), String> {
+pub(super) fn close_all(app: &AppHandle) -> BrowserResult {
+    app.webviews()
+        .into_values()
+        .filter(|view| view.label().starts_with(LABEL_PREFIX))
+        .try_for_each(|view| close_view(&view))
+}
+
+fn close_view(view: &Webview) -> BrowserResult {
+    view.close()
+        .map_err(|error| BrowserError::failed("could not close a browser view", error))
+}
+
+pub(super) fn go(app: &AppHandle, tab_id: &str, url: &str) -> BrowserResult {
     let url = web_url(app, url)?;
-    let view = view(app, tab_id)?.ok_or("The page is not open.")?;
-    view.navigate(url).map_err(|error| error.to_string())
+    let view = view(app, tab_id)?.ok_or(BrowserError::NotOpen)?;
+    view.navigate(url)
+        .map_err(|error| BrowserError::failed("could not open a page", error))
 }
 
-pub(super) fn step(app: &AppHandle, tab_id: &str, step: &str) -> Result<(), String> {
-    let view = view(app, tab_id)?.ok_or("The page is not open.")?;
+pub(super) fn step(app: &AppHandle, tab_id: &str, step: &str) -> BrowserResult {
+    let view = view(app, tab_id)?.ok_or(BrowserError::NotOpen)?;
     let result = match step {
         "back" => view.eval("history.back()"),
         "forward" => view.eval("history.forward()"),
         "reload" => view.reload(),
-        _ => return Err("Unknown browser step.".to_owned()),
+        _ => return Err(BrowserError::failed("unknown browser step", step)),
     };
-    result.map_err(|error| error.to_string())
+    result.map_err(|error| BrowserError::failed("could not move a page", error))
 }
 
-pub(super) async fn clear_data(app: &AppHandle) -> Result<(), String> {
-    for view in app.webviews().into_values() {
-        if view.label().starts_with(LABEL_PREFIX) {
-            view.close().map_err(|error| error.to_string())?;
-        }
-    }
+pub(super) async fn clear_data(app: &AppHandle) -> BrowserResult {
+    close_all(app)?;
     // A closed view's browser process lets go of its storage a moment later.
     let mut attempt = 1;
     loop {
         match remove_stores(app).await {
             Ok(()) => return Ok(()),
-            Err(error) if attempt >= CLEAR_ATTEMPTS => return Err(error),
+            Err(error) if attempt >= CLEAR_ATTEMPTS => {
+                return Err(BrowserError::failed("could not clear browsing data", error))
+            }
             Err(_) => {
                 attempt += 1;
                 tokio::time::sleep(CLEAR_PAUSE).await;
@@ -317,6 +339,10 @@ pub(super) async fn clear_data(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 async fn remove_stores(app: &AppHandle) -> Result<(), String> {
+    // Older macOS has no named stores, and its pages keep nothing after their view closes.
+    if !persistent_store() {
+        return Ok(());
+    }
     // Every named store of the app belongs to a project's browser tab; the interface uses the default one.
     let stores = app
         .fetch_data_store_identifiers()

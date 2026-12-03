@@ -94,13 +94,13 @@ function LogFilesRow() {
 function BrowsingDataRow() {
   const [support] = createResource(browserSupport);
   const [state, setState] = createSignal<"idle" | "busy" | "done">("idle");
-  const [error, setError] = createSignal("");
+  const [failed, setFailed] = createSignal(false);
   const clear = () => {
     setState("busy");
-    setError("");
-    clearBrowsingData().then(() => setState("done"), (failure: unknown) => {
+    setFailed(false);
+    clearBrowsingData().then(() => setState("done"), () => {
       setState("idle");
-      setError(String(failure));
+      setFailed(true);
     });
   };
   return (
@@ -110,7 +110,7 @@ function BrowsingDataRow() {
           : support()?.persistent ? t("settings.clearBrowsingHint") : t("settings.clearBrowsingSession")}>
         <Button size="sm" busy={state() === "busy"} onClick={clear}>{t("settings.clearBrowsingDo")}</Button>
       </SettingRow>
-      <Show when={error()}><p class="form-error" role="alert">{error()}</p></Show>
+      <Show when={failed()}><p class="form-error" role="alert">{t("settings.clearBrowsingFailed")}</p></Show>
     </Show>
   );
 }

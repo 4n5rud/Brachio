@@ -8,6 +8,8 @@
 //! Several web views in one window need Tauri's `unstable` feature, so the view exists only in
 //! builds with the `browser-tab` feature. Other builds answer that the tab is not available.
 
+use std::fmt::Display;
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
@@ -33,6 +35,33 @@ pub struct BrowserSupport {
     persistent: bool,
 }
 
+/// Why a browser command failed, sent to the interface as a short code (`"not_open"`) that it
+/// turns into words in the person's language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+// Builds with the browser tab never answer `Unavailable`; builds without it answer nothing else.
+#[allow(dead_code)]
+pub enum BrowserError {
+    /// This build has no browser tab.
+    Unavailable,
+    /// The address is not an http or https web address, or is one of the app's own.
+    Refused,
+    /// The tab's view is closed.
+    NotOpen,
+    /// Anything else; the details go to the log.
+    Failed,
+}
+
+impl BrowserError {
+    /// Logs `error` and answers [`BrowserError::Failed`].
+    pub(crate) fn failed(context: &str, error: impl Display) -> Self {
+        tracing::warn!(%error, "{context}");
+        Self::Failed
+    }
+}
+
+type BrowserResult = Result<(), BrowserError>;
+
 #[tauri::command]
 pub fn browser_support() -> BrowserSupport {
     native::support()
@@ -47,47 +76,54 @@ pub async fn browser_show(
     tab_id: String,
     url: String,
     bounds: ViewBounds,
-) -> Result<(), String> {
-    let project_id = brachio_store::TaskRecord::get(&*database.lock()?, &task_id)
-        .map_err(|error| error.to_string())?
+) -> BrowserResult {
+    let connection = database
+        .lock()
+        .map_err(|error| BrowserError::failed("could not open the database", error))?;
+    let project_id = brachio_store::TaskRecord::get(&connection, &task_id)
+        .map_err(|error| BrowserError::failed("could not find the browser tab's task", error))?
         .repo_id;
+    drop(connection);
     native::show(&app, &project_id, &tab_id, &url, bounds)
 }
 
 #[tauri::command]
-pub async fn browser_place(
-    app: AppHandle,
-    tab_id: String,
-    bounds: ViewBounds,
-) -> Result<(), String> {
+pub async fn browser_place(app: AppHandle, tab_id: String, bounds: ViewBounds) -> BrowserResult {
     native::place(&app, &tab_id, bounds)
 }
 
 #[tauri::command]
-pub async fn browser_hide(app: AppHandle, tab_id: String) -> Result<(), String> {
+pub async fn browser_hide(app: AppHandle, tab_id: String) -> BrowserResult {
     native::hide(&app, &tab_id)
 }
 
 /// Closes the view; its tab keeps the address and opens it again when shown.
 #[tauri::command]
-pub async fn browser_close(app: AppHandle, tab_id: String) -> Result<(), String> {
+pub async fn browser_close(app: AppHandle, tab_id: String) -> BrowserResult {
     native::close(&app, &tab_id)
 }
 
+/// Closes every browser view. The interface calls it when it starts, so views left by a reload
+/// of the interface do not stay over it.
 #[tauri::command]
-pub async fn browser_go(app: AppHandle, tab_id: String, url: String) -> Result<(), String> {
+pub async fn browser_close_all(app: AppHandle) -> BrowserResult {
+    native::close_all(&app)
+}
+
+#[tauri::command]
+pub async fn browser_go(app: AppHandle, tab_id: String, url: String) -> BrowserResult {
     native::go(&app, &tab_id, &url)
 }
 
 /// `back`, `forward` or `reload`.
 #[tauri::command]
-pub async fn browser_step(app: AppHandle, tab_id: String, step: String) -> Result<(), String> {
+pub async fn browser_step(app: AppHandle, tab_id: String, step: String) -> BrowserResult {
     native::step(&app, &tab_id, &step)
 }
 
 /// Closes every browser view and deletes the cookies and storage of every project.
 #[tauri::command]
-pub async fn browser_clear_data(app: AppHandle) -> Result<(), String> {
+pub async fn browser_clear_data(app: AppHandle) -> BrowserResult {
     native::clear_data(&app).await
 }
 
@@ -99,10 +135,8 @@ mod native;
 mod native {
     //! Builds without several web views per window have no browser tab.
 
-    use super::{BrowserSupport, ViewBounds};
+    use super::{BrowserError, BrowserResult, BrowserSupport, ViewBounds};
     use tauri::AppHandle;
-
-    const UNAVAILABLE: &str = "This build of Brachio has no browser tab.";
 
     pub(super) fn support() -> BrowserSupport {
         BrowserSupport {
@@ -117,35 +151,55 @@ mod native {
         _tab_id: &str,
         _url: &str,
         _bounds: ViewBounds,
-    ) -> Result<(), String> {
-        Err(UNAVAILABLE.to_owned())
+    ) -> BrowserResult {
+        Err(BrowserError::Unavailable)
     }
 
-    pub(super) fn place(
-        _app: &AppHandle,
-        _tab_id: &str,
-        _bounds: ViewBounds,
-    ) -> Result<(), String> {
-        Err(UNAVAILABLE.to_owned())
+    pub(super) fn place(_app: &AppHandle, _tab_id: &str, _bounds: ViewBounds) -> BrowserResult {
+        Err(BrowserError::Unavailable)
     }
 
-    pub(super) fn hide(_app: &AppHandle, _tab_id: &str) -> Result<(), String> {
+    pub(super) fn hide(_app: &AppHandle, _tab_id: &str) -> BrowserResult {
         Ok(())
     }
 
-    pub(super) fn close(_app: &AppHandle, _tab_id: &str) -> Result<(), String> {
+    pub(super) fn close(_app: &AppHandle, _tab_id: &str) -> BrowserResult {
         Ok(())
     }
 
-    pub(super) fn go(_app: &AppHandle, _tab_id: &str, _url: &str) -> Result<(), String> {
-        Err(UNAVAILABLE.to_owned())
-    }
-
-    pub(super) fn step(_app: &AppHandle, _tab_id: &str, _step: &str) -> Result<(), String> {
-        Err(UNAVAILABLE.to_owned())
-    }
-
-    pub(super) async fn clear_data(_app: &AppHandle) -> Result<(), String> {
+    pub(super) fn close_all(_app: &AppHandle) -> BrowserResult {
         Ok(())
+    }
+
+    pub(super) fn go(_app: &AppHandle, _tab_id: &str, _url: &str) -> BrowserResult {
+        Err(BrowserError::Unavailable)
+    }
+
+    pub(super) fn step(_app: &AppHandle, _tab_id: &str, _step: &str) -> BrowserResult {
+        Err(BrowserError::Unavailable)
+    }
+
+    pub(super) async fn clear_data(_app: &AppHandle) -> BrowserResult {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BrowserError;
+
+    #[test]
+    fn errors_reach_the_interface_as_short_codes() {
+        let codes = [
+            BrowserError::Unavailable,
+            BrowserError::Refused,
+            BrowserError::NotOpen,
+            BrowserError::Failed,
+        ]
+        .map(|error| serde_json::to_value(error).expect("error serializes"));
+        assert_eq!(
+            codes,
+            ["unavailable", "refused", "not_open", "failed"].map(serde_json::Value::from)
+        );
     }
 }

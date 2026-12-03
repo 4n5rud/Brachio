@@ -82,3 +82,13 @@ test("a typed address opens only when it is a web address", async () => {
   submit("localhost:5173/app");
   await vi.waitFor(() => expect(calls("browser_go")).toEqual([{ tabId: tab.id, url: "http://127.0.0.1:5173/app" }]));
 });
+
+test("a failed command shows a message in the person's language, never the app's raw error", async () => {
+  setLocale("ko");
+  invoke.mockImplementation((command: string) =>
+    command === "browser_support" ? Promise.resolve({ available: true, persistent: true })
+      : command === "browser_show" ? Promise.reject("failed") : Promise.resolve(undefined));
+  const root = await mount();
+  await vi.waitFor(() => expect(root.querySelector(".notice-error")?.textContent).toContain("페이지를 보여 주지 못했습니다."));
+  expect(root.textContent).not.toContain("failed");
+});

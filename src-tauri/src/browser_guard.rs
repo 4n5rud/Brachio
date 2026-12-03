@@ -26,6 +26,17 @@ pub(crate) fn may_load(url: &Url, dev_url: Option<&Url>) -> bool {
     !dev_url.is_some_and(|dev| serves_interface(url, &host, dev))
 }
 
+/// Whether a page already open in a browser tab may move to `url`, in its main frame or in a
+/// frame. On top of what [`may_load`] allows, frames may be `about:blank` and `about:srcdoc`:
+/// many pages build frames that way, and Tauri never treats them as the app's origin.
+#[cfg_attr(not(feature = "browser-tab"), allow(dead_code))]
+pub(crate) fn may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
+    if url.scheme() == "about" {
+        return matches!(url.path(), "blank" | "srcdoc");
+    }
+    may_load(url, dev_url)
+}
+
 /// Whether `url` reaches the development server of the interface: the same port on the same
 /// host, or on any loopback host when the development server runs on one.
 fn serves_interface(url: &Url, host: &str, dev: &Url) -> bool {
@@ -77,7 +88,7 @@ pub(crate) fn has_store_identifiers(version: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_store_identifiers, may_load, store_folder, store_id, Url};
+    use super::{has_store_identifiers, may_load, may_navigate, store_folder, store_id, Url};
 
     fn url(text: &str) -> Url {
         Url::parse(text).expect("test address parses")
@@ -111,6 +122,29 @@ mod tests {
             "about:blank",
         ] {
             assert!(!may_load(&url(refused), None), "{refused} must be refused");
+        }
+    }
+
+    #[test]
+    fn open_pages_may_build_blank_frames() {
+        for allowed in [
+            "about:blank",
+            "about:srcdoc",
+            "about:blank#top",
+            "https://example.com/",
+        ] {
+            assert!(may_navigate(&url(allowed), None), "{allowed} must load");
+        }
+        for refused in [
+            "about:config",
+            "tauri://localhost/",
+            "http://localhost:3000/",
+            "data:text/html,hi",
+        ] {
+            assert!(
+                !may_navigate(&url(refused), None),
+                "{refused} must be refused"
+            );
         }
     }
 
