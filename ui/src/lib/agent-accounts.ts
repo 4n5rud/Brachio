@@ -22,3 +22,16 @@ export interface TaskAgentAccountInfo {
   name: string | null;
   source: "shared" | "isolated" | "removed";
 }
+
+const SIGN_IN_REQUIRED = "ISOLATED_LOGIN_REQUIRED:";
+const RUNTIME_TOO_OLD = "RUNTIME_TOO_OLD:";
+
+/** Whether a launch stopped because the task's Brachio-only account is not signed in. */
+export const needsAccountSignIn = (reason: string) => reason.startsWith(SIGN_IN_REQUIRED);
+
+/** A launch failure the app marked, in the person's words; any other reason as it came. */
+export function launchFailureDetail(reason: string): string {
+  if (needsAccountSignIn(reason)) return t("settings.accountSignInRequired");
+  if (reason.startsWith(RUNTIME_TOO_OLD)) return t("terminal.runtimeTooOld");
+  return reason;
+}

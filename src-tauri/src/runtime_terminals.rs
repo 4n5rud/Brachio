@@ -702,7 +702,7 @@ fn check_runtime_supports(current_version: u8, launch: &Launch) -> Result<()> {
         bail!("the running terminal runtime cannot safely start a new session; update or restart the runtime");
     }
     if !launch.unset.is_empty() && current_version < brachio_runtime::protocol::UNSET_VARIABLES {
-        bail!("the running terminal runtime cannot keep this agent's login apart from other logins; update or restart the runtime");
+        bail!("RUNTIME_TOO_OLD: the running terminal runtime cannot remove inherited variables, so it cannot keep this account's login separate; end the agents it runs, then reopen the tab");
     }
     Ok(())
 }
@@ -1751,7 +1751,10 @@ mod pending_launch_tests {
         let removing = launch(&["OPENAI_API_KEY"]);
         let older = brachio_runtime::protocol::UNSET_VARIABLES - 1;
         let error = check_runtime_supports(older, &removing).expect_err("older runtime");
-        assert!(error.to_string().contains("login apart"), "{error}");
+        assert!(
+            error.to_string().starts_with("RUNTIME_TOO_OLD:"),
+            "the window recognizes the refusal by its prefix: {error}"
+        );
         assert!(
             check_runtime_supports(brachio_runtime::protocol::UNSET_VARIABLES, &removing).is_ok()
         );

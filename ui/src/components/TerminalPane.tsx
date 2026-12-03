@@ -2,6 +2,7 @@ import { confirmDialog } from "./ui/ConfirmDialog";
 import { Notice, type NoticeTone } from "./ui/Notice";
 import { Button } from "./ui/Button";
 import { FolderAccessNotice } from "./FolderAccessNotice";
+import { launchFailureDetail, needsAccountSignIn } from "../lib/agent-accounts";
 import { blockedFolder } from "../lib/folder-access";
 import { pushToast } from "../lib/toasts";
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
@@ -460,7 +461,7 @@ export function TerminalPane(props: {
           }
           const uncertain = /BRACHIO_LAUNCH_UNCERTAIN:([0-9a-f-]{36})/i.exec(String(error));
           setUncertainOperation(uncertain?.[1]);
-          const detail = String(error).startsWith("ISOLATED_LOGIN_REQUIRED:") ? t("settings.accountSignInRequired") : String(error);
+          const detail = launchFailureDetail(String(error));
           term.writeln(`\r\n${t("terminal.startFailed")}: ${uncertain ? t("terminal.launchUncertain") : detail}`);
           setCanReopen(true);
           if (!uncertain) setEnded({ kind: "failed", reason: String(error) });
@@ -976,8 +977,8 @@ export function TerminalPane(props: {
           if (e.kind === "detached") {
             return <Notice tone="error" lead={t("terminal.detached")} actions={reopenAction(true)} />;
           }
-          const isolatedLogin = e.reason.startsWith("ISOLATED_LOGIN_REQUIRED:");
-          const reason = isolatedLogin ? t("settings.accountSignInRequired") : e.reason;
+          const isolatedLogin = needsAccountSignIn(e.reason);
+          const reason = launchFailureDetail(e.reason);
           const blocked = blockedFolder(e.reason);
           if (blocked !== null) return <FolderAccessNotice path={blocked} onRetry={() => reopen()} />;
           return (
