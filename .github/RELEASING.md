@@ -35,7 +35,7 @@ For an existing RC series, run **Actions → Plan a release candidate** or `node
 
 ## Release notes
 
-GitHub writes them from the pull requests merged since the previous release (for a stable release, since the previous stable one). Each entry is the pull request title with its author, and first-time contributors are listed separately. That is why pull request titles are written for users, and why the title prefix matters: `labels.yml` turns `feat:`, `fix:`, `perf:`, `docs:` and `ci:`/`chore:`/`refactor:` into the labels that [`release.yml`](./release.yml) groups into New, Fixes, Performance, Documentation and Maintenance. Add the label `skip-release-notes` to leave a pull request out.
+GitHub writes them from the pull requests merged since the previous release (for a stable release, since the previous stable one). Each entry is the pull request title with its author, and first-time contributors are listed separately. That is why pull request titles are written for users, and why the title prefix matters: `labels.yml` turns `feat:`, `fix:`, `perf:`, `docs:` and `ci:`/`chore:`/`refactor:` into the labels that [`release.yml`](./release.yml) groups into New, Fixes, Performance, Documentation and Maintenance. Add the label `skip-release-notes` to leave a pull request out. The Release workflow warns when the draft has an **Other changes** section. Review the pull request titles and release labels before publishing.
 
 ## When the terminal runtime changed
 

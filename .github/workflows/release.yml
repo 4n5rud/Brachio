@@ -124,6 +124,16 @@ jobs:
             fi
           fi
           gh release create "$TAG" "${flags[@]}"
+      - name: Flag unclassified release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes=$(gh release view "$TAG" --json body --jq .body)
+          if grep -Eq '^#{2,6} Other changes[[:space:]]*$' <<< "$notes"; then
+            echo "::warning::The draft has an Other changes section. Review PR titles and release labels before publishing."
+          fi
 
   build:
     name: Installers (${{ matrix.os }})
