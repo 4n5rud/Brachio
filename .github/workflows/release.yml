@@ -121,7 +121,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Compute SHA256SUMS.txt for the installers and upload it to the draft release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the installers and attach their checksums to the draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -130,7 +133,7 @@ jobs:
           mkdir bundles
           gh release download "$GITHUB_REF_NAME" --dir bundles \
             --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg'
+          node scripts/release-checksums.mjs "${GITHUB_REF_NAME#v}" bundles > bundles/SHA256SUMS.txt
           cd bundles
-          sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
