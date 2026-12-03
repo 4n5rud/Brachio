@@ -105,8 +105,12 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "Release $TAG already exists; leaving its notes alone."
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [ "$draft" != true ]; then
+              echo "Release $TAG is already public. Its installer assets must not be rebuilt."
+              exit 1
+            fi
+            echo "Draft $TAG already exists; keeping its notes."
             exit 0
           fi
           flags=(--draft --generate-notes --verify-tag --title "Brachio $VERSION")
