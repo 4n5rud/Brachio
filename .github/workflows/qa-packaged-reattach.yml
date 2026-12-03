@@ -84,11 +84,26 @@ jobs:
               }
           }
 
+          func dismissSetup(_ element: AXUIElement, depth: Int) -> Bool {
+              guard depth < 22 else { return false }
+              let names = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { attr(element, $0) as? String }
+              if names.contains("Close"), attr(element, kAXRoleAttribute) as? String == kAXButtonRole,
+                 AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return true }
+              return (attr(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains {
+                  dismissSetup($0, depth: depth + 1)
+              }
+          }
+
           guard AXIsProcessTrusted(), let pid = Int32(CommandLine.arguments[1]) else { exit(77) }
           let app = AXUIElementCreateApplication(pid)
           for attempt in 0..<36 {
               var results = Set<String>()
               scan(app, depth: 0, results: &results)
+              if results.contains("System check") {
+                  if dismissSetup(app, depth: 0) { print("Dismissed the first-run system check") }
+                  Thread.sleep(forTimeInterval: 0.5)
+                  continue
+              }
               if results.contains(where: { $0.contains("Reattached to the running terminal") }) {
                   print("Published rc.7 GUI reports attachment to the rc.3 runtime terminal")
                   exit(0)
