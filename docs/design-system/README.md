@@ -130,14 +130,14 @@ Every interactive component defines default, hover, pressed, focus, disabled and
 - [x] Check all eight themes in English and Korean.
 - [x] Verify the Windows minimum window size.
 - [ ] Verify all Windows window controls.
-- [ ] Verify the macOS minimum window size and traffic lights.
+- [x] Verify the macOS minimum window size and traffic lights.
 - [x] Record the independent review.
 
-The independent review covers the component catalog and the published 0.2.0-rc.7 Windows app. The package checks ran on a GitHub-hosted Windows runner.
+The independent review covers the component catalog and the published 0.2.0-rc.7 app. The package checks ran on GitHub-hosted Windows and macOS runners.
 
 | Check | Result |
 | --- | --- |
 | Eight themes in English and Korean | All 16 catalog combinations applied the expected palette and language at 1000 × 600. The title bar fit in all 32 theme, language and platform combinations. [Catalog record](https://github.com/4n5rud/Brachio/issues/418) |
 | Windows minimum window size | The installed app reported a minimum of 1000 × 600 at 96 DPI through Win32. [Windows geometry run](https://github.com/4n5rud/Brachio/actions/runs/47058829910) |
 | Windows window controls | The installed app had a 1 px non-client top inset. Its custom buttons maximized, restored and minimized the OS window. Closing failed after the first-run dialog was dismissed. [Button run](https://github.com/4n5rud/Brachio/actions/runs/47059740713), [close fix](https://github.com/4n5rud/Brachio/pull/905) |
-| macOS minimum window size and traffic lights | The macOS title bar fit with the 80 px inset in the catalog. The minimum size and traffic lights still need verification in the native app. [Review record](https://github.com/4n5rud/Brachio/issues/418) |
+| macOS minimum window size and traffic lights | The macOS title bar fit with the 80 px inset in the catalog. The installed app exposed all three enabled native traffic lights and clamped an 800 × 450 resize request to 1000 × 600. [macOS native run](https://github.com/4n5rud/Brachio/actions/runs/47060326309) |
