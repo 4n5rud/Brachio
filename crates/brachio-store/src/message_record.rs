@@ -458,6 +458,51 @@ pub fn claim_unread_notice(
     Ok(unread)
 }
 
+/// Returns the unread total and a bounded batch of unannounced message IDs.
+///
+/// # Errors
+/// Fails when the database cannot be read.
+pub fn pending_unread_notice(
+    connection: &Connection,
+    to_key: &str,
+) -> Result<(u32, Vec<String>), StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT id FROM messages WHERE to_key = ?1 AND read_at_ms IS NULL AND noticed = 0
+         ORDER BY created_at_ms, id LIMIT 50",
+    )?;
+    let ids = statement
+        .query_map([to_key], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let unread = if ids.is_empty() {
+        0
+    } else {
+        unread_count_for(connection, to_key)?
+    };
+    Ok((unread, ids))
+}
+
+/// Records exactly the notices the hook announced, leaving the messages unread.
+///
+/// # Errors
+/// Fails when the database cannot be updated.
+pub fn acknowledge_unread_notice(
+    connection: &mut Connection,
+    to_key: &str,
+    ids: &[String],
+) -> Result<(), StoreError> {
+    let transaction = connection.transaction()?;
+    {
+        let mut statement = transaction.prepare(
+            "UPDATE messages SET noticed = 1 WHERE to_key = ?1 AND id = ?2 AND noticed = 0",
+        )?;
+        for id in ids {
+            statement.execute(params![to_key, id])?;
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
 /// How many unread messages wait for each receiver.
 ///
 /// # Errors
@@ -559,6 +604,27 @@ mod tests {
         assert_eq!(unread_count_for(&connection, key).expect("unread"), 2);
         mark_read(&mut connection, &["m5"], 30).expect("read");
         assert_eq!(poll(&mut connection), None, "reading alone is silent");
+    }
+
+    #[test]
+    fn a_notice_retries_until_acknowledged_and_does_not_acknowledge_new_mail() {
+        let mut connection = open_in_memory().expect("open");
+        let key = "b:agent";
+        send_message(&connection, &message("m1", key, 10)).expect("send");
+        let first = pending_unread_notice(&connection, key).expect("poll");
+        assert_eq!(first, (1, vec!["m1".to_owned()]));
+        assert_eq!(
+            pending_unread_notice(&connection, key).expect("retry"),
+            first
+        );
+        send_message(&connection, &message("m2", key, 11)).expect("new mail");
+        acknowledge_unread_notice(&mut connection, key, &first.1).expect("ack");
+        acknowledge_unread_notice(&mut connection, key, &first.1).expect("duplicate ack");
+        assert_eq!(
+            pending_unread_notice(&connection, key).expect("poll"),
+            (2, vec!["m2".to_owned()])
+        );
+        assert_eq!(unread_count_for(&connection, key).expect("unread"), 2);
     }
 
     #[test]

@@ -310,7 +310,8 @@ async fn the_mail_hook_speaks_once_per_new_message_and_otherwise_stays_silent() 
         served.await.expect("app task"),
         vec![
             MailRequest::UnreadNotice {
-                key: "task1:agent".into()
+                key: "task1:agent".into(),
+                acknowledge: true,
             };
             3
         ]
@@ -320,6 +321,53 @@ async fn the_mail_hook_speaks_once_per_new_message_and_otherwise_stays_silent() 
         "",
         "no app, no output"
     );
+}
+
+#[tokio::test]
+async fn mail_hook_acknowledges_a_notice_offer_on_its_connection() {
+    use interprocess::local_socket::tokio::prelude::*;
+
+    let endpoint = name();
+    let listener = transport::listen(&endpoint).expect("listen");
+    let serve = async {
+        let mut reader = BufReader::new(listener.accept().await.expect("accept"));
+        let request = read_message(&mut reader, MAX_MESSAGE)
+            .await
+            .expect("read")
+            .expect("request");
+        assert!(matches!(
+            serde_json::from_slice::<MailRequest>(&request).expect("decode"),
+            MailRequest::UnreadNotice {
+                acknowledge: true,
+                ..
+            }
+        ));
+        let ids = vec!["m1".to_owned()];
+        write_message(
+            reader.get_mut(),
+            &MailResponse::NoticeOffer {
+                unread: 2,
+                ids: ids.clone(),
+            },
+            MAX_RESPONSE,
+        )
+        .await
+        .expect("offer");
+        let ack = read_message(&mut reader, MAX_MESSAGE)
+            .await
+            .expect("read")
+            .expect("ack");
+        assert_eq!(
+            serde_json::from_slice::<MailRequest>(&ack).expect("decode"),
+            MailRequest::Ack { ids }
+        );
+    };
+    let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(run_hook("mail", &endpoint, "PostToolUse"), serve)
+    })
+    .await
+    .expect("hook finishes");
+    assert!(output.contains("2 unread messages"));
 }
 
 #[tokio::test]
@@ -354,7 +402,7 @@ async fn concurrent_mail_hooks_announce_waiting_mail_once() {
                 .await
                 .expect("read")
                 .expect("request");
-            let MailRequest::UnreadNotice { key } =
+            let MailRequest::UnreadNotice { key, .. } =
                 serde_json::from_slice(&request).expect("decode")
             else {
                 panic!("expected an unread notice request");

@@ -8,9 +8,9 @@ use brachio_runtime::mailbox::{
     DEFAULT_BATCH, MAX_BATCH, MAX_WAIT_SECS,
 };
 use brachio_store::{
-    child_reports, claim_unread_notice, mark_read, peek_next_batch, pending_gate, recent_messages,
-    reply_recipient, send_message, unread_count_for, unread_counts, Message, NewMessage,
-    TaskRecord,
+    acknowledge_unread_notice, child_reports, claim_unread_notice, mark_read, peek_next_batch,
+    pending_gate, pending_unread_notice, recent_messages, reply_recipient, send_message,
+    unread_count_for, unread_counts, Message, NewMessage, TaskRecord,
 };
 use rusqlite::Connection;
 use serde::Serialize;
@@ -41,11 +41,27 @@ pub fn handle(
             Err("A blocked call is recorded by the hook socket.".to_owned())
         }
         MailRequest::Send(mail) => send(connection, &mail, now_ms, new_id),
-        MailRequest::UnreadNotice { key } => agent_owner(connection, &key).and_then(|_| {
+        MailRequest::UnreadNotice {
+            key,
+            acknowledge: true,
+        } => agent_owner(connection, &key).and_then(|_| {
+            pending_unread_notice(connection, &key)
+                .map(|(unread, ids)| (MailResponse::NoticeOffer { unread, ids }, false))
+                .map_err(|error| error.to_string())
+        }),
+        MailRequest::UnreadNotice {
+            key,
+            acknowledge: false,
+        } => agent_owner(connection, &key).and_then(|_| {
             claim_unread_notice(connection, &key)
                 .map(|unread| (MailResponse::UnreadNotice { unread }, false))
                 .map_err(|error| error.to_string())
         }),
+        MailRequest::NoticeDelivered { key, ids } => {
+            acknowledge_unread_notice(connection, &key, &ids)
+                .map(|()| (MailResponse::UnreadNotice { unread: None }, false))
+                .map_err(|error| error.to_string())
+        }
         MailRequest::Check { key, limit, peek } => check(connection, &key, limit, peek),
         MailRequest::Ack { .. } => Err("An acknowledgement answers a check.".to_owned()),
         MailRequest::Inbox { key, limit } => inbox(connection, &key, limit),

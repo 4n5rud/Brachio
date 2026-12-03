@@ -5,7 +5,7 @@
 //! line of context when there is unread mail the app has yet to announce.
 //! Every failure prints nothing and the agent carries on.
 
-use std::io::Read;
+use std::io::{Read, Write};
 
 use brachio_runtime::approval::{ENDPOINT_VARIABLE, KEY_VARIABLE};
 use brachio_runtime::mailbox::{self, MailRequest, MailResponse};
@@ -24,9 +24,7 @@ pub fn run() {
     let Some(event) = event_name(&input) else {
         return;
     };
-    if let Some(unread) = unread_notice(&endpoint, key) {
-        println!("{}", announcement(&event, unread));
-    }
+    show_unread_notice(&endpoint, key, &event);
 }
 
 pub fn prompt_ready() {
@@ -65,18 +63,34 @@ fn event_name(input: &str) -> Option<String> {
     matches!(event.as_str(), "PostToolUse" | "UserPromptSubmit").then_some(event)
 }
 
-fn unread_notice(endpoint: &str, key: String) -> Option<u32> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn show_unread_notice(endpoint: &str, key: String, event: &str) {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .ok()?;
-    match runtime
-        .block_on(mailbox::call(endpoint, &MailRequest::UnreadNotice { key }))
-        .ok()?
-    {
-        MailResponse::UnreadNotice { unread } => unread,
-        _ => None,
-    }
+    else {
+        return;
+    };
+    let _ = runtime.block_on(mailbox::call_with_ack(
+        endpoint,
+        &MailRequest::UnreadNotice {
+            key,
+            acknowledge: true,
+        },
+        mailbox::CALL_TIMEOUT,
+        |response| {
+            let unread = match response {
+                MailResponse::NoticeOffer { unread, ids } if !ids.is_empty() => Some(*unread),
+                MailResponse::UnreadNotice { unread } => *unread,
+                _ => None,
+            };
+            if let Some(unread) = unread {
+                let mut output = std::io::stdout().lock();
+                writeln!(output, "{}", announcement(event, unread))?;
+                output.flush()?;
+            }
+            Ok(())
+        },
+    ));
 }
 
 fn announcement(event: &str, unread: u32) -> String {
