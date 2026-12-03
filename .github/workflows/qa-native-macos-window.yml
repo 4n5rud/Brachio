@@ -1,0 +1,77 @@
+name: macOS packaged native window verification
+on:
+  push:
+    branches: [test/418-macos-native-window]
+permissions:
+  contents: read
+jobs:
+  native-window:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - name: Query the rc.7 app through macOS Accessibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          mkdir "$fixture/mount" "$fixture/home"
+          curl --fail --location --silent --show-error -o "$fixture/Brachio.dmg" https://github.com/4n5rud/Brachio/releases/download/v0.2.0-rc.7/Brachio_0.2.0-rc.7_aarch64.dmg
+          echo "59b5b81e46487c7f3102ee00a3afe9b4d85d91e6918872745dc4cd43292e6af3  $fixture/Brachio.dmg" | shasum -a 256 -c -
+          hdiutil attach "$fixture/Brachio.dmg" -nobrowse -readonly -mountpoint "$fixture/mount"
+          trap 'hdiutil detach "$fixture/mount" >/dev/null 2>&1 || true' EXIT
+          ditto "$fixture/mount/Brachio.app" "$fixture/Brachio.app"
+          hdiutil detach "$fixture/mount"
+          HOME="$fixture/home" BRACHIO_RUNTIME_ENDPOINT=brachio-native-418 "$fixture/Brachio.app/Contents/MacOS/brachio-app" >"$fixture/app.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat "$fixture/app.log"' EXIT
+          cat > "$fixture/probe.swift" <<'SWIFT'
+          import ApplicationServices
+          import Foundation
+          
+          func attr(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+              var value: CFTypeRef?
+              let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+              return status == .success ? value : nil
+          }
+          
+          func fail(_ message: String, code: Int32 = 1) -> Never {
+              FileHandle.standardError.write(Data((message + "\n").utf8))
+              exit(code)
+          }
+          
+          guard AXIsProcessTrusted() else {
+              fail("The runner has not granted this process Accessibility access", code: 77)
+          }
+          guard let pid = Int32(CommandLine.arguments[1]) else { fail("Invalid app PID") }
+          let app = AXUIElementCreateApplication(pid)
+          var target: AXUIElement?
+          for _ in 0..<40 {
+              target = (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first
+              if target != nil { break }
+              Thread.sleep(forTimeInterval: 0.25)
+          }
+          guard let window = target else { fail("No accessible Brachio window appeared") }
+          for name in [kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute] {
+              guard let value = attr(window, name), CFGetTypeID(value) == AXUIElementGetTypeID() else {
+                  fail("Missing native \(name)")
+              }
+              let button = value as! AXUIElement
+              guard attr(button, kAXRoleAttribute) as? String == kAXButtonRole,
+                    attr(button, kAXEnabledAttribute) as? Bool == true else {
+                  fail("Native \(name) is not an enabled button")
+              }
+              print("Found native \(name)")
+          }
+          var tooSmall = CGSize(width: 800, height: 450)
+          guard let request = AXValueCreate(.cgSize, &tooSmall) else { fail("Could not represent target size") }
+          let result = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, request)
+          guard result == .success else { fail("Native resize request failed: \(result.rawValue)") }
+          Thread.sleep(forTimeInterval: 0.4)
+          var size = CGSize.zero
+          guard let actual = attr(window, kAXSizeAttribute), CFGetTypeID(actual) == AXValueGetTypeID(),
+                AXValueGetValue(actual as! AXValue, .cgSize, &size) else { fail("Could not read resized window") }
+          print("Native window after requesting 800 x 450: \(size.width) x \(size.height)")
+          guard size.width == 1000, size.height == 600 else { fail("Unexpected native minimum size") }
+          SWIFT
+          swiftc "$fixture/probe.swift" -o "$fixture/probe"
+          "$fixture/probe" "$pid"
