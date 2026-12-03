@@ -1,0 +1,148 @@
+name: Windows packaged caption actions
+on:
+  push:
+    branches: [test/418-windows-close-fixed]
+permissions:
+  contents: read
+jobs:
+  native-window:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 12
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - run: pnpm --dir ui install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
+        with:
+          args: --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.release.windows.conf.json --bundles nsis
+      - name: Install the local build and exercise caption buttons
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = @(Get-ChildItem target/release/bundle/nsis -Filter '*x64-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected exactly one local installer' }
+          $destination = Join-Path $env:RUNNER_TEMP 'brachio-native-418'
+          $setup = Start-Process $installer[0].FullName -ArgumentList @('/S', "/D=$destination") -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Setup exit $($setup.ExitCode)" }
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class BrachioWindow {
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Point { public int X, Y; }
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Rect { public int Left, Top, Right, Bottom; }
+              [DllImport("user32.dll")]
+              public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+              [DllImport("user32.dll")]
+              public static extern bool ClientToScreen(IntPtr window, ref Point point);
+              [StructLayout(LayoutKind.Sequential)]
+              public struct MinMaxInfo { public Point Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
+              [DllImport("user32.dll", SetLastError = true)]
+              public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wparam, ref MinMaxInfo info, uint flags, uint milliseconds, out UIntPtr result);
+              [DllImport("user32.dll", EntryPoint="GetWindowLongW")]
+              public static extern int GetWindowLong(IntPtr window, int index);
+              [DllImport("user32.dll")]
+              public static extern bool IsZoomed(IntPtr window);
+              [DllImport("user32.dll")]
+              public static extern bool IsIconic(IntPtr window);
+              [DllImport("user32.dll")]
+              public static extern bool IsWindow(IntPtr window);
+              [DllImport("user32.dll")]
+              public static extern bool ShowWindow(IntPtr window, int command);
+              [DllImport("user32.dll")]
+              public static extern uint GetDpiForWindow(IntPtr window);
+          }
+          '@
+          $env:BRACHIO_RUNTIME_ENDPOINT = 'brachio-native-418'
+          $app = Start-Process (Join-Path $destination 'brachio-app.exe') -PassThru
+          try {
+            $handle = [IntPtr]::Zero
+            for ($i = 0; $i -lt 40 -and $handle -eq [IntPtr]::Zero; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "App exit $($app.ExitCode)" }
+              $handle = $app.MainWindowHandle
+            }
+            if ($handle -eq [IntPtr]::Zero) { throw 'No Win32 main window appeared' }
+            $style = [BrachioWindow]::GetWindowLong($handle, -16)
+            $dpi = [BrachioWindow]::GetDpiForWindow($handle)
+            "Window $handle title $($app.MainWindowTitle), style $('{0:X8}' -f $style), DPI $dpi"
+            if ($dpi -eq 0 -or $style -eq 0) { throw 'Cannot read native window configuration' }
+            $outer = [BrachioWindow+Rect]::new()
+            $client = [BrachioWindow+Point]::new()
+            if (![BrachioWindow]::GetWindowRect($handle, [ref]$outer) -or
+                ![BrachioWindow]::ClientToScreen($handle, [ref]$client)) { throw 'Window geometry query failed' }
+            $topInset = $client.Y - $outer.Top
+            "Non-client top inset $topInset at DPI $dpi"
+            if ($topInset -lt 0 -or $topInset -gt [Math]::Ceiling(12 * $dpi / 96)) { throw 'Unexpected space for native caption' }
+            $info = [BrachioWindow+MinMaxInfo]::new()
+            $result = [UIntPtr]::Zero
+            $sent = [BrachioWindow]::SendMessageTimeout($handle, 0x24, [UIntPtr]::Zero, [ref]$info, 2, 2000, [ref]$result)
+            if ($sent -eq [IntPtr]::Zero) { throw "Window query failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
+            "Minimum tracking size $($info.MinTrackSize.X) x $($info.MinTrackSize.Y) at DPI $dpi"
+            if ($info.MinTrackSize.X -ne [Math]::Round(1000 * $dpi / 96) -or
+                $info.MinTrackSize.Y -ne [Math]::Round(600 * $dpi / 96)) {
+              throw 'Minimum native tracking size did not match the configured logical dimensions'
+            }
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+            function Find-Button($label, $scope = $root) {
+              $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $label)
+              $button = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+              $condition = New-Object System.Windows.Automation.AndCondition($name, $button)
+              return $scope.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+            }
+            function Invoke-Button($label) {
+              $element = Find-Button $label
+              if (!$element) { throw "Could not find $label in WebView UI Automation tree" }
+              $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            }
+            function Wait-For($description, $condition) {
+              Write-Host "Waiting for $description"
+              for ($i = 0; $i -lt 40; $i++) {
+                if (& $condition) { return }
+                Start-Sleep -Milliseconds 250
+              }
+              $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+              $elements | Select-Object -First 60 | ForEach-Object {
+                Write-Host "$($_.Current.ControlType.ProgrammaticName) $($_.Current.Name)"
+              }
+              throw "Did not observe $description"
+            }
+            Wait-For 'custom caption in accessibility tree' { $null -ne (Find-Button 'Maximize or restore') }
+            $systemCheck = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'System check')
+            $dialogType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+            $dialogMatch = New-Object System.Windows.Automation.AndCondition($systemCheck, $dialogType)
+            $dialog = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $dialogMatch)
+            if ($dialog) {
+              $dismiss = Find-Button 'Close' $dialog
+              if (!$dismiss) { throw 'System check dialog has no Close button' }
+              $dismiss.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+              Wait-For 'system check dismissal' { $null -eq $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $dialogMatch) }
+            }
+            Invoke-Button 'Maximize or restore'
+            Wait-For 'maximized state' { [BrachioWindow]::IsZoomed($handle) }
+            Invoke-Button 'Maximize or restore'
+            Wait-For 'restored state' { ![BrachioWindow]::IsZoomed($handle) }
+            Invoke-Button 'Minimize'
+            Wait-For 'minimized state' { [BrachioWindow]::IsIconic($handle) }
+            $null = [BrachioWindow]::ShowWindow($handle, 9)
+            Wait-For 'unminimized state' { ![BrachioWindow]::IsIconic($handle) }
+            Invoke-Button 'Close'
+            Wait-For 'closed state' { ![BrachioWindow]::IsWindow($handle) }
+            'Packaged caption actions changed Win32 window state'
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
