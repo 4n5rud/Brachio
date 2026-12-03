@@ -2416,6 +2416,7 @@ mod git_task_deletion_tests {
 
     #[test]
     fn a_removal_git_refuses_keeps_the_restore_points() {
+        let _runtime_off = crate::runtime_client::RuntimeOff::hold();
         let root = tempfile::tempdir().expect("temp dir");
         let repo_path = root.path().join("repo");
         let locks = TaskWorktreeLocks::default();
@@ -2445,6 +2446,7 @@ mod git_task_deletion_tests {
 
     #[test]
     fn work_added_after_the_preview_refuses_deletion_and_a_fresh_preview_deletes() {
+        let _runtime_off = crate::runtime_client::RuntimeOff::hold();
         let root = tempfile::tempdir().expect("temp dir");
         let repo_path = root.path().join("repo");
         let locks = TaskWorktreeLocks::default();
