@@ -19,6 +19,11 @@ impl Drop for Server {
 }
 
 fn start() -> (Server, Client) {
+    start_with(&[])
+}
+
+/// Starts a runtime that has `inherited` in its own environment.
+fn start_with(inherited: &[(&str, &str)]) -> (Server, Client) {
     let name = format!("launch-{}", &Uuid::new_v4().simple().to_string()[..12]);
     let state = std::env::temp_dir().join(format!("brachio-state-{name}"));
     let server = Server(
@@ -26,6 +31,7 @@ fn start() -> (Server, Client) {
             .args(["--pipe", &name, "--state-dir"])
             .arg(state)
             .arg("serve")
+            .envs(inherited.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -45,12 +51,17 @@ async fn ready(client: &Client) {
 }
 
 fn launch(program: &str, args: &[&str], env: &[&str]) -> Action {
+    launch_without(program, args, env, &[])
+}
+
+fn launch_without(program: &str, args: &[&str], env: &[&str], unset: &[&str]) -> Action {
     Action::Launch {
         key: "agent".to_owned(),
         cwd: std::env::temp_dir(),
         program: program.to_owned(),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         env: env.iter().map(|entry| (*entry).to_owned()).collect(),
+        unset: unset.iter().map(|name| (*name).to_owned()).collect(),
         rows: 30,
         cols: 100,
     }
@@ -74,7 +85,58 @@ async fn a_launched_program_receives_its_arguments_and_environment() {
         )
     };
     client.call(action).await.expect("launch");
+    assert!(output_until_exit(&client).await.contains("launched-ok"));
+}
 
+#[tokio::test]
+async fn a_variable_the_launch_removes_does_not_reach_the_program() {
+    let (_host, client) = start_with(&[
+        ("BRACHIO_INHERITED", "from-the-runtime"),
+        ("BRACHIO_ALSO_INHERITED", "kept"),
+    ]);
+    ready(&client).await;
+    let action = if cfg!(windows) {
+        launch_without(
+            "cmd.exe",
+            &[
+                "/d",
+                "/c",
+                "if defined BRACHIO_INHERITED (echo removed=[no]) else (echo removed=[yes]) & echo kept=[%BRACHIO_ALSO_INHERITED%]",
+            ],
+            &[],
+            &["BRACHIO_INHERITED"],
+        )
+    } else {
+        launch_without(
+            "sh",
+            &[
+                "-c",
+                "echo \"removed=[${BRACHIO_INHERITED+no}${BRACHIO_INHERITED-yes}] kept=[$BRACHIO_ALSO_INHERITED]\"",
+            ],
+            &[],
+            &["BRACHIO_INHERITED"],
+        )
+    };
+    client.call(action).await.expect("launch");
+    let output = output_until_exit(&client).await;
+    assert!(output.contains("removed=[yes]"), "{output}");
+    assert!(output.contains("kept=[kept]"), "{output}");
+}
+
+#[tokio::test]
+async fn a_variable_to_remove_must_be_a_plain_name() {
+    let (_host, client) = start();
+    ready(&client).await;
+    let program = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    let error = client
+        .call(launch_without(program, &[], &[], &["NAME=value"]))
+        .await
+        .expect_err("a name with a value");
+    assert!(error.to_string().contains("plain name"), "{error}");
+}
+
+/// Everything the program under the key "agent" writes until it exits.
+async fn output_until_exit(client: &Client) -> String {
     let (first, mut following) = client
         .follow(Action::Follow {
             key: "agent".to_owned(),
@@ -101,7 +163,7 @@ async fn a_launched_program_receives_its_arguments_and_environment() {
         let Some(reply) = reply else { break };
         exited = absorb(&mut seen, reply);
     }
-    assert!(String::from_utf8_lossy(&seen).contains("launched-ok"));
+    String::from_utf8_lossy(&seen).into_owned()
 }
 
 #[tokio::test]

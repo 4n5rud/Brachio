@@ -433,6 +433,7 @@ pub async fn terminal_open(
                 .into_iter()
                 .map(|(name, value)| format!("{name}={value}"))
                 .collect(),
+            unset: spec.unset,
             rows: spec.rows,
             cols: spec.cols,
         })
@@ -552,12 +553,13 @@ async fn prepare_terminal(
             environment,
         ),
     };
-    let environment = environment.finish(command.env);
+    let (environment, unset) = environment.finish(command.env);
     let spec = SpawnSpec {
         program: command.program.to_string_lossy().into_owned(),
         args: command.args,
         cwd: request.cwd.clone(),
         env: environment,
+        unset,
         rows: request.rows.max(1),
         cols: request.cols.max(1),
     };
@@ -640,7 +642,7 @@ pub(crate) struct LaunchEnvironment {
     /// The app's variables and the profile's.
     pub base: Vec<(String, String)>,
     /// The task's account, applied last.
-    pub account: Vec<(String, String)>,
+    pub account: crate::agent_account_env::AccountEnvironment,
 }
 
 impl LaunchEnvironment {
@@ -662,7 +664,7 @@ impl LaunchEnvironment {
         let given = self
             .base
             .iter()
-            .chain(&self.account)
+            .chain(&self.account.set)
             .rev()
             .find(|(name, _)| name == variable)
             .map(|(_, value)| std::ffi::OsString::from(value));
@@ -680,12 +682,19 @@ impl LaunchEnvironment {
         }
     }
 
-    /// The finished environment, with the adapter's variables placed before the account's.
-    pub fn finish(self, adapter: Vec<(String, String)>) -> Vec<(String, String)> {
-        let mut all = self.base;
-        all.extend(adapter);
-        all.extend(self.account);
-        all
+    /// The finished environment, with the adapter's variables placed before the account's, and
+    /// the inherited variables the terminal does not get. A variable the account removes is not
+    /// set by the app, the profile or the adapter either.
+    pub fn finish(self, adapter: Vec<(String, String)>) -> (Vec<(String, String)>, Vec<String>) {
+        let unset = self.account.unset;
+        let mut all: Vec<_> = self
+            .base
+            .into_iter()
+            .chain(adapter)
+            .filter(|(name, _)| !unset.contains(name))
+            .collect();
+        all.extend(self.account.set);
+        (all, unset)
     }
 }
 
@@ -715,7 +724,7 @@ impl ConfigHome {
 #[derive(Default)]
 pub(crate) struct AgentSetup {
     pub profile: Option<crate::agent_profiles::LaunchAdditions>,
-    pub account: Vec<(String, String)>,
+    pub account: crate::agent_account_env::AccountEnvironment,
 }
 
 fn agent_setup(
@@ -1024,6 +1033,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::agent_account_env::AccountEnvironment;
 
     #[test]
     fn shells_are_told_apart_by_program_name() {
@@ -1154,14 +1164,17 @@ mod tests {
         let setups = [
             AgentSetup {
                 profile: profile(),
-                account: Vec::new(),
+                account: AccountEnvironment::default(),
             },
             AgentSetup {
                 profile: profile(),
-                account: vec![variable(
-                    "CLAUDE_CONFIG_DIR",
-                    &fake_folder("account-claude"),
-                )],
+                account: AccountEnvironment {
+                    set: vec![variable(
+                        "CLAUDE_CONFIG_DIR",
+                        &fake_folder("account-claude"),
+                    )],
+                    unset: Vec::new(),
+                },
             },
         ];
         let expected = [fake_folder("profile-claude"), fake_folder("account-claude")];
@@ -1190,7 +1203,7 @@ mod tests {
                     .expect("launch");
             assert!(resumed);
             assert!(command.args.contains(&"--resume".to_owned()), "{command:?}");
-            let given = last_value(&environment.finish(command.env), "CLAUDE_CONFIG_DIR")
+            let given = last_value(&environment.finish(command.env).0, "CLAUDE_CONFIG_DIR")
                 .expect("the terminal is given a config folder");
             assert_eq!(given, expected);
             assert_eq!(
@@ -1220,7 +1233,7 @@ mod tests {
                     arguments: Vec::new(),
                     environment: vec![variable("CODEX_HOME", &fake_folder("profile-codex"))],
                 }),
-                account: Vec::new(),
+                account: AccountEnvironment::default(),
             },
             &mut Vec::new(),
         );
@@ -1319,7 +1332,10 @@ mod tests {
         };
         let environment = LaunchEnvironment {
             base: Vec::new(),
-            account: vec![variable("CODEX_HOME", &world.home.to_string_lossy())],
+            account: AccountEnvironment {
+                set: vec![variable("CODEX_HOME", &world.home.to_string_lossy())],
+                unset: Vec::new(),
+            },
         };
         let home = environment.config_home(AgentKind::Codex);
         let (passed, accepted) = codex_instructions(&world.hook, key, &home);
@@ -1519,10 +1535,36 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_the_account_removes_is_not_set_by_the_app_the_profile_or_the_adapter() {
+        let environment = LaunchEnvironment {
+            base: vec![
+                variable("OPENAI_API_KEY", "from-a-profile"),
+                variable("BRACHIO_PORT", "4000"),
+            ],
+            account: AccountEnvironment {
+                set: vec![variable("CODEX_HOME", &fake_folder("account"))],
+                unset: vec!["OPENAI_API_KEY".to_owned(), "CODEX_API_KEY".to_owned()],
+            },
+        };
+        let (env, unset) = environment.finish(vec![variable("CODEX_API_KEY", "from-the-adapter")]);
+        assert_eq!(
+            env,
+            [
+                variable("BRACHIO_PORT", "4000"),
+                variable("CODEX_HOME", &fake_folder("account")),
+            ]
+        );
+        assert_eq!(unset, ["OPENAI_API_KEY", "CODEX_API_KEY"]);
+    }
+
+    #[test]
     fn an_empty_or_relative_config_folder_is_not_guessed() {
         let given = |value: &str| LaunchEnvironment {
             base: Vec::new(),
-            account: vec![variable("CLAUDE_CONFIG_DIR", value)],
+            account: AccountEnvironment {
+                set: vec![variable("CLAUDE_CONFIG_DIR", value)],
+                unset: Vec::new(),
+            },
         };
         let none = |_: &str| None;
         let claude = AgentKind::ClaudeCode;
@@ -1540,7 +1582,7 @@ mod tests {
         );
         let unset = LaunchEnvironment {
             base: Vec::new(),
-            account: Vec::new(),
+            account: AccountEnvironment::default(),
         };
         assert_eq!(unset.config_home_with(claude, &none), ConfigHome::Default);
         let app = |value: String| move |_: &str| Some(std::ffi::OsString::from(&value));
@@ -1576,7 +1618,10 @@ mod tests {
         for folder in ["", "relative/claude"] {
             let environment = LaunchEnvironment {
                 base: Vec::new(),
-                account: vec![variable("CLAUDE_CONFIG_DIR", folder)],
+                account: AccountEnvironment {
+                    set: vec![variable("CLAUDE_CONFIG_DIR", folder)],
+                    unset: Vec::new(),
+                },
             };
             let lookups = ConversationLookups {
                 claude: &|_, _| panic!("an unknown folder is not searched"),
@@ -1624,6 +1669,7 @@ mod session_key_tests {
             args: args.into_iter().map(str::to_owned).collect(),
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         }
