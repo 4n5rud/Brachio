@@ -35,3 +35,11 @@ export function launchFailureDetail(reason: string): string {
   if (reason.startsWith(RUNTIME_TOO_OLD)) return t("terminal.runtimeTooOld");
   return reason;
 }
+
+/** What a sign-in or sign-out ended with. */
+export interface AuthOutcome {
+  /** `false` when the person cancelled a sign-in. */
+  completed: boolean;
+  /** The agent's only account signed in while none was the default, and new tasks now use it. */
+  madeDefault: boolean;
+}
