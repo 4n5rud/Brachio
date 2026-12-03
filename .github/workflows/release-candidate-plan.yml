@@ -72,8 +72,14 @@ jobs:
           remote=$(git ls-remote --heads origin "refs/heads/$branch")
           if [ -n "$remote" ]; then
             git fetch origin "refs/heads/$branch"
-            git diff --exit-code FETCH_HEAD -- ||
-              { echo "The existing version branch does not match the prepared tree."; exit 1; }
+            # Main may advance after pushing the branch but before opening its pull request.
+            if ! git merge-base --is-ancestor FETCH_HEAD^ HEAD ||
+               [ "$(git rev-list --count HEAD..FETCH_HEAD)" != 1 ] ||
+               ! git diff --quiet FETCH_HEAD^ FETCH_HEAD -- . ':!Cargo.toml' ':!Cargo.lock' ':!ui/package.json' ||
+               ! git diff --quiet FETCH_HEAD -- Cargo.toml Cargo.lock ui/package.json; then
+              echo "The existing version branch does not match the prepared version files or contains other changes."
+              exit 1
+            fi
           else
             git switch -c "$branch"
             git add -- Cargo.toml Cargo.lock ui/package.json
