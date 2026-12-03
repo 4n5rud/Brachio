@@ -122,14 +122,14 @@ It is ignored by default, so `cargo test --workspace` skips it. The `Memory boun
 
 Installer sizes are the release assets as published. A MiB is 1,048,576 bytes.
 
-| Asset | 0.1.0 | 0.2.0-rc.2 | 0.2.0-rc.3 | 0.2.0-rc.4 | 0.2.0-rc.5 |
-| --- | --- | --- | --- | --- | --- |
-| Windows setup (`x64-setup.exe`) | 8.02 MiB | 8.76 MiB | 8.81 MiB | 9.20 MiB | 9.22 MiB |
-| Windows `.msi` | 10.79 MiB | not published | not published | not published | not published |
-| macOS disk image (`aarch64.dmg`) | 9.23 MiB | 10.00 MiB | 10.06 MiB | 10.49 MiB | 10.53 MiB |
-| macOS `app.tar.gz` | 9.16 MiB | 9.92 MiB | 9.98 MiB | 10.41 MiB | 10.43 MiB |
+| Asset | 0.1.0 | 0.2.0-rc.2 | 0.2.0-rc.3 | 0.2.0-rc.4 | 0.2.0-rc.5 | 0.2.0-rc.6 | 0.2.0-rc.7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Windows setup (`x64-setup.exe`) | 8.02 MiB | 8.76 MiB | 8.81 MiB | 9.20 MiB | 9.22 MiB | 9.29 MiB | 9.32 MiB |
+| Windows `.msi` | 10.79 MiB | not published | not published | not published | not published | not published | not published |
+| macOS disk image (`aarch64.dmg`) | 9.23 MiB | 10.00 MiB | 10.06 MiB | 10.49 MiB | 10.53 MiB | 10.59 MiB | 10.63 MiB |
+| macOS `app.tar.gz` | 9.16 MiB | 9.92 MiB | 9.98 MiB | 10.41 MiB | 10.43 MiB | 10.51 MiB | 10.55 MiB |
 
-Read them with `gh release view v0.2.0-rc.5 --json assets --jq '.assets[] | "\(.name) \(.size)"'` and divide the bytes by 1,048,576.
+Read them with `gh release view v0.2.0-rc.7 --json assets --jq '.assets[] | "\(.name) \(.size)"'` and divide the bytes by 1,048,576.
 
 ### Packaged binaries, 0.2.0-rc.5
 
@@ -161,7 +161,7 @@ The disk image is 0.08 MiB larger than the published 0.2.0-rc.3 one. The commits
 
 Dependency counts from `node scripts/size-baseline.mjs` at the listed commit and release tags.
 
-| Measure | f4313f5 | 0.2.0-rc.4 | 0.2.0-rc.5 |
+| Measure | f4313f5 | 0.2.0-rc.4 | 0.2.0-rc.5–rc.7 |
 | --- | --- | --- | --- |
 | Rust crates in the app's normal and build graph, Windows (`x86_64-pc-windows-msvc`) | 345 | 335 | 324 |
 | Rust crates in the app's normal and build graph, macOS (`aarch64-apple-darwin`) | 336 | 335 | 324 |
