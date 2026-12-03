@@ -1,0 +1,66 @@
+name: Windows native window verification
+on:
+  push:
+    branches: [test/418-windows-native-window]
+permissions:
+  contents: read
+jobs:
+  native-window:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install rc.7 and query its Win32 window
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'Brachio_0.2.0-rc.7_x64-setup.exe'
+          Invoke-WebRequest 'https://github.com/4n5rud/Brachio/releases/download/v0.2.0-rc.7/Brachio_0.2.0-rc.7_x64-setup.exe' -OutFile $installer
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if ($hash -ne '8ccf771f667f888da027c8345e7b3e3faa00ff72290cbef451c15937bddc1b38') { throw 'Unexpected setup hash' }
+          $destination = Join-Path $env:RUNNER_TEMP 'brachio-native-418'
+          $setup = Start-Process $installer -ArgumentList @('/S', "/D=$destination") -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Setup exit $($setup.ExitCode)" }
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class BrachioWindow {
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Point { public int X, Y; }
+              [StructLayout(LayoutKind.Sequential)]
+              public struct MinMaxInfo { public Point Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
+              [DllImport("user32.dll", SetLastError = true)]
+              public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wparam, ref MinMaxInfo info, uint flags, uint milliseconds, out UIntPtr result);
+              [DllImport("user32.dll", EntryPoint="GetWindowLongW")]
+              public static extern int GetWindowLong(IntPtr window, int index);
+              [DllImport("user32.dll")]
+              public static extern uint GetDpiForWindow(IntPtr window);
+          }
+          '@
+          $env:BRACHIO_RUNTIME_ENDPOINT = 'brachio-native-418'
+          $app = Start-Process (Join-Path $destination 'brachio-app.exe') -PassThru
+          try {
+            $handle = [IntPtr]::Zero
+            for ($i = 0; $i -lt 40 -and $handle -eq [IntPtr]::Zero; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "App exit $($app.ExitCode)" }
+              $handle = $app.MainWindowHandle
+            }
+            if ($handle -eq [IntPtr]::Zero) { throw 'No Win32 main window appeared' }
+            $style = [BrachioWindow]::GetWindowLong($handle, -16)
+            $dpi = [BrachioWindow]::GetDpiForWindow($handle)
+            "Window $handle title $($app.MainWindowTitle), style $('{0:X8}' -f $style), DPI $dpi"
+            if ($dpi -eq 0 -or $style -eq 0) { throw 'Cannot read native window configuration' }
+            if (($style -band 0x00C00000) -eq 0x00C00000) { throw 'Unexpected native caption' }
+            $info = [BrachioWindow+MinMaxInfo]::new()
+            $result = [UIntPtr]::Zero
+            $sent = [BrachioWindow]::SendMessageTimeout($handle, 0x24, [UIntPtr]::Zero, [ref]$info, 2, 2000, [ref]$result)
+            if ($sent -eq [IntPtr]::Zero) { throw "Window query failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
+            "Minimum tracking size $($info.MinTrackSize.X) x $($info.MinTrackSize.Y) at DPI $dpi"
+            if ($info.MinTrackSize.X -ne [Math]::Round(1000 * $dpi / 96) -or
+                $info.MinTrackSize.Y -ne [Math]::Round(600 * $dpi / 96)) {
+              throw 'Minimum native tracking size did not match the configured logical dimensions'
+            }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
