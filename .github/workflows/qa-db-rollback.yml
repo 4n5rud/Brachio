@@ -1,0 +1,95 @@
+name: Packaged macOS failed migration rollback
+on:
+  push:
+    branches: [test/755-macos-db-rollback]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Force a migration error and verify the shipped app can retry it
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          export HOME="$fixture/home" USER=qa653
+          unset USERNAME USERPROFILE BRACHIO_RUNTIME_ENDPOINT
+          mkdir -p "$HOME/Library/Application Support/dev.brachio.app" "$fixture/mount" "$fixture/repo"
+          git init -q -b main "$fixture/repo"
+          install_dmg() {
+            curl -fsSL -o "$fixture/Brachio.dmg" "https://github.com/4n5rud/Brachio/releases/download/v$1/Brachio_${1}_aarch64.dmg"
+            echo "$2  $fixture/Brachio.dmg" | shasum -a 256 -c -
+            hdiutil attach "$fixture/Brachio.dmg" -nobrowse -readonly -mountpoint "$fixture/mount"
+            ditto "$fixture/mount/Brachio.app" "$fixture/$1.app"
+            hdiutil detach "$fixture/mount"
+          }
+          install_dmg 0.2.0-rc.3 3340507ff1a66266f98c044c3c6cbabd16a3d7d81fa85712f37538a933525b85
+          install_dmg 0.2.0-rc.7 59b5b81e46487c7f3102ee00a3afe9b4d85d91e6918872745dc4cd43292e6af3
+
+          db="$HOME/Library/Application Support/dev.brachio.app/brachio.db"
+          start_app() {
+            BRACHIO_RUNTIME_ENDPOINT=brachio-db-755 "$fixture/$1.app/Contents/MacOS/brachio-app" >"$fixture/app.log" 2>&1 &
+            app=$!
+            trap 'kill "$app" 2>/dev/null || true; cat "$fixture/app.log"' EXIT
+          }
+          wait_schema() {
+            local expected="$1" version=""
+            for _attempt in {1..30}; do
+              kill -0 "$app"
+              if [ -f "$db" ]; then
+                version="$(sqlite3 -cmd '.timeout 1000' "$db" 'PRAGMA user_version;' || true)"
+                if [ "$version" = "$expected" ]; then return; fi
+              fi
+              sleep 1
+            done
+            echo "Expected schema $expected, observed $version"
+            return 1
+          }
+          start_app 0.2.0-rc.3
+          wait_schema 28
+          kill "$app"
+          wait "$app" || true
+          trap - EXIT
+          python3 - "$db" "$fixture/repo" <<'PY'
+          import sqlite3, sys
+          with sqlite3.connect(sys.argv[1]) as db:
+              db.execute("PRAGMA foreign_keys=ON")
+              db.execute("INSERT INTO repos(id,path,name,default_branch) VALUES (?,?,?,?)",("fixture-repo",sys.argv[2],"Migration QA","main"))
+              db.execute("INSERT INTO tasks(id,repo_id,title,prompt,branch,worktree_path,state,created_at_ms,agent_kind) VALUES (?,?,?,?,?,?,?,?,?)",("fixture-task","fixture-repo","Keep this task","Keep the prompt","main",sys.argv[2],"completed",1,"codex"))
+              db.execute("INSERT INTO sessions (id,task_id,agent_kind,mode,status,started_at_ms) VALUES (?,?,?,?,?,?)",("fixture-session","fixture-task","codex","pty","exited",1))
+          print("Seeded repository, task and session in the database created by shipped rc.3")
+          PY
+          # The final DDL statement in migration 29 fails after earlier DDL has succeeded.
+          sqlite3 "$db" 'CREATE TABLE task_agent_account (fixture_only TEXT);'
+          start_app 0.2.0-rc.7
+          for _attempt in {1..30}; do
+            if ! kill -0 "$app" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if kill -0 "$app" 2>/dev/null; then
+            echo "Damaged fixture did not produce a startup error"
+            exit 1
+          fi
+          if wait "$app"; then
+            echo "The failing startup returned success"
+            exit 1
+          fi
+          test "$(sqlite3 "$db" 'PRAGMA user_version;')" = 28
+          test "$(sqlite3 "$db" "SELECT count(*) FROM sqlite_master WHERE name IN ('agent_accounts','agent_accounts_name','agent_accounts_one_default');")" = 0
+          test "$(sqlite3 "$db" "SELECT title FROM tasks WHERE id='fixture-task';")" = "Keep this task"
+          echo "Migration 29 failed without advancing user_version or leaving a partial table or index"
+          sqlite3 "$db" 'DROP TABLE task_agent_account;'
+          start_app 0.2.0-rc.7
+          wait_schema 32
+          python3 - "$db" <<'PY'
+          import sqlite3, sys
+          with sqlite3.connect(sys.argv[1]) as db:
+              assert db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
+              assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+              assert db.execute("SELECT name FROM repos WHERE id='fixture-repo'").fetchone()==("Migration QA",)
+              assert db.execute("SELECT title,prompt FROM tasks WHERE id='fixture-task'").fetchone()==("Keep this task", "Keep the prompt")
+              assert db.execute("SELECT task_id,mode FROM sessions WHERE id='fixture-session'").fetchone()==("fixture-task", "pty")
+          print("Shipped rc.7 migrated the actual rc.3 database from schema 28 to 32 and preserved all seed rows")
+          PY
