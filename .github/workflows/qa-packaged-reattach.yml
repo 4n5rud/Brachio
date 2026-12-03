@@ -1,0 +1,102 @@
+name: Packaged macOS cross-version reattach
+on:
+  push:
+    branches: [test/653-packaged-macos-reattach]
+permissions:
+  contents: read
+jobs:
+  reattach:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reattach the rc.7 window to a gated long-screen fixture from rc.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          export HOME="$fixture/home" USER=qa653
+          unset USERNAME USERPROFILE BRACHIO_RUNTIME_ENDPOINT
+          mkdir -p "$HOME/Library/Application Support/dev.brachio.app" "$fixture/mount" "$fixture/repo"
+          git init -q -b main "$fixture/repo"
+          install_dmg() {
+            curl -fsSL -o "$fixture/Brachio.dmg" "https://github.com/4n5rud/Brachio/releases/download/v$1/Brachio_${1}_aarch64.dmg"
+            echo "$2  $fixture/Brachio.dmg" | shasum -a 256 -c -
+            hdiutil attach "$fixture/Brachio.dmg" -nobrowse -readonly -mountpoint "$fixture/mount"
+            ditto "$fixture/mount/Brachio.app" "$fixture/$1.app"
+            hdiutil detach "$fixture/mount"
+          }
+          install_dmg 0.2.0-rc.3 3340507ff1a66266f98c044c3c6cbabd16a3d7d81fa85712f37538a933525b85
+          install_dmg 0.2.0-rc.7 59b5b81e46487c7f3102ee00a3afe9b4d85d91e6918872745dc4cd43292e6af3
+          endpoint=$(python3 - <<'PY'
+          import os
+          h=0xcbf29ce484222325
+          for byte in ("qa653\0"+os.environ["HOME"]).encode():
+              h=((h^byte)*0x100000001b3) & ((1<<64)-1)
+          print(f"brachio-qa653-{(h>>32)^(h&0xffffffff):08x}-g6")
+          PY
+          )
+          old="$fixture/0.2.0-rc.3.app/Contents/MacOS/brachio-runtime"
+          "$old" --pipe "$endpoint" --state-dir "$fixture/old" serve >"$fixture/runtime.log" 2>&1 &
+          runtime=$!
+          trap 'kill "$runtime" 2>/dev/null || true; cat "$fixture/runtime.log"' EXIT
+          for _attempt in {1..30}; do
+            if "$old" --pipe "$endpoint" send hello > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          "$old" --pipe "$endpoint" send launch fixture-task:agent "$fixture/repo" /bin/sh             --arg=-c --arg="printf '\033[?1049h\033[H\033[2JBRACHIO SCREEN RECOVERED'; i=0; while [ \$i -lt 6600 ]; do printf '\033[2;1H%01000d' \$i; i=\$((i+1)); done; printf '\033[3;1HREADY'; exec cat"             --rows 50 --cols 179 > "$fixture/launch.json"
+          for _attempt in {1..30}; do
+            "$old" --pipe "$endpoint" send read fixture-task:agent 0 > "$fixture/page.json"
+            if jq -e '.session.output_bytes >= 6291456 and .output.truncated' "$fixture/page.json" > /dev/null; then break; fi
+            sleep 1
+          done
+          jq -e '.session.output_bytes >= 6291456 and .output.truncated and (.session.exited|not)' "$fixture/page.json"
+          python3 - "$fixture/repo" <<'PY'
+          import os, pathlib, sqlite3, sys
+          db=sqlite3.connect(pathlib.Path(os.environ["HOME"])/"Library/Application Support/dev.brachio.app/brachio.db")
+          for index,p in enumerate(sorted(pathlib.Path("crates/brachio-store/migrations").glob("*.sql")),1):
+              db.executescript(p.read_text()+f"\nPRAGMA user_version={index};")
+          with db:
+              db.execute("INSERT INTO repos(id,path,name,default_branch) VALUES (?,?,?,?)",("fixture-repo",sys.argv[1],"Reattach QA","main"))
+              db.execute("INSERT INTO tasks(id,repo_id,title,prompt,branch,worktree_path,state,created_at_ms,agent_kind) VALUES (?,?,?,?,?,?,?,?,?)",("fixture-task","fixture-repo","Long screen reattach","","main",sys.argv[1],"running",1,"codex"))
+          PY
+          "$fixture/0.2.0-rc.7.app/Contents/MacOS/brachio-app" >"$fixture/app.log" 2>&1 &
+          app=$!
+          trap 'kill "$app" "$runtime" 2>/dev/null || true; cat "$fixture/app.log"; cat "$fixture/runtime.log"' EXIT
+          cat > "$fixture/ax.swift" <<'SWIFT'
+          import ApplicationServices
+          import Foundation
+
+          func attr(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+              var value: CFTypeRef?
+              return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+          }
+
+          func scan(_ element: AXUIElement, depth: Int, results: inout Set<String>) {
+              guard depth < 22 else { return }
+              for key in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
+                  if let text = attr(element, key) as? String, !text.isEmpty { results.insert(text) }
+              }
+              for child in attr(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+                  scan(child, depth: depth + 1, results: &results)
+              }
+          }
+
+          guard AXIsProcessTrusted(), let pid = Int32(CommandLine.arguments[1]) else { exit(77) }
+          let app = AXUIElementCreateApplication(pid)
+          for attempt in 0..<36 {
+              var results = Set<String>()
+              scan(app, depth: 0, results: &results)
+              if results.contains(where: { $0.contains("Reattached to the running terminal") }) {
+                  print("Published rc.7 GUI reports attachment to the rc.3 runtime terminal")
+                  exit(0)
+              }
+              if attempt == 35 { print(results.sorted().prefix(24)) }
+              Thread.sleep(forTimeInterval: 0.5)
+          }
+          exit(1)
+          SWIFT
+          swiftc "$fixture/ax.swift" -o "$fixture/ax"
+          "$fixture/ax" "$app"
