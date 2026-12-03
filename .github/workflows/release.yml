@@ -193,12 +193,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      asset_digest: ${{ steps.upload.outputs.asset_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
       - name: Verify the installers and attach their checksums to the draft
+        id: upload
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -210,13 +213,14 @@ jobs:
           gh release download "$TAG" --dir bundles \
             --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg'
           node scripts/release-checksums.mjs "$VERSION" bundles > bundles/SHA256SUMS.txt
-          cd bundles
-          cat SHA256SUMS.txt
+          cat bundles/SHA256SUMS.txt
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
-          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" bundles/SHA256SUMS.txt --clobber
+          asset_digest=$(bash scripts/release-asset-digest.sh "$TAG")
+          echo "asset_digest=$asset_digest" >> "$GITHUB_OUTPUT"
 
   smoke:
-    name: Install and start (${{ matrix.os }})
+    name: Install and start (${{ matrix.os }}) ${{ needs.prepare.outputs.tag }} ${{ needs.prepare.outputs.commit }} ${{ needs.checksums.outputs.asset_digest }}
     needs: [prepare, checksums]
     permissions:
       contents: write
