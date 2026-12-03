@@ -67,6 +67,23 @@ The arguments are the app PID, the number of samples, the pause between samples 
 
 A second instance on the same Mac needs its own bundle identifier, because a single-instance lock keyed on the identifier sends a second launch to the first one. To measure a build beside an installed Brachio, build it with `--config` pointing at a file that sets another `identifier`, start it with its own `BRACHIO_RUNTIME_ENDPOINT` and `HOME`, and leave the installed app's PIDs out of the command. The installed app's tasks and settings are then not loaded and not touched. WebKit ignores `HOME` and keeps its data and cache in the real `~/Library/WebKit` and `~/Library/Caches`, under the other identifier; delete those two folders after the runs.
 
+### Reaching the task states without the window
+
+`scripts/memory-fixture-macos.sh <fixture folder> <tasks> <identifier>` writes a throwaway `HOME` for the measured build: one git project, the given number of open tasks, each in its own worktree with Claude Code as its agent, and a stand-in `claude` in `~/.local/bin` of that `HOME`. The stand-in answers `--version`, prints one line and waits on its terminal, so no agent is installed or signed in and no model is called. It writes the database with the app's own migrations; run it again for each run, because the app records sessions in it.
+
+At launch the app opens the task in front, the first task on a fresh start, and resumes its agent, because "Resume the last task at launch" is on by default. The other tasks stay listed and start nothing until they are opened. So a fixture with one task gives "one task, one agent tab", and a fixture with ten tasks gives ten listed tasks with one agent tab running. The agent tab runs in the runtime, so pass the runtime PID to the sampler and report the runtime group apart from the app and its web view. Ten running agents is the 10-session scenario above and needs each task opened in the window.
+
+```sh
+scripts/memory-fixture-macos.sh "$FIXTURE" 1 dev.brachio.measure
+HOME="$FIXTURE/home" BRACHIO_RUNTIME_ENDPOINT=brachio-measure \
+  target/release/bundle/macos/Brachio.app/Contents/MacOS/brachio-app &
+pgrep -f "brachio-runtime --pipe brachio-measure serve"   # the runtime PID, once the agent tab has started
+```
+
+Wait until the runtime has a child process (the stand-in), warm up for 30 seconds, then run the sampler with the app and runtime PIDs. Stop the app and then the runtime and its children with `kill`. Quitting from the tray icon, or launching a second copy with the same identifier, brings the window to the front.
+
+The app activates and brings its window to the front when it starts. To measure without taking focus from other work, build the measured copy with `"focus": false` in its window settings, next to the other identifier, and with `.activate_ignoring_other_apps(false)` added to `tauri::Builder::default()` in `src-tauri/src/lib.rs`. With both, the app does not activate while another app is in front. Keep that line out of commits; it only changes how the app starts, and state it with the results.
+
 ## Report
 
 - `samples.csv` records elapsed seconds, private bytes per group and in total, process counts, and CPU usage as a percentage of total logical processor capacity. CPU uses consecutive process-time deltas, so the first sample and a process's first appearance lack a CPU delta. Short-lived processes between samples are outside the observation window.
@@ -93,7 +110,7 @@ How the macOS figures were taken:
 - Build: the local, unsigned release build of commit `f4313f5` described in [Local release build, macOS](#local-release-build-macos), built a second time with the bundle identifier changed so it could run beside an installed Brachio. Started from its binary with an empty `HOME` and its own `BRACHIO_RUNTIME_ENDPOINT`, so with no projects, tasks or settings.
 - Capture: for each run a fresh instance, 30 seconds after launch, `scripts/measure-memory-macos.sh <app pid> 60 1`, 60 samples over about 70 seconds; three runs. The installed Brachio and other apps kept running on the same Mac.
 
-The other two states need a project, tasks and a signed-in agent, set up through the app's window, and were not reached from the command line. On Windows, all three states are still to be measured with `scripts/measure-memory.ps1`.
+The other two states are reached with the fixture in [Reaching the task states without the window](#reaching-the-task-states-without-the-window) and are not measured yet. On Windows, all three states are still to be measured with `scripts/measure-memory.ps1`.
 
 ## Automated upper bound
 
