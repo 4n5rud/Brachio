@@ -185,6 +185,7 @@ export function TerminalPane(props: {
   const [outputTrimmed, setOutputTrimmed] = createSignal(false);
   const [promptNote, setPromptNote] = createSignal<"notSent" | "deferred">();
   const [authNeeded, setAuthNeeded] = createSignal(false);
+  const [qaBuffer, setQaBuffer] = createSignal("QA received 0 bytes");
   const [searching, setSearching] = createSignal(false);
   let findInTerminal: (query: string, backwards: boolean) => boolean = () => false;
   let copyTail: () => string = () => "";
@@ -585,10 +586,17 @@ export function TerminalPane(props: {
     }) : undefined;
 
     const setupMarkers = session && !session.agent ? new SetupMarkerFilter() : undefined;
+    let qaBytes = 0;
     function writeOutput(bytes: Uint8Array) {
+      qaBytes += bytes.length;
+      setQaBuffer(`QA received ${qaBytes} bytes`);
       lastOutputAt = Date.now();
       if (!setupMarkers) {
         term.write(bytes, () => {
+          const found = Array.from({ length: term.buffer.active.length }, (_, row) =>
+            term.buffer.active.getLine(row)?.translateToString(true) ?? ""
+          ).join(" ").includes("BRACHIO SCREEN RECOVERED");
+          setQaBuffer(`QA received ${qaBytes} bytes; alternate ${term.buffer.active.type === "alternate"}; marker ${found}`);
           schedulePrompt();
           scheduleMail();
         });
@@ -898,6 +906,7 @@ export function TerminalPane(props: {
       <Show when={restoredFrame()}>
         <Notice tone="info" lead={t("terminal.restored")}>{t("terminal.restoredNote")}</Notice>
       </Show>
+      <div>{qaBuffer()}</div>
       <Show when={continuity()}>{(message) => <Notice tone={CONTINUITY_TONE[message()] ?? "info"}
         lead={message() === "terminal.liveAttached" ? t(message()) : undefined}>
         {message() === "terminal.liveAttached" ? undefined : t(message())}</Notice>}</Show>
