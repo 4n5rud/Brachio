@@ -268,6 +268,119 @@ mod stalled_journal_tests {
     use crate::runtime::Runtime;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_stop_waits_for_journal_removal_without_losing_the_session() {
+        use brachio_runtime::client::ClientError;
+        use brachio_runtime::wire::IO_TIMEOUT;
+
+        let pipe = format!(
+            "stop-stall-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let directory = std::env::temp_dir().join(&pipe);
+        let mut journal = Journal::open(&directory).expect("open journal");
+        let (entered, removal_started) = tokio::sync::oneshot::channel();
+        let (release, unblock) = mpsc::channel();
+        // The initial removal belongs to Ensure. Delay only the subsequent guarded stop.
+        let gate = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<()>>));
+        let removal_gate = Arc::clone(&gate);
+        let unblock = Mutex::new(unblock);
+        journal.before_remove = Some(Box::new(move || {
+            if let Some(entered) = removal_gate.lock().expect("entry gate").take() {
+                let _ = entered.send(());
+                unblock
+                    .lock()
+                    .expect("release gate")
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("test released journal removal");
+            }
+        }));
+
+        let runtime = Arc::new(Runtime::new(Some(journal)));
+        let listener = transport::listen(&pipe).expect("listen");
+        let server = tokio::spawn(run(listener, Arc::clone(&runtime)));
+        let client = Client::new(&pipe);
+        let key = "task:guarded".to_owned();
+        let launched = client
+            .call(Action::Ensure {
+                key: key.clone(),
+                cwd: std::env::temp_dir(),
+            })
+            .await
+            .expect("launch");
+        let ResponseResult::Success { session, .. } = launched.result else {
+            panic!("expected session");
+        };
+        let instance = launched.instance;
+        let session_id = session.session_id.to_string().parse().expect("session ID");
+        assert!(matches!(
+            client
+                .call(Action::StopGuarded {
+                    key: key.clone(),
+                    instance: instance.clone(),
+                    session_id: u64::MAX,
+                })
+                .await,
+            Err(ClientError::Refused(_))
+        ));
+
+        runtime.persist();
+        let journal = runtime.journal.as_ref().expect("journal");
+        assert_eq!(
+            journal.load().expect("read initial journal").records.len(),
+            1
+        );
+        *gate.lock().expect("arm removal gate") = Some(entered);
+        let stopper = Client::new(&pipe);
+        let stop_key = key.clone();
+        let stop_instance = instance.clone();
+        let mut stopping = tokio::spawn(async move {
+            stopper
+                .call(Action::StopGuarded {
+                    key: stop_key,
+                    instance: stop_instance,
+                    session_id,
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(30), removal_started)
+            .await
+            .expect("reached journal removal")
+            .expect("entry signal");
+        assert!(
+            tokio::time::timeout(IO_TIMEOUT + Duration::from_millis(250), &mut stopping)
+                .await
+                .is_err(),
+            "the stop replied while journal removal was blocked"
+        );
+        let live = client
+            .call(Action::Inspect { key: key.clone() })
+            .await
+            .expect("inspect");
+        assert_eq!(live.instance, instance);
+        let ResponseResult::Success { session: live, .. } = live.result else {
+            panic!("expected the same live session");
+        };
+        assert_eq!(live.session_id, session.session_id);
+        assert!(!live.exited);
+
+        release.send(()).expect("release journal removal");
+        let stopped = tokio::time::timeout(Duration::from_secs(10), stopping)
+            .await
+            .expect("stop completed")
+            .expect("join")
+            .expect("stop response");
+        assert!(matches!(stopped.result, ResponseResult::Success { .. }));
+        client.call(Action::Drain).await.expect("drain");
+        tokio::time::timeout(Duration::from_secs(30), server)
+            .await
+            .expect("runtime drained")
+            .expect("join server")
+            .expect("run");
+        assert!(journal.load().expect("read journal").records.is_empty());
+        std::fs::remove_dir_all(directory).expect("remove test journal");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stalled_journal_write_does_not_stop_new_requests() {
         let directory = std::env::temp_dir().join(format!("brachio-stall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
