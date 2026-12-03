@@ -691,10 +691,19 @@ impl LaunchEnvironment {
             .base
             .into_iter()
             .chain(adapter)
-            .filter(|(name, _)| !unset.contains(name))
+            .filter(|(name, _)| !unset.iter().any(|removed| same_variable(removed, name)))
             .collect();
         all.extend(self.account.set);
         (all, unset)
+    }
+}
+
+/// Whether two environment variable names name the same variable. Windows ignores their case.
+fn same_variable(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
     }
 }
 
@@ -1555,6 +1564,20 @@ mod tests {
             ]
         );
         assert_eq!(unset, ["OPENAI_API_KEY", "CODEX_API_KEY"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_removed_variable_is_dropped_whatever_its_case() {
+        let environment = LaunchEnvironment {
+            base: vec![variable("openai_api_key", "from-a-profile")],
+            account: AccountEnvironment {
+                set: Vec::new(),
+                unset: vec!["OPENAI_API_KEY".to_owned()],
+            },
+        };
+        let (env, _) = environment.finish(Vec::new());
+        assert!(env.is_empty(), "{env:?}");
     }
 
     #[test]
