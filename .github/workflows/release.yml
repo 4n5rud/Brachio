@@ -191,3 +191,82 @@ jobs:
           cd bundles
           cat SHA256SUMS.txt
           gh release upload "$TAG" SHA256SUMS.txt --clobber
+
+  smoke:
+    name: Install and start (${{ matrix.os }})
+    needs: [prepare, checksums]
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Launch the macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          mkdir -p "$fixture/downloads" "$fixture/mount" "$fixture/isolated"
+          gh release download "$TAG" --dir "$fixture/downloads" --pattern "Brachio_${VERSION}_aarch64.dmg"
+          hdiutil attach "$fixture/downloads/"*.dmg -nobrowse -readonly -mountpoint "$fixture/mount"
+          trap 'hdiutil detach "$fixture/mount" >/dev/null 2>&1 || true' EXIT
+          ditto "$fixture/mount/Brachio.app" "$fixture/Brachio.app"
+          hdiutil detach "$fixture/mount"
+          app="$fixture/Brachio.app/Contents/MacOS"
+          test -x "$app/brachio-runtime"
+          "$app/brachio" --version | grep -Fx "brachio $VERSION"
+          env -u GH_TOKEN HOME="$fixture/isolated" BRACHIO_RUNTIME_ENDPOINT=brachio-release-smoke "$app/brachio-app" >"$fixture/app.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat "$fixture/app.log"' EXIT
+          for _attempt in {1..40}; do
+            kill -0 "$pid"
+            if test -s "$fixture/isolated/Library/Application Support/dev.brachio.app/brachio.db"; then break; fi
+            sleep 1
+          done
+          test -s "$fixture/isolated/Library/Application Support/dev.brachio.app/brachio.db"
+          sleep 3
+          kill -0 "$pid"
+      - name: Install and launch the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'brachio-release-smoke'
+          $null = New-Item -ItemType Directory -Force $fixture
+          gh release download $env:TAG --dir $fixture --pattern "Brachio_$($env:VERSION)_x64-setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer download failed' }
+          Remove-Item Env:GH_TOKEN
+          $installer = Get-ChildItem $fixture -Filter '*x64-setup.exe' | Select-Object -First 1
+          if (!$installer) { throw 'Installer missing' }
+          $destination = Join-Path $fixture 'installed'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$destination") -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exit code $($setup.ExitCode)" }
+          foreach ($name in @('brachio-app.exe', 'brachio-runtime.exe', 'brachio.exe', 'conpty/conpty.dll', 'conpty/OpenConsole.exe')) {
+            if (!(Test-Path (Join-Path $destination $name) -PathType Leaf)) { throw "Missing installed $name" }
+          }
+          if ((& (Join-Path $destination 'brachio.exe') --version) -ne "brachio $env:VERSION") { throw 'Wrong helper version' }
+          $env:BRACHIO_RUNTIME_ENDPOINT = 'brachio-release-smoke'
+          $app = Start-Process -FilePath (Join-Path $destination 'brachio-app.exe') -PassThru
+          try {
+            $db = Join-Path $env:APPDATA 'dev.brachio.app\brachio.db'
+            for ($i = 0; $i -lt 40 -and !(Test-Path $db); $i++) {
+              $app.Refresh()
+              if ($app.HasExited) { throw "App exited with code $($app.ExitCode)" }
+              Start-Sleep -Seconds 1
+            }
+            if (!(Test-Path $db)) { throw 'App did not initialise its database' }
+            Start-Sleep -Seconds 3
+            $app.Refresh()
+            if ($app.HasExited) { throw "App exited with code $($app.ExitCode)" }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
