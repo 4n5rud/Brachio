@@ -1,0 +1,42 @@
+name: RC7 older-runtime reattachment
+on:
+  push:
+    branches: [test/rc7-previous-runtime]
+permissions:
+  contents: read
+
+jobs:
+  reattach:
+    name: Reattach against shipped ${{ matrix.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [v0.2.0-rc.3, v0.2.0-rc.6]
+    runs-on: macos-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.1
+      - name: Verify and extract the previous runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ matrix.release }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          gh release download "$RELEASE" --dir "$fixture" --pattern '*.dmg' --pattern SHA256SUMS.txt
+          cd "$fixture"
+          grep '\.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+          mkdir mount
+          hdiutil attach ./*.dmg -nobrowse -readonly -mountpoint "$fixture/mount" >/dev/null
+          trap 'hdiutil detach "$fixture/mount" >/dev/null' EXIT
+          ditto mount/Brachio.app/Contents/MacOS/brachio-runtime "$fixture/brachio-runtime"
+          echo "BRACHIO_TEST_RUNTIME_EXECUTABLE=$fixture/brachio-runtime" >> "$GITHUB_ENV"
+      - name: Exercise settled and continuously redrawing alternate screens
+        run: |
+          cargo build --locked -p brachio-runtime
+          cargo test --locked -p brachio-app --lib previous_generations_runtime
