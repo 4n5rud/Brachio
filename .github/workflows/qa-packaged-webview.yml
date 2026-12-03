@@ -1,0 +1,164 @@
+name: Windows packaged app theme verification
+on:
+  push:
+    branches: [test/418-windows-webview]
+permissions:
+  contents: read
+jobs:
+  native-window:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install rc.7 and query its Win32 window
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'Brachio_0.2.0-rc.7_x64-setup.exe'
+          Invoke-WebRequest 'https://github.com/4n5rud/Brachio/releases/download/v0.2.0-rc.7/Brachio_0.2.0-rc.7_x64-setup.exe' -OutFile $installer
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if ($hash -ne '8ccf771f667f888da027c8345e7b3e3faa00ff72290cbef451c15937bddc1b38') { throw 'Unexpected setup hash' }
+          $destination = Join-Path $env:RUNNER_TEMP 'brachio-native-418'
+          $setup = Start-Process $installer -ArgumentList @('/S', "/D=$destination") -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Setup exit $($setup.ExitCode)" }
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class BrachioWindow {
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Point { public int X, Y; }
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Rect { public int Left, Top, Right, Bottom; }
+              [DllImport("user32.dll")]
+              public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+              [DllImport("user32.dll")]
+              public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+              [DllImport("user32.dll")]
+              public static extern bool ClientToScreen(IntPtr window, ref Point point);
+              [StructLayout(LayoutKind.Sequential)]
+              public struct MinMaxInfo { public Point Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
+              [DllImport("user32.dll", SetLastError = true)]
+              public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wparam, ref MinMaxInfo info, uint flags, uint milliseconds, out UIntPtr result);
+              [DllImport("user32.dll", EntryPoint="GetWindowLongW")]
+              public static extern int GetWindowLong(IntPtr window, int index);
+              [DllImport("user32.dll")]
+              public static extern uint GetDpiForWindow(IntPtr window);
+          }
+          '@
+          $env:BRACHIO_RUNTIME_ENDPOINT = 'brachio-native-418'
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=19223'
+          $app = Start-Process (Join-Path $destination 'brachio-app.exe') -PassThru
+          try {
+            $handle = [IntPtr]::Zero
+            for ($i = 0; $i -lt 40 -and $handle -eq [IntPtr]::Zero; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "App exit $($app.ExitCode)" }
+              $handle = $app.MainWindowHandle
+            }
+            if ($handle -eq [IntPtr]::Zero) { throw 'No Win32 main window appeared' }
+            $style = [BrachioWindow]::GetWindowLong($handle, -16)
+            $dpi = [BrachioWindow]::GetDpiForWindow($handle)
+            "Window $handle title $($app.MainWindowTitle), style $('{0:X8}' -f $style), DPI $dpi"
+            if ($dpi -eq 0 -or $style -eq 0) { throw 'Cannot read native window configuration' }
+            $outer = [BrachioWindow+Rect]::new()
+            $client = [BrachioWindow+Point]::new()
+            if (![BrachioWindow]::GetWindowRect($handle, [ref]$outer) -or
+                ![BrachioWindow]::ClientToScreen($handle, [ref]$client)) { throw 'Window geometry query failed' }
+            $topInset = $client.Y - $outer.Top
+            "Non-client top inset $topInset at DPI $dpi"
+            if ($topInset -lt 0 -or $topInset -gt [Math]::Ceiling(12 * $dpi / 96)) { throw 'Unexpected space for native caption' }
+            $info = [BrachioWindow+MinMaxInfo]::new()
+            $result = [UIntPtr]::Zero
+            $sent = [BrachioWindow]::SendMessageTimeout($handle, 0x24, [UIntPtr]::Zero, [ref]$info, 2, 2000, [ref]$result)
+            if ($sent -eq [IntPtr]::Zero) { throw "Window query failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
+            "Minimum tracking size $($info.MinTrackSize.X) x $($info.MinTrackSize.Y) at DPI $dpi"
+            if ($info.MinTrackSize.X -ne [Math]::Round(1000 * $dpi / 96) -or
+                $info.MinTrackSize.Y -ne [Math]::Round(600 * $dpi / 96)) {
+              throw 'Minimum native tracking size did not match the configured logical dimensions'
+            }
+            if (![BrachioWindow]::SetWindowPos($handle, [IntPtr]::Zero, 0, 0, 1000, 600, 0x14)) {
+              throw 'Could not resize the packaged window'
+            }
+            $probe = Join-Path $env:RUNNER_TEMP 'brachio-theme.cjs'
+            @'
+          const assert = require("node:assert/strict");
+          const { setTimeout: sleep } = require("node:timers/promises");
+          
+          async function waitFor(get) {
+            for (let attempt = 0; attempt < 40; attempt++) {
+              try {
+                const value = await get();
+                if (value) return value;
+              } catch (error) {
+                if (attempt === 39) throw error;
+              }
+              await sleep(250);
+            }
+            throw new Error("Timed out waiting for Brachio WebView");
+          }
+          
+          async function main() {
+            const page = await waitFor(async () => {
+              const response = await fetch("http://127.0.0.1:19223/json/list");
+              return (await response.json()).find(({ type, url }) => type === "page" && url.includes("tauri.localhost"));
+            });
+            const socket = new WebSocket(page.webSocketDebuggerUrl);
+            await new Promise((resolve, reject) => {
+              socket.addEventListener("open", resolve, { once: true });
+              socket.addEventListener("error", reject, { once: true });
+            });
+            let id = 0;
+            const pending = new Map();
+            socket.addEventListener("message", ({ data }) => {
+              const reply = JSON.parse(data);
+              const finish = pending.get(reply.id);
+              if (finish) {
+                pending.delete(reply.id);
+                finish(reply);
+              }
+            });
+            const call = (method, params = {}) => new Promise((resolve, reject) => {
+              const key = ++id;
+              pending.set(key, ({ error, result }) => error ? reject(new Error(error.message)) : resolve(result));
+              socket.send(JSON.stringify({ id: key, method, params }));
+            });
+            const evaluate = async (expression) => {
+              const { result, exceptionDetails } = await call("Runtime.evaluate", { expression, returnByValue: true });
+              if (exceptionDetails) throw new Error(exceptionDetails.text);
+              return result.value;
+            };
+            try {
+              await waitFor(() => evaluate('!!document.querySelector(".titlebar-windows")'));
+              for (const color of ["mint", "lilac", "sand", "contrast"]) {
+                for (const mode of ["light", "dark"]) {
+                  for (const locale of ["en", "ko"]) {
+                    const theme = color + "-" + mode;
+                    const state = { "brachio.theme": mode, "brachio.colorTheme": color, "brachio.locale": locale, "brachio.firstRunChecked": "1", "brachio.updateChecks": "off" };
+                    await evaluate('Object.entries(' + JSON.stringify(state) + ').forEach(([key, value]) => localStorage.setItem(key, value))');
+                    await call("Page.reload");
+                    const result = await waitFor(() => evaluate(`(() => {
+                      const root = document.documentElement;
+                      const buttons = [...document.querySelectorAll(".titlebar-windows .window-buttons button")];
+                      if (root.dataset.theme !== ${JSON.stringify(theme)} || root.lang !== ${JSON.stringify(locale)} || buttons.length !== 3) return null;
+                      return {width:innerWidth,height:innerHeight,buttons:buttons.map(button => ({label:button.getAttribute("aria-label"), left:button.getBoundingClientRect().left,right:button.getBoundingClientRect().right}))};
+                    })()`));
+                    assert.equal(result.width, 1000);
+                    assert.equal(result.height, 600);
+                    assert(result.buttons.every(({label, left, right}) => label && left >= 0 && right <= result.width));
+                    assert.equal(result.buttons[0].label, locale === "en" ? "Minimize" : "최소화");
+                    console.log(theme, locale, result.width, result.height, result.buttons.map(({label}) => label).join(" / "));
+                  }
+                }
+              }
+            } finally {
+              socket.close();
+            }
+          }
+          const timeout = setTimeout(() => process.exit(1), 90000);
+          main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => clearTimeout(timeout));
+          '@ | Set-Content -Path $probe -Encoding utf8
+            node $probe
+            if ($LASTEXITCODE -ne 0) { throw 'Packaged WebView checks failed' }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
