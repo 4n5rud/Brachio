@@ -1,9 +1,12 @@
 name: Release
 
-# A maintainer pushes a tag such as v0.1.0 or v0.1.0-rc.1 after merging the version change.
-# The workflow checks the tag, drafts a GitHub release with generated notes, builds the
-# installers and attaches them. The release stays a draft until a maintainer publishes it.
+# A merged candidate version PR or a maintainer's tag starts a draft release.
+# Tag creation and installer builds share one workflow because GITHUB_TOKEN tag pushes
+# do not trigger the push workflow. Publication still happens after installer verification.
 on:
+  pull_request:
+    types: [closed]
+    branches: [main]
   push:
     tags:
       - 'v*'
@@ -12,12 +15,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.event.pull_request.merge_commit_sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Check the tag and draft the release
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.merged &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.title, 'chore: release ') &&
+       contains(github.event.pull_request.title, '-rc.'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -25,40 +34,79 @@ jobs:
     outputs:
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      tag: ${{ steps.tag.outputs.tag }}
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
       - name: Check the tag against the version files and main
         id: tag
+        env:
+          MERGED_PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          commit=$(git rev-parse HEAD)
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            if [[ ! "$MERGED_PR_TITLE" =~ ^chore:\ release\ ([0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+)$ ]]; then
+              echo "Automatic tagging requires a release candidate version PR."
+              exit 1
+            fi
+            tag="v${BASH_REMATCH[1]}"
+            if git diff --quiet HEAD^ HEAD -- Cargo.toml ||
+               git diff --quiet HEAD^ HEAD -- ui/package.json; then
+              echo "The merge must change both version files."
+              exit 1
+            fi
+            if [ -n "$(git diff --name-only HEAD^ HEAD -- . ':!Cargo.toml' ':!Cargo.lock' ':!ui/package.json')" ]; then
+              echo "Automatic tagging requires a version-only merge."
+              exit 1
+            fi
+          fi
+          version="${tag#v}"
           cargo_version=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
           ui_version=$(node -p "require('./ui/package.json').version")
           if [ "$version" != "$cargo_version" ] || [ "$version" != "$ui_version" ]; then
-            echo "Tag $GITHUB_REF_NAME, Cargo.toml $cargo_version and ui/package.json $ui_version must match."
+            echo "Tag $tag, Cargo.toml $cargo_version and ui/package.json $ui_version must match."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "Tag $GITHUB_REF_NAME is not on main."
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "The release commit is not on main."
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$commit" ]; then
+              echo "Tag $tag already points to a different commit."
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git push origin "$commit:refs/tags/$tag"
+          else
+            echo "Tag $tag was not found."
             exit 1
           fi
           case "$version" in
             *-*) prerelease=true ;;
             *) prerelease=false ;;
           esac
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "tag=$tag"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
       - name: Draft the release with generated notes
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.tag.outputs.version }}
           PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME already exists; leaving its notes alone."
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving its notes alone."
             exit 0
           fi
           flags=(--draft --generate-notes --verify-tag --title "Brachio $VERSION")
@@ -71,7 +119,7 @@ jobs:
               flags+=(--notes-start-tag "$previous")
             fi
           fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}"
+          gh release create "$TAG" "${flags[@]}"
 
   build:
     name: Installers (${{ matrix.os }})
@@ -90,6 +138,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -108,14 +159,14 @@ jobs:
         with:
           # MSI only accepts a numeric pre-release suffix, so a release candidate ships the NSIS installer alone.
           args: --config src-tauri/tauri.release.conf.json ${{ matrix.extra_args }} ${{ matrix.os == 'windows-latest' && needs.prepare.outputs.prerelease == 'true' && '--bundles nsis' || '' }}
-          tagName: ${{ github.ref_name }}
+          tagName: ${{ needs.prepare.outputs.tag }}
           releaseName: Brachio ${{ needs.prepare.outputs.version }}
           releaseDraft: true
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
 
   checksums:
     name: Attach SHA-256 checksums
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -123,17 +174,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
       - name: Verify the installers and attach their checksums to the draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           mkdir bundles
-          gh release download "$GITHUB_REF_NAME" --dir bundles \
+          gh release download "$TAG" --dir bundles \
             --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg'
-          node scripts/release-checksums.mjs "${GITHUB_REF_NAME#v}" bundles > bundles/SHA256SUMS.txt
+          node scripts/release-checksums.mjs "$VERSION" bundles > bundles/SHA256SUMS.txt
           cd bundles
           cat SHA256SUMS.txt
-          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
