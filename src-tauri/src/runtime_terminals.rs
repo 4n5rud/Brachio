@@ -1,6 +1,6 @@
 //! Terminals hosted by the independent runtime: they outlive the window and can be re-attached.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use brachio_runtime::wire::{Action, Reply, ResponseResult, StatusInfo, MAX_MESSA
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{spawn, JoinHandle};
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use uuid::Uuid;
 
@@ -491,6 +492,54 @@ pub async fn forget_task_screens(task_id: &str) {
 /// probes or takes the endpoint then would fail or skip the journal, so one caller runs at a time
 /// and only an owner outside the app can make a journal unavailable.
 static RETIRED_JOURNALS: AsyncMutex<()> = AsyncMutex::const_new(());
+
+/// Clears orphaned journals after loading the database, without delaying window setup.
+pub(crate) fn prune_retired_journals(app: AppHandle) {
+    let endpoints = runtime_client::older_endpoints();
+    if endpoints.is_empty() {
+        return;
+    }
+    spawn(async move {
+        let result = tauri::async_runtime::spawn_blocking(move || -> Result<HashSet<String>> {
+            let database = app.state::<crate::workspace::Database>();
+            let connection = database.0.lock().map_err(|error| anyhow!("{error}"))?;
+            // Archived tasks still own their saved screens.
+            let mut query = connection.prepare("SELECT id FROM tasks")?;
+            let rows = query.query_map([], |row| row.get(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await;
+        let task_ids = match result {
+            Ok(Ok(ids)) => Arc::new(ids),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "could not list tasks for retired journal cleanup");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not run retired journal cleanup");
+                return;
+            }
+        };
+        let Ok(state) = brachio_runtime::paths::state_directory() else {
+            return;
+        };
+        let _turn = RETIRED_JOURNALS.lock().await;
+        for endpoint in endpoints {
+            let result = async {
+                if let Some(journal) = OfflineJournal::open(&state, &endpoint).await? {
+                    let task_ids = Arc::clone(&task_ids);
+                    tauri::async_runtime::spawn_blocking(move || journal.prune_orphaned(&task_ids))
+                        .await??;
+                }
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(%error, %endpoint, "could not prune orphaned terminal journals");
+            }
+        }
+    });
+}
 
 async fn forget_task_screens_in(state: Option<&Path>, endpoints: &[String], task_id: &str) {
     let _turn = RETIRED_JOURNALS.lock().await;

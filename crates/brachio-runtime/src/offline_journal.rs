@@ -1,8 +1,8 @@
 //! Read and remove saved screens only while their runtime endpoint has no other owner.
 //!
-//! Retention: a retired generation's saved screens are removed when their task is deleted. There
-//! is no other automatic expiry.
+//! Retention: a retired generation's saved screens are kept while their task exists.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -84,6 +84,40 @@ impl OfflineJournal {
     pub fn forget_task(&self, task_id: &str) -> io::Result<()> {
         forget_task(&self.directory, task_id)
     }
+
+    /// Removes valid saved screens whose task is absent from the application's database.
+    ///
+    /// # Errors
+    /// Returns the first filesystem error.
+    pub fn prune_orphaned(&self, task_ids: &HashSet<String>) -> io::Result<usize> {
+        let mut removed = 0;
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|name| name.ends_with(".json")) else {
+                continue;
+            };
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(record) = serde_json::from_slice::<SavedRecord>(&fs::read(&path)?) else {
+                continue;
+            };
+            let Some((task, terminal)) = record.key.split_once(':') else {
+                continue;
+            };
+            if !task.is_empty()
+                && !terminal.is_empty()
+                && !task_ids.contains(task)
+                && name.strip_suffix(".json") == Some(paths::journal_stem(&record.key).as_str())
+            {
+                fs::remove_file(path)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 fn recover(directory: &Path, key: &str) -> Option<SavedRecord> {
@@ -135,6 +169,51 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn pruning_only_removes_valid_records_for_missing_tasks() {
+        let state =
+            TestState(std::env::temp_dir().join(format!("journal-{}", uuid::Uuid::new_v4())));
+        let endpoint = format!("prune-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let directory = journal_directory(&state.0, &endpoint);
+        fs::create_dir_all(&directory).expect("create journal folder");
+        let record = |key: &str, filename: &str| {
+            let path = directory.join(filename);
+            let contents = serde_json::json!({
+                "key": key, "ansi": "screen", "rows": 24, "cols": 80,
+                "exited": true, "saved_at_ms": 10
+            });
+            fs::write(&path, contents.to_string()).expect("write record");
+            path
+        };
+        let missing = record("deleted:agent", "deleted%3aagent.json");
+        let existing = record("kept:agent", "kept%3aagent.json");
+        let inconsistent = record("deleted:agent", "other%3aagent.json");
+        let damaged = directory.join("deleted%3ashell.json");
+        fs::write(&damaged, b"invalid").expect("write corrupt record");
+
+        let owner = crate::transport::listen(&endpoint).expect("own the endpoint");
+        assert!(super::OfflineJournal::open(&state.0, &endpoint)
+            .await
+            .expect("check owner")
+            .is_none());
+        assert!(missing.exists());
+        drop(owner);
+        let journal = super::OfflineJournal::open(&state.0, &endpoint)
+            .await
+            .expect("open offline")
+            .expect("claim endpoint");
+        assert_eq!(
+            journal
+                .prune_orphaned(&["kept".to_owned()].into_iter().collect())
+                .expect("prune"),
+            1
+        );
+        assert!(!missing.exists());
+        assert!(existing.exists());
+        assert!(inconsistent.exists());
+        assert!(damaged.exists());
     }
 
     #[test]

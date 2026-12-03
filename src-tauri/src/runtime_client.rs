@@ -74,7 +74,7 @@ pub fn hooks_endpoint() -> String {
 }
 
 /// Endpoints of older generations, newest first, then the name used before generations.
-fn older_endpoints() -> Vec<String> {
+pub(crate) fn older_endpoints() -> Vec<String> {
     if env::var(ENDPOINT_VARIABLE).is_ok() {
         return Vec::new();
     }
