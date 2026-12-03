@@ -22,12 +22,12 @@ One version, in two files that must match: `[workspace.package] version` in `Car
 For an existing RC series, run **Actions → Plan a release candidate** or `node scripts/plan-release-candidate.mjs` on a full checkout of `main`. The report proposes the next candidate when a feature, fix, or performance change landed after the current tag. Use the result to prepare the version pull request below.
 
 1. Open a pull request titled `chore: release 0.2.0-rc.1` that changes only the two version files (and the `brachio-*` entries of `Cargo.lock`, which `cargo update --workspace` rewrites). Merge it.
-2. Tag the merge commit on `main` and push the tag:
+2. For a same-repository RC pull request, the Release workflow tags the merge commit on `main`. For a stable release, or when tagging an RC manually, tag the version merge commit and push the tag:
 
    ```sh
    git switch main && git pull
-   git tag v0.2.0-rc.1
-   git push origin v0.2.0-rc.1
+   git tag v0.2.0 <version-merge-commit>
+   git push origin v0.2.0
    ```
 
 3. The **Release** workflow checks that the tag matches both version files and is on `main`, drafts a GitHub release with generated notes, builds the Windows and macOS installers and attaches them.
