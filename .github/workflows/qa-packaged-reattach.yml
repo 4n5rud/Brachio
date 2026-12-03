@@ -100,3 +100,36 @@ jobs:
           SWIFT
           swiftc "$fixture/ax.swift" -o "$fixture/ax"
           "$fixture/ax" "$app"
+          cat > "$fixture/window.swift" <<'SWIFT'
+          import CoreGraphics
+          import Foundation
+          guard let pid = Int32(CommandLine.arguments[1]),
+              let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+              let window = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }),
+              let id = window[kCGWindowNumber as String] as? UInt32 else { exit(1) }
+          print(id)
+          SWIFT
+          cat > "$fixture/read.swift" <<'SWIFT'
+          import Foundation
+          import Vision
+          let request = VNRecognizeTextRequest()
+          request.recognitionLevel = .accurate
+          let source = URL(fileURLWithPath: CommandLine.arguments[1])
+          try VNImageRequestHandler(url: source).perform([request])
+          let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+          if strings.contains(where: { $0.uppercased().replacingOccurrences(of: " ", with: "").contains("BRACHIOSCREENRECOVERED") }) {
+              print("Marker is visible in the packaged app window")
+              exit(0)
+          }
+          print(strings.joined(separator: "\n"))
+          exit(1)
+          SWIFT
+          swiftc "$fixture/window.swift" -o "$fixture/window"
+          swiftc "$fixture/read.swift" -o "$fixture/read"
+          window=$("$fixture/window" "$app")
+          for _attempt in {1..6}; do
+            screencapture -x -o -l "$window" "$fixture/window.png"
+            if "$fixture/read" "$fixture/window.png"; then exit 0; fi
+            sleep 1
+          done
+          exit 1
