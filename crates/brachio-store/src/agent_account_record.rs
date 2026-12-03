@@ -213,6 +213,38 @@ pub fn set_default_agent_account(
     Ok(transaction.commit()?)
 }
 
+/// Makes `id` the agent's default after it first signs in, when it is the agent's only account and
+/// no account is the default yet. Until then new tasks keep the CLI's own login, so an account
+/// that was only added, or whose sign-in failed, never becomes a default that cannot launch.
+/// Returns whether `id` became the default.
+///
+/// # Errors
+/// Fails when the database fails.
+pub fn default_signed_in_account(
+    connection: &Connection,
+    agent: &str,
+    id: &str,
+) -> Result<bool, StoreError> {
+    // One statement, so no other write can slip between the checks and the change. The index
+    // that allows one default per agent still refuses a second default if one ever did.
+    let changed = connection.execute(
+        "UPDATE agent_accounts SET is_default = 1
+         WHERE id = ?1 AND agent = ?2
+           AND NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = ?2 AND is_default = 1)
+           AND NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = ?2 AND id <> ?1)",
+        params![id, agent],
+    );
+    match changed {
+        Ok(changed) => Ok(changed > 0),
+        Err(rusqlite::Error::SqliteFailure(failure, _))
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Removes an account. Tasks that used it keep the id and stop launching.
 ///
 /// # Errors
@@ -277,6 +309,57 @@ mod tests {
             )
             .unwrap();
         connection
+    }
+
+    fn default_id(db: &Connection, agent: &str) -> Option<String> {
+        default_agent_account(db, agent)
+            .unwrap()
+            .map(|account| account.id)
+    }
+
+    #[test]
+    fn the_only_account_becomes_the_default_when_it_first_signs_in() {
+        let db = db();
+        add_agent_account(&db, "a1", "codex", "First", 1).unwrap();
+        assert_eq!(
+            default_id(&db, "codex"),
+            None,
+            "adding alone keeps the CLI login"
+        );
+        assert!(default_signed_in_account(&db, "codex", "a1").unwrap());
+        assert_eq!(default_id(&db, "codex").as_deref(), Some("a1"));
+        // Signing in again changes nothing and says so.
+        assert!(!default_signed_in_account(&db, "codex", "a1").unwrap());
+    }
+
+    #[test]
+    fn signing_in_one_of_several_accounts_leaves_the_default_alone() {
+        let db = db();
+        add_agent_account(&db, "a1", "codex", "First", 1).unwrap();
+        add_agent_account(&db, "a2", "codex", "Second", 2).unwrap();
+        assert!(!default_signed_in_account(&db, "codex", "a1").unwrap());
+        assert_eq!(default_id(&db, "codex"), None);
+        // Another agent's accounts do not count.
+        add_agent_account(&db, "c1", "claude_code", "First", 3).unwrap();
+        assert!(default_signed_in_account(&db, "claude_code", "c1").unwrap());
+        assert_eq!(default_id(&db, "codex"), None);
+    }
+
+    #[test]
+    fn signing_in_keeps_a_default_the_person_chose() {
+        let db = db();
+        add_agent_account(&db, "a1", "codex", "First", 1).unwrap();
+        set_default_agent_account(&db, "codex", Some("a1")).unwrap();
+        assert!(!default_signed_in_account(&db, "codex", "a1").unwrap());
+        assert_eq!(default_id(&db, "codex").as_deref(), Some("a1"));
+        // Removing the default and adding a new account: the new one is alone again.
+        remove_agent_account(&db, "a1").unwrap();
+        add_agent_account(&db, "a2", "codex", "Second", 2).unwrap();
+        assert!(
+            !default_signed_in_account(&db, "other", "a2").unwrap(),
+            "agent must match"
+        );
+        assert!(default_signed_in_account(&db, "codex", "a2").unwrap());
     }
 
     #[test]

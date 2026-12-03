@@ -14,7 +14,7 @@ import { Notice } from "../ui/Notice";
 import { agentLimit, MAX_AGENT_LIMIT, updateAgentLimit } from "../../lib/agent-limit";
 import { Input } from "../ui/Input";
 import { pushToast } from "../../lib/toasts";
-import { accountSelection, listAgentAccounts, type AgentAccount as SavedAgentAccount } from "../../lib/agent-accounts";
+import { accountSelection, type AuthOutcome, listAgentAccounts, type AgentAccount as SavedAgentAccount } from "../../lib/agent-accounts";
 import { SettingRow } from "./SettingRow";
 import { AgentCard, type AccountRowData, type AccountState, type UsageRow } from "./AgentCard";
 
@@ -205,7 +205,11 @@ function AgentAccounts(props: { agent: InstalledAgent }) {
       invalidateAgentReadings();
       setSigningIn(signIn ? accountSelection(account) : null);
       try {
-        await invoke<boolean>("codex_auth_action", { kind, accountId, action: signIn ? "sign_in" : "sign_out" });
+        const outcome = await invoke<AuthOutcome | undefined>("codex_auth_action", { kind, accountId, action: signIn ? "sign_in" : "sign_out" });
+        if (outcome?.madeDefault) {
+          await refetchAccounts();
+          pushToast({ tone: "success", message: t("settings.accountMadeDefault") });
+        }
       } finally {
         setSigningIn(null);
         invalidateAgentReadings();
