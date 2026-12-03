@@ -1,0 +1,32 @@
+name: Plan a release candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Report the next release candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the planner and write the candidate summary
+        run: |
+          set -euo pipefail
+          node --test scripts/plan-release-candidate.test.mjs
+          node scripts/plan-release-candidate.mjs > "$RUNNER_TEMP/brachio-rc-plan.json"
+          cat "$RUNNER_TEMP/brachio-rc-plan.json"
+          {
+            echo '### Release candidate plan'
+            echo
+            echo '```json'
+            cat "$RUNNER_TEMP/brachio-rc-plan.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

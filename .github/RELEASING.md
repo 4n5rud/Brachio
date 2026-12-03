@@ -19,6 +19,8 @@ One version, in two files that must match: `[workspace.package] version` in `Car
 
 ## Per-release steps
 
+For an existing RC series, run **Actions → Plan a release candidate** or `node scripts/plan-release-candidate.mjs` on a full checkout of `main`. The report proposes the next candidate when a feature, fix, or performance change landed after the current tag. Use the result to prepare the version pull request below.
+
 1. Open a pull request titled `chore: release 0.2.0-rc.1` that changes only the two version files (and the `brachio-*` entries of `Cargo.lock`, which `cargo update --workspace` rewrites). Merge it.
 2. Tag the merge commit on `main` and push the tag:
 
