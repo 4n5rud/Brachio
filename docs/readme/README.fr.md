@@ -58,7 +58,7 @@ Les installateurs ne sont pas encore signés. Téléchargez-les uniquement depui
 - **Windows :** si SmartScreen bloque l'installateur, choisissez **Informations complémentaires**, puis **Exécuter quand même**.
 - **macOS :** ouvrez **Réglages Système > Confidentialité et sécurité** et choisissez **Ouvrir quand même** pour Brachio.
 
-La prise en charge de macOS est expérimentale : la CI compile et teste le code Rust sur macOS, mais le runtime des terminaux n'a pas encore été testé sur un vrai Mac.
+La prise en charge de macOS est expérimentale. Le runtime des terminaux fourni a passé un test de base avec un PTY sur un Mac Apple silicon.
 
 **Prérequis :** Git 2.38 ou plus récent, et votre propre compte [Claude Code](https://docs.anthropic.com/en/docs/claude-code) ou [Codex](https://github.com/openai/codex).
 

@@ -58,7 +58,7 @@ Os instaladores ainda não são assinados. Baixe-os somente da página oficial d
 - **Windows:** se o SmartScreen bloquear o instalador, escolha **Mais informações** e depois **Executar assim mesmo**.
 - **macOS:** abra **Ajustes do Sistema > Privacidade e Segurança** e escolha **Abrir Mesmo Assim** para o Brachio.
 
-O suporte ao macOS é experimental: a CI compila e testa o código Rust no macOS, mas o runtime de terminais ainda não foi testado em um Mac real.
+O suporte ao macOS é experimental. O runtime de terminais incluído passou em um teste básico de PTY em um Mac com Apple silicon.
 
 **Requisitos:** Git 2.38 ou mais recente e sua própria conta do [Claude Code](https://docs.anthropic.com/en/docs/claude-code) ou do [Codex](https://github.com/openai/codex).
 
