@@ -1,7 +1,7 @@
 name: Packaged macOS cross-version reattach
 on:
   push:
-    branches: [test/653-packaged-macos-reattach]
+    branches: [test/653-small-frame]
 permissions:
   contents: read
 jobs:
@@ -46,7 +46,7 @@ jobs:
             if "$old" --pipe "$endpoint" send hello > /dev/null 2>&1; then break; fi
             sleep 1
           done
-          "$old" --pipe "$endpoint" send launch fixture-task:agent "$fixture/repo" /bin/sh             --arg=-c --arg="printf '\033[?1049h\033[H\033[2JBRACHIO SCREEN RECOVERED'; i=0; while [ \$i -lt 6600 ]; do printf '\033[2;1H%01000d' \$i; i=\$((i+1)); done; printf '\033[3;1HREADY'; exec cat"             --rows 50 --cols 179 > "$fixture/launch.json"
+          "$old" --pipe "$endpoint" send launch fixture-task:agent "$fixture/repo" /bin/sh             --arg=-c --arg="printf '\033[?1049h\033[H\033[2JBRACHIO SCREEN RECOVERED'; i=0; while [ \$i -lt 6600 ]; do printf '\033[2;1H%01000d' \$i; i=\$((i+1)); done; printf '\033[2;1H\033[JREADY'; exec cat"             --rows 50 --cols 179 > "$fixture/launch.json"
           for _attempt in {1..30}; do
             "$old" --pipe "$endpoint" send read fixture-task:agent 0 > "$fixture/page.json"
             if jq -e '.session.output_bytes >= 6291456 and .output.truncated' "$fixture/page.json" > /dev/null; then break; fi
@@ -64,7 +64,8 @@ jobs:
           PY
           "$old" --pipe "$endpoint" send snapshot fixture-task:agent > "$fixture/before.json"
           jq -e '.screen.alternate_screen and (.screen.ansi | contains("BRACHIO SCREEN RECOVERED"))' "$fixture/before.json"
-          jq -c '.screen | {rows,cols,alternate_screen,cursor,resume_offset}' "$fixture/before.json"
+          jq -c '.screen | {rows,cols,alternate_screen,cursor,resume_offset,frame_bytes:(.ansi|length)}' "$fixture/before.json"
+          jq -e '(.screen.ansi | length) < 1024' "$fixture/before.json"
           RUST_LOG=brachio_app=debug "$fixture/0.2.0-rc.7.app/Contents/MacOS/brachio-app" >"$fixture/app.log" 2>&1 &
           app=$!
           trap 'kill "$app" "$runtime" 2>/dev/null || true; cat "$fixture/app.log"; cat "$fixture/runtime.log"; cat "$HOME/Library/Logs/Brachio/brachio.log"' EXIT
