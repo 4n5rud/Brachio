@@ -70,6 +70,7 @@ jobs:
           trap 'kill "$app" "$runtime" 2>/dev/null || true; cat "$fixture/app.log"; cat "$fixture/runtime.log"; cat "$HOME/Library/Logs/Brachio/brachio.log"' EXIT
           cat > "$fixture/ax.swift" <<'SWIFT'
           import ApplicationServices
+          import AppKit
           import Foundation
 
           func attr(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -109,6 +110,41 @@ jobs:
               }
               if results.contains(where: { $0.contains("Reattached to the running terminal") }) {
                   print("Published rc.7 GUI reports attachment to the rc.3 runtime terminal")
+                  NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+                  if let window = (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first,
+                     let value = attr(window, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
+                      var origin = CGPoint.zero
+                      if AXValueGetValue(value as! AXValue, .cgPoint, &origin) {
+                          let point = CGPoint(x: origin.x + 430, y: origin.y + 245)
+                          for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                              CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.postToPid(pid)
+                          }
+                      }
+                  }
+                  Thread.sleep(forTimeInterval: 0.6)
+                  func command(_ key: CGKeyCode) {
+                      for down in [true, false] {
+                          let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
+                          event?.flags = .maskCommand
+                          event?.postToPid(pid)
+                      }
+                  }
+                  command(3)
+                  Thread.sleep(forTimeInterval: 0.8)
+                  var search = Set<String>()
+                  scan(app, depth: 0, results: &search)
+                  guard search.contains("Find in terminal") else { print("Terminal find field did not open"); exit(0) }
+                  let pasteboard = NSPasteboard.general
+                  pasteboard.clearContents()
+                  pasteboard.setString("BRACHIO SCREEN RECOVERED", forType: .string)
+                  command(9)
+                  Thread.sleep(forTimeInterval: 1)
+                  search.removeAll()
+                  scan(app, depth: 0, results: &search)
+                  print("Terminal find input populated: \(search.contains("BRACHIO SCREEN RECOVERED")); no-match indicator: \(search.contains("No match"))")
+                  for down in [true, false] {
+                      CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down)?.postToPid(pid)
+                  }
                   exit(0)
               }
               if attempt == 35 { print(results.sorted().prefix(24)) }
