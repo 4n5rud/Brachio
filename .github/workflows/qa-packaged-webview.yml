@@ -94,24 +94,29 @@ jobs:
               if (!$element) { throw "Could not find $label in WebView UI Automation tree" }
               $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             }
-            function Wait-For($condition) {
+            function Wait-For($description, $condition) {
+              Write-Host "Waiting for $description"
               for ($i = 0; $i -lt 40; $i++) {
                 if (& $condition) { return }
                 Start-Sleep -Milliseconds 250
               }
-              throw 'Expected native window state was not observed'
+              $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+              $elements | Select-Object -First 60 | ForEach-Object {
+                Write-Host "$($_.Current.ControlType.ProgrammaticName) $($_.Current.Name)"
+              }
+              throw "Did not observe $description"
             }
-            Wait-For { $null -ne (Find-Button 'Maximize or restore') }
+            Wait-For 'custom caption in accessibility tree' { $null -ne (Find-Button 'Maximize or restore') }
             Invoke-Button 'Maximize or restore'
-            Wait-For { [BrachioWindow]::IsZoomed($handle) }
+            Wait-For 'maximized state' { [BrachioWindow]::IsZoomed($handle) }
             Invoke-Button 'Maximize or restore'
-            Wait-For { ![BrachioWindow]::IsZoomed($handle) }
+            Wait-For 'restored state' { ![BrachioWindow]::IsZoomed($handle) }
             Invoke-Button 'Minimize'
-            Wait-For { [BrachioWindow]::IsIconic($handle) }
+            Wait-For 'minimized state' { [BrachioWindow]::IsIconic($handle) }
             $null = [BrachioWindow]::ShowWindow($handle, 9)
-            Wait-For { ![BrachioWindow]::IsIconic($handle) }
+            Wait-For 'unminimized state' { ![BrachioWindow]::IsIconic($handle) }
             Invoke-Button 'Close'
-            Wait-For { ![BrachioWindow]::IsWindow($handle) }
+            Wait-For 'closed state' { ![BrachioWindow]::IsWindow($handle) }
             'Packaged caption actions changed Win32 window state'
           } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id }
