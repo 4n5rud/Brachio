@@ -2,6 +2,11 @@ name: Plan a release candidate
 
 on:
   workflow_dispatch:
+    inputs:
+      open_version_pr:
+        type: boolean
+        description: Open the candidate version pull request if changes are ready
+        default: false
 
 permissions:
   contents: read
@@ -30,3 +35,51 @@ jobs:
             cat "$RUNNER_TEMP/brachio-rc-plan.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+  open-pr:
+    name: Open the candidate version PR
+    if: inputs.open_version_pr && github.ref == 'refs/heads/main'
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: release-version-pr
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: rustup show
+      - name: Prepare and open the version-only PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node scripts/prepare-release-candidate.mjs)
+          if [ -z "$version" ]; then
+            echo "No release candidate changes."
+            exit 0
+          fi
+          branch="chore/release-$version"
+          pr=$(gh pr list --base main --head "$branch" --json url --jq '.[0].url // ""')
+          if [ -n "$pr" ]; then
+            echo "A version pull request is already open: $pr"
+            exit 0
+          fi
+          remote=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [ -n "$remote" ]; then
+            git fetch origin "refs/heads/$branch"
+            git diff --exit-code FETCH_HEAD -- ||
+              { echo "The existing version branch does not match the prepared tree."; exit 1; }
+          else
+            git switch -c "$branch"
+            git add -- Cargo.toml Cargo.lock ui/package.json
+            git -c user.name=github-actions -c user.email=github-actions@github.com \
+              commit -m "chore: release $version"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --base main --head "$branch" --title "chore: release $version" \
+            --body "Prepare $version for maintainer review and CI."
