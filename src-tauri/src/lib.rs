@@ -4,6 +4,10 @@ mod agent_account_env;
 mod agent_accounts;
 mod agent_profiles;
 mod auto_archive;
+// Only the browser tab's web view uses the guard; builds without it keep the guard and its tests.
+#[cfg_attr(not(feature = "browser-tab"), allow(dead_code))]
+mod browser_guard;
+mod browser_view;
 mod child_escalation;
 mod child_task_request;
 mod claude_usage;
@@ -375,6 +379,14 @@ pub fn run() {
             task_pin::task_pin_set,
             task_activity::task_activity_list,
             task_activity::task_activity_record,
+            browser_view::browser_support,
+            browser_view::browser_show,
+            browser_view::browser_place,
+            browser_view::browser_hide,
+            browser_view::browser_close,
+            browser_view::browser_go,
+            browser_view::browser_step,
+            browser_view::browser_clear_data,
             task_tabs::task_open_tabs,
             task_tabs::task_add_tab,
             task_tabs::task_tab_target,

@@ -43,6 +43,8 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [features]
+# The browser tab places a second web view in the main window, which needs Tauri's `unstable` feature.
+browser-tab = ["tauri/unstable"]
 webview-spike = ["tauri/unstable"]
 
 [[example]]
