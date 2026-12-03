@@ -84,7 +84,7 @@ jobs:
           test "$cargo_version" = "$ui_version"
       - name: Public documents
         run: |
-          node --test scripts/check-public-docs.test.mjs
+          node --test scripts/check-public-docs.test.mjs scripts/release-checksums.test.mjs
           node scripts/check-public-docs.mjs
       - name: Size and dependency baseline (report only)
         continue-on-error: true
