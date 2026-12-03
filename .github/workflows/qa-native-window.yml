@@ -27,6 +27,12 @@ jobs:
               [StructLayout(LayoutKind.Sequential)]
               public struct Point { public int X, Y; }
               [StructLayout(LayoutKind.Sequential)]
+              public struct Rect { public int Left, Top, Right, Bottom; }
+              [DllImport("user32.dll")]
+              public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+              [DllImport("user32.dll")]
+              public static extern bool ClientToScreen(IntPtr window, ref Point point);
+              [StructLayout(LayoutKind.Sequential)]
               public struct MinMaxInfo { public Point Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize; }
               [DllImport("user32.dll", SetLastError = true)]
               public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wparam, ref MinMaxInfo info, uint flags, uint milliseconds, out UIntPtr result);
@@ -51,7 +57,13 @@ jobs:
             $dpi = [BrachioWindow]::GetDpiForWindow($handle)
             "Window $handle title $($app.MainWindowTitle), style $('{0:X8}' -f $style), DPI $dpi"
             if ($dpi -eq 0 -or $style -eq 0) { throw 'Cannot read native window configuration' }
-            if (($style -band 0x00C00000) -eq 0x00C00000) { throw 'Unexpected native caption' }
+            $outer = [BrachioWindow+Rect]::new()
+            $client = [BrachioWindow+Point]::new()
+            if (![BrachioWindow]::GetWindowRect($handle, [ref]$outer) -or
+                ![BrachioWindow]::ClientToScreen($handle, [ref]$client)) { throw 'Window geometry query failed' }
+            $topInset = $client.Y - $outer.Top
+            "Non-client top inset $topInset at DPI $dpi"
+            if ($topInset -lt 0 -or $topInset -gt [Math]::Ceiling(12 * $dpi / 96)) { throw 'Unexpected space for native caption' }
             $info = [BrachioWindow+MinMaxInfo]::new()
             $result = [UIntPtr]::Zero
             $sent = [BrachioWindow]::SendMessageTimeout($handle, 0x24, [UIntPtr]::Zero, [ref]$info, 2, 2000, [ref]$result)
