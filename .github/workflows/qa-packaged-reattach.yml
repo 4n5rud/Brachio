@@ -65,9 +65,9 @@ jobs:
           "$old" --pipe "$endpoint" send snapshot fixture-task:agent > "$fixture/before.json"
           jq -e '.screen.alternate_screen and (.screen.ansi | contains("BRACHIO SCREEN RECOVERED"))' "$fixture/before.json"
           jq -c '.screen | {rows,cols,alternate_screen,cursor,resume_offset}' "$fixture/before.json"
-          "$fixture/0.2.0-rc.7.app/Contents/MacOS/brachio-app" >"$fixture/app.log" 2>&1 &
+          RUST_LOG=brachio_app=debug "$fixture/0.2.0-rc.7.app/Contents/MacOS/brachio-app" >"$fixture/app.log" 2>&1 &
           app=$!
-          trap 'kill "$app" "$runtime" 2>/dev/null || true; cat "$fixture/app.log"; cat "$fixture/runtime.log"' EXIT
+          trap 'kill "$app" "$runtime" 2>/dev/null || true; cat "$fixture/app.log"; cat "$fixture/runtime.log"; cat "$HOME/Library/Logs/Brachio/brachio.log"' EXIT
           cat > "$fixture/ax.swift" <<'SWIFT'
           import ApplicationServices
           import Foundation
@@ -138,8 +138,9 @@ jobs:
           let source = URL(fileURLWithPath: CommandLine.arguments[1])
           try VNImageRequestHandler(url: source).perform([request])
           let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-          if strings.contains(where: { $0.uppercased().replacingOccurrences(of: " ", with: "").contains("BRACHIOSCREENRECOVERED") }) {
-              print("Marker is visible in the packaged app window")
+          let marker = CommandLine.arguments[2]
+          if strings.contains(where: { $0.uppercased().replacingOccurrences(of: " ", with: "").contains(marker) }) {
+              print("Marker is visible in the packaged app window: \(marker)")
               exit(0)
           }
           print(strings.joined(separator: "\n"))
@@ -148,9 +149,15 @@ jobs:
           swiftc "$fixture/window.swift" -o "$fixture/window"
           swiftc "$fixture/read.swift" -o "$fixture/read"
           window=$("$fixture/window" "$app")
-          for _attempt in {1..6}; do
+          for _attempt in {1..4}; do
             screencapture -x -o -l "$window" "$fixture/window.png"
-            if "$fixture/read" "$fixture/window.png"; then exit 0; fi
+            if "$fixture/read" "$fixture/window.png" BRACHIOSCREENRECOVERED; then exit 0; fi
             sleep 1
           done
+          "$old" --pipe "$endpoint" send write fixture-task:agent $'LIVE OUTPUT CHECK\n' > /dev/null
+          sleep 2
+          screencapture -x -o -l "$window" "$fixture/window.png"
+          if "$fixture/read" "$fixture/window.png" LIVEOUTPUTCHECK; then
+            echo "Live output is visible even though the original frame was not recognized"
+          fi
           exit 1
