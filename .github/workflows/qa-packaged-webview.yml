@@ -83,11 +83,11 @@ jobs:
             }
             Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-            function Find-Button($label) {
+            function Find-Button($label, $scope = $root) {
               $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $label)
               $button = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
               $condition = New-Object System.Windows.Automation.AndCondition($name, $button)
-              return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+              return $scope.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
             }
             function Invoke-Button($label) {
               $element = Find-Button $label
@@ -107,6 +107,16 @@ jobs:
               throw "Did not observe $description"
             }
             Wait-For 'custom caption in accessibility tree' { $null -ne (Find-Button 'Maximize or restore') }
+            $systemCheck = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'System check')
+            $dialogType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+            $dialogMatch = New-Object System.Windows.Automation.AndCondition($systemCheck, $dialogType)
+            $dialog = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $dialogMatch)
+            if ($dialog) {
+              $dismiss = Find-Button 'Close' $dialog
+              if (!$dismiss) { throw 'System check dialog has no Close button' }
+              $dismiss.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+              Wait-For 'system check dismissal' { $null -eq $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $dialogMatch) }
+            }
             Invoke-Button 'Maximize or restore'
             Wait-For 'maximized state' { [BrachioWindow]::IsZoomed($handle) }
             Invoke-Button 'Maximize or restore'
