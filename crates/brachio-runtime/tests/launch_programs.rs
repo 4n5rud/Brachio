@@ -111,7 +111,7 @@ async fn a_variable_the_launch_removes_does_not_reach_the_program() {
             "sh",
             &[
                 "-c",
-                "echo \"removed=[${BRACHIO_INHERITED+no}${BRACHIO_INHERITED-yes}] kept=[$BRACHIO_ALSO_INHERITED]\"",
+                "if [ -z \"${BRACHIO_INHERITED+set}\" ]; then removed=yes; else removed=no; fi; echo \"removed=[$removed] kept=[$BRACHIO_ALSO_INHERITED]\"",
             ],
             &[],
             &["BRACHIO_INHERITED"],
