@@ -31,6 +31,7 @@ const dropUnsaved = (files: UnsavedFiles) => {
 
 // The code editor and its dependencies load the first time a file tab is shown.
 registerTabSurface("file", () => import("./components/FileTab").then((module) => module.FileTab));
+registerTabSurface("browser", () => import("./components/BrowserTab").then((module) => module.BrowserTab));
 import { EmptyRepo } from "./components/EmptyRepo";
 import { Button } from "./components/ui/Button";
 import { EmptyState } from "./components/ui/EmptyState";
@@ -50,7 +51,6 @@ import { clearDraftProblem, noteDraftProblem, takeDraftProblem } from "./lib/dra
 import { attachImages, attachPastedImage, fileReferences, isImagePath, MAX_ATTACHED_FILES, MAX_ATTACHED_IMAGES } from "./lib/attachments";
 import { Inspector } from "./components/Inspector";
 import { IssueReportDialog } from "./components/IssueReportDialog";
-import { LocalPreview } from "./components/LocalPreview";
 import { NewTaskDialog, type NewTaskInput } from "./components/NewTaskDialog";
 import { ImportWorktreesDialog } from "./components/ImportWorktreesDialog";
 import { AddProjectDialog } from "./components/AddProjectDialog";
@@ -1799,7 +1799,6 @@ export function App() {
         {(repoId) => <CuesDialog repoId={repoId()} repoName={repos().find((item) => item.id === repoId())?.name ?? ""}
           onClose={closeCueManager} />}
       </Show>
-      <LocalPreview />
       <Show when={issueReport() !== undefined}>
         <IssueReportDialog error={issueReport() ?? ""} onClose={() => setIssueReport(undefined)} />
       </Show>

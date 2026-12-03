@@ -18,7 +18,7 @@ import { registerShellCueRunner } from "../lib/cues";
 import { openInEditor } from "../lib/editor";
 import { noteRecentFile } from "../lib/recent-files";
 import { openExternalLink } from "../lib/pr-status";
-import { previewIfRegistered } from "../lib/local-preview";
+import { openInTaskBrowser } from "../lib/local-link";
 import { isMac } from "../lib/shortcut";
 import { findTerminalLinks, joinCells, taskRelativePath, type CellText } from "../lib/terminal-links";
 import { releaseTerminal } from "../lib/terminal-release";
@@ -702,7 +702,7 @@ export function TerminalPane(props: {
       if (link.kind === "url") {
         const external = () => openExternalLink(link.url).catch((failure: unknown) => pushToast({ tone: "error", message: String(failure) }));
         if (!taskId) { void external(); return; }
-        previewIfRegistered(taskId, link.url).then((shown) => { if (!shown) return external(); }, external);
+        openInTaskBrowser(taskId, link.url).then((shown) => { if (!shown) return external(); }, external);
         return;
       }
       const relative = session ? taskRelativePath(link.path, session.cwd) : undefined;
