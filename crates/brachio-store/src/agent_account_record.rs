@@ -61,7 +61,8 @@ fn clean_name(name: &str) -> Result<String, StoreError> {
 fn name_error(error: rusqlite::Error) -> StoreError {
     match &error {
         rusqlite::Error::SqliteFailure(failure, _)
-            if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation
+                && error.to_string().contains("agent_accounts.name") =>
         {
             StoreError::Invalid("An account with this name already exists.".to_owned())
         }
@@ -276,6 +277,16 @@ mod tests {
             )
             .unwrap();
         connection
+    }
+
+    #[test]
+    fn only_a_name_clash_is_reported_as_one() {
+        let db = db();
+        add_agent_account(&db, "a1", "codex", "First", 1).unwrap();
+        let clash = add_agent_account(&db, "a2", "codex", "first", 2).unwrap_err();
+        assert!(clash.to_string().contains("name already exists"), "{clash}");
+        let same_id = add_agent_account(&db, "a1", "codex", "Other", 3).unwrap_err();
+        assert!(!same_id.to_string().contains("name"), "{same_id}");
     }
 
     #[test]
