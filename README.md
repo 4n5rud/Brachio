@@ -53,6 +53,8 @@ Brachio runs on your machine under the MIT license. It uses your existing Claude
 
 All versions and release notes are on the [releases page](https://github.com/4n5rud/Brachio/releases). Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
+To get release notifications, choose **Watch** > **Custom** > **Releases** on the GitHub repository.
+
 The installers are not code signed yet. Download them only from the official Releases page above and compare the file's SHA-256 with `SHA256SUMS.txt`. A matching checksum shows the file arrived intact; it does not show the software is safe.
 
 - **Windows:** if SmartScreen stops the installer, choose **More info**, then **Run anyway**.
