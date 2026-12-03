@@ -82,6 +82,17 @@ pub enum MailRequest {
     UnreadNotice {
         /// The asking terminal.
         key: String,
+        /// Use the output acknowledgement protocol when supported.
+        #[serde(default)]
+        acknowledge: bool,
+    },
+    /// Internal dispatch after verifying a notice acknowledgement on its original connection.
+    #[serde(skip)]
+    NoticeDelivered {
+        /// The terminal that requested the notice.
+        key: String,
+        /// Exact IDs from the server's offer.
+        ids: Vec<String>,
     },
     /// Take the oldest unread messages, or only look at them with `peek`.
     Check {
@@ -263,6 +274,13 @@ pub enum MailResponse {
         /// Total unread messages when a notice was claimed, otherwise absent.
         unread: Option<u32>,
     },
+    /// A notice offer remains eligible until its exact IDs are acknowledged.
+    NoticeOffer {
+        /// Total unread messages.
+        unread: u32,
+        /// Unannounced message IDs included in this offer.
+        ids: Vec<String>,
+    },
     /// Tasks for `peers`.
     Peers {
         /// The open tasks.
@@ -346,18 +364,20 @@ pub async fn call_with_ack(
             .ok_or_else(|| anyhow!("Brachio closed the connection without answering."))?;
         let response = serde_json::from_slice::<MailResponse>(&message)?;
         show(&response)?;
-        if let MailResponse::Messages { messages, .. } = &response {
-            if !messages.is_empty() {
-                let ids = messages.iter().map(|message| message.id.clone()).collect();
-                // The messages were shown; a failed acknowledgement only leaves them unread.
-                if write_message(reader.get_mut(), &MailRequest::Ack { ids }, MAX_MESSAGE)
-                    .await
-                    .is_ok()
-                {
-                    // The app closes once it has handled the acknowledgement.
-                    let _ = read_message(&mut reader, MAX_RESPONSE).await;
-                }
+        let ids: Vec<String> = match &response {
+            MailResponse::Messages { messages, .. } => {
+                messages.iter().map(|message| message.id.clone()).collect()
             }
+            MailResponse::NoticeOffer { ids, .. } => ids.clone(),
+            _ => Vec::new(),
+        };
+        if !ids.is_empty()
+            && write_message(reader.get_mut(), &MailRequest::Ack { ids }, MAX_MESSAGE)
+                .await
+                .is_ok()
+        {
+            // The app closes once it has handled the acknowledgement.
+            let _ = read_message(&mut reader, MAX_RESPONSE).await;
         }
         Ok::<_, anyhow::Error>(response)
     };

@@ -267,6 +267,13 @@ impl Approvals {
         }
         let request: MailRequest = serde_json::from_value(value)?;
         let consuming = matches!(request, MailRequest::Check { peek: false, .. });
+        let notice_key = match &request {
+            MailRequest::UnreadNotice {
+                key,
+                acknowledge: true,
+            } => Some(key.clone()),
+            _ => None,
+        };
         let response = match request {
             MailRequest::CreateTask {
                 key,
@@ -338,6 +345,19 @@ impl Approvals {
             let ids: Vec<String> = messages.iter().map(|message| message.id.clone()).collect();
             if !ids.is_empty() && acknowledged(&mut reader, &ids).await {
                 (self.delivered)(&ids);
+            }
+        }
+        if let (Some(key), MailResponse::NoticeOffer { ids, .. }) = (notice_key, response) {
+            if !ids.is_empty() && acknowledged(&mut reader, &ids).await {
+                let mail = Arc::clone(&self.mail);
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let MailResponse::Error { message } =
+                        mail(MailRequest::NoticeDelivered { key, ids })
+                    {
+                        tracing::warn!(%message, "could not acknowledge the mail notice");
+                    }
+                })
+                .await?;
             }
         }
         Ok(())
