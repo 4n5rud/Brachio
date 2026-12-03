@@ -1,6 +1,7 @@
-import { For, Show, createSignal, createUniqueId, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { stepIndex } from "../../lib/list-step";
+import { reportOverlay } from "../../lib/native-overlay";
 import { Icon } from "../Icon";
 import { Field } from "./Input";
 import "./Input.css";
@@ -59,6 +60,9 @@ export function Combobox(props: ComboboxProps) {
   let shell!: HTMLDivElement;
   let popup: HTMLDivElement | undefined;
   const shown = () => open() && (props.options.length > 0 || props.footer !== undefined);
+  createEffect(() => {
+    if (shown()) onCleanup(reportOverlay({ element: () => popup, modal: false }));
+  });
   const at = () => Math.min(active(), props.options.length - 1);
   const footerRow = () => popup?.querySelector<HTMLElement>('.combobox-footer [role="menuitem"]');
 

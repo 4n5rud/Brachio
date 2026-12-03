@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { stepIndex } from "../../lib/list-step";
+import { reportOverlay } from "../../lib/native-overlay";
 import { Icon } from "../Icon";
 import { Kbd } from "./Kbd";
 import "./Menu.css";
@@ -31,6 +32,7 @@ export function Menu(props: {
   children: JSX.Element;
 }) {
   let menu!: HTMLDivElement;
+  onCleanup(reportOverlay({ element: () => menu, modal: false }));
   const rect = props.anchor.getBoundingClientRect();
   createEffect(() => {
     itemsOf(menu)[0]?.focus();
@@ -106,6 +108,7 @@ export function MenuSubmenu(props: {
   const [box, setBox] = createSignal<{ left: number; top: number }>();
   let row!: HTMLButtonElement;
   let sub: HTMLDivElement | undefined;
+  onCleanup(reportOverlay({ element: () => sub, modal: false }));
   const open = (focusFirst: boolean) => {
     const rect = row.getBoundingClientRect();
     setBox({ left: rect.right - 2, top: rect.top - 5 });
