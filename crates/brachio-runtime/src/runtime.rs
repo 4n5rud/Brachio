@@ -93,6 +93,10 @@ impl Runtime {
             && self.pending_launches.lock().is_ok_and(|launches| {
                 launches.is_empty() && self.manager.ids().is_ok_and(|ids| ids.is_empty())
             })
+            && self
+                .sessions
+                .lock()
+                .is_ok_and(|sessions| sessions.is_empty())
             && self.ended.lock().is_ok_and(|ended| ended.is_empty())
     }
 
@@ -302,7 +306,17 @@ impl Runtime {
         drop(sessions);
         if let Err(error) = self
             .forget(key)
-            .and_then(|()| self.manager.kill(session.id))
+            .and_then(|()| match self.manager.kill(session.id) {
+                Err(_)
+                    if self
+                        .manager
+                        .ids()
+                        .is_ok_and(|ids| !ids.contains(&session.id)) =>
+                {
+                    Ok(())
+                }
+                result => result,
+            })
         {
             lock(&self.stopped)?.remove(key);
             return Err(error);

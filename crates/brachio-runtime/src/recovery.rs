@@ -155,7 +155,13 @@ impl Runtime {
         let active = self.manager.ids()?;
         let ended: Vec<String> = sessions
             .iter()
-            .filter(|(_, session)| !active.contains(&session.id))
+            .filter(|(_, session)| {
+                // The manager removes a child before the flusher publishes its final
+                // output and exit. A closed sink cannot deliver any more events.
+                !active.contains(&session.id)
+                    && (lock(&session.output).is_ok_and(|state| state.exited)
+                        || session.updates.has_changed().is_err())
+            })
             .map(|(key, _)| key.clone())
             .collect();
         for key in ended {
