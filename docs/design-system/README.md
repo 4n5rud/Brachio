@@ -124,3 +124,14 @@ Every interactive component defines default, hover, pressed, focus, disabled and
 - The shared primitives live in `ui/src/components/ui/`, one `.tsx` and one `.css` each: Button, IconButton, Input, Combobox, Menu, Tooltip, Toggle, SegmentedControl, Kbd, PathLink, Dialog, ConfirmDialog, Toast, Notice, EmptyState.
 - Open the component catalog with `pnpm --dir ui dev`, then `http://localhost:5173/catalog.html`. It shows every primitive in every state, with a switcher for the 8 themes and for English and Korean, to compare against `components/<Name>/preview.html`. The catalog is a dev-server page only and is not part of `vite build`.
 - Confirmations use `confirmDialog()`, errors and results use `pushToast()`; the native `confirm` and `alert` are not used.
+
+## Release checklist
+
+Latest independent review covers the component catalog and the published 0.2.0-rc.7 Windows app. The package checks ran on a GitHub-hosted Windows runner.
+
+| Status | Check | Result |
+| --- | --- | --- |
+| [x] | Eight themes in English and Korean | All 16 catalog combinations applied the expected palette and language at 1000 × 600. The title bar fit in all 32 theme, language and platform combinations. [Catalog record](https://github.com/4n5rud/Brachio/issues/418) |
+| [x] | Windows minimum window size | The installed app reported a minimum of 1000 × 600 at 96 DPI through Win32. [Windows geometry run](https://github.com/4n5rud/Brachio/actions/runs/47058829910) |
+| [ ] | Windows window controls | The installed app had a 1 px non-client top inset. Its custom buttons maximized, restored and minimized the OS window. Closing failed after the first-run dialog was dismissed. [Button run](https://github.com/4n5rud/Brachio/actions/runs/47059740713), [close fix](https://github.com/4n5rud/Brachio/pull/905) |
+| [ ] | macOS minimum window size and traffic lights | The macOS title bar fit with the 80 px inset in the catalog. The minimum size and traffic lights still need verification in the native app. [Review record](https://github.com/4n5rud/Brachio/issues/418) |
