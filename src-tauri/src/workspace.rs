@@ -2244,6 +2244,7 @@ pub(crate) mod folder_task_deletion_tests {
             args: args.into_iter().map(str::to_owned).collect(),
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         }

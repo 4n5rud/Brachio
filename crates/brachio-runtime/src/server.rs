@@ -465,6 +465,7 @@ mod drain_tests {
             args,
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         };

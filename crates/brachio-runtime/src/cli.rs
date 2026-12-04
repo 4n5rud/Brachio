@@ -38,7 +38,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = protocol::CURRENT)]
         protocol: u8,
         #[command(subcommand)]
-        action: Action,
+        action: Box<Action>,
     },
 }
 
@@ -53,7 +53,7 @@ pub(crate) async fn run() -> Result<()> {
                 Liveness::Dead => "terminal runtime is not running",
                 _ => "cannot tell whether the terminal runtime is running",
             };
-            request(connected.context(reason)?, protocol, action).await
+            request(connected.context(reason)?, protocol, *action).await
         }
     }
 }
