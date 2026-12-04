@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import { t } from "../i18n";
-import { closePreview, localPreview } from "../lib/local-preview";
+import { closePreview, localPreview } from "../lib/local-link";
 import { openExternalLink } from "../lib/pr-status";
 import { pushToast } from "../lib/toasts";
 import { Button } from "./ui/Button";
