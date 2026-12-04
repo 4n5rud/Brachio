@@ -244,9 +244,16 @@ export function TerminalPane(props: {
         // WebGL unavailable: xterm keeps its DOM renderer.
       }
     };
+    // Disposing the addon can throw (it did when the task view closed for the board).
+    // A throw here must not skip the rest of the cleanup, which releases the session and the terminal.
     const stopWebgl = () => {
-      webgl?.dispose();
+      const addon = webgl;
       webgl = null;
+      try {
+        addon?.dispose();
+      } catch (failure) {
+        console.warn("Could not release the terminal's WebGL renderer", failure);
+      }
     };
     copyTail = () => {
       const buffer = term.buffer.active;
