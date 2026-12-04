@@ -27,8 +27,10 @@ describe("wanting the computer kept awake", () => {
     expect(wants([blocked])).toBe(false);
   });
 
-  it("counts an agent whose state is not known yet as working", () => {
-    expect(wants([{ state: "unknown" }])).toBe(true);
+  it("does not count an agent whose state is not known as working", () => {
+    expect(wants([{ state: "unknown" }])).toBe(false);
+    expect(wants([{ state: "unknown" }, idle])).toBe(false);
+    expect(wants([{ state: "unknown" }, working])).toBe(true);
   });
 
   it("lets go when the setting is turned off and wants it again when turned on", () => {

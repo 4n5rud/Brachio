@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createSignal } from "solid-js";
 import type { AgentState } from "./status";
-import { taskGroup } from "./tasks";
 
 const STORAGE_KEY = "brachio.keepAwake";
 
@@ -47,14 +46,18 @@ export function detectKeepAwake(): void {
 /** Holds the computer awake or lets it sleep; rejects when the system refuses. */
 export const holdAwake = (on: boolean) => invoke<void>("keep_awake_set", { on });
 
-/** Whether the computer should be held awake now: the setting is on, it works here, and an agent works. */
+/**
+ * Whether the computer should be held awake now: the setting is on, it works here, and an agent
+ * reports that it works. An agent whose state is unknown (for example a task not opened since the
+ * app started) does not count, so such a task cannot hold the computer awake on its own.
+ */
 export function wantsKeepAwake(input: {
   enabled: boolean;
   supported: boolean;
   taskStatuses: readonly AgentState[];
   sessionStatuses?: readonly AgentState[];
 }): boolean {
-  return input.enabled && input.supported && [...input.taskStatuses, ...(input.sessionStatuses ?? [])].some((status) => taskGroup(status) === "working");
+  return input.enabled && input.supported && [...input.taskStatuses, ...(input.sessionStatuses ?? [])].some((status) => status.state === "working");
 }
 
 /** Sends the wish to the app. A failure to hold is reported; a failure to let go is not. */

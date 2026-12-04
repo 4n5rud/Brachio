@@ -50,7 +50,9 @@ test("agent status and setting changes control the actual app's awake request", 
   dispose = render(() => <App />, root);
   await vi.waitFor(() => expect(mocks.taskView).toBeDefined());
   const requested = () => mocks.invoke.mock.calls.filter(([command]) => command === "keep_awake_set").at(-1)?.[1]?.on;
-  // Unknown is deliberately treated as potentially working until status arrives.
+  // Tasks whose agents have not reported yet do not hold the computer awake.
+  await vi.waitFor(() => expect(requested()).toBe(false));
+  mocks.taskView?.onStatus("t2", "t2:agent", { state: "working" }, null);
   await vi.waitFor(() => expect(requested()).toBe(true));
   mocks.taskView?.onStatus("t1", "t1:agent", { state: "idle" }, null);
   mocks.taskView?.onStatus("t2", "t2:agent", { state: "idle" }, null);
