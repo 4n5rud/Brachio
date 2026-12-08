@@ -81,6 +81,11 @@
 .tab-item[data-temporary] > .tab {
   font-style: italic;
 }
+/* A browser tab's site icon, in the place of the globe. */
+.tab-favicon {
+  object-fit: contain;
+  border-radius: var(--radius-xs);
+}
 /* Unsaved edits in a file tab. */
 .tab-unsaved {
   flex: none;

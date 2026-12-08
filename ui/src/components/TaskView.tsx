@@ -6,7 +6,7 @@ import { terminalExcerpt } from "../lib/attachments";
 import { takeDraftProblem } from "../lib/draft-problem";
 import { readTerminalTail, terminalTailKeys } from "../lib/terminal-tail";
 import { Button } from "./ui/Button";
-import { For, Show, createComputed, createResource, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { For, Show, createComputed, createResource, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 import type { TaskRow } from "../lib/tasks";
@@ -36,6 +36,9 @@ import { loadRecentSpec, saveRecentSpec, sameSpec, tabKey, tabLabels, type TabSp
   type TaskTab } from "../lib/task-tabs";
 import { agentOfKind, agentOfTab, hasTerminal, isAgentTab, isTabKind, type AgentTabKind } from "../lib/tab-kinds";
 import { TabContentHost } from "./TabSurface";
+import { BrowserFavicon } from "./BrowserFavicon";
+import { browserSupport, closeView, forgetView, normalizeAddress, pageOf } from "../lib/browser-view";
+import { firstLocalPage } from "../lib/local-link";
 import { forgetTabState, isContentKind, planContentOpen, tabToEvict } from "../lib/tab-content";
 import { markUnsaved } from "../lib/editor-settings";
 import { confirmDialog } from "./ui/ConfirmDialog";
@@ -224,7 +227,7 @@ export function TaskView(props: {
     installedShells().find((shell) => id === null ? shell.isDefault : shell.id === id) ?? { id: id ?? "" };
   const shellName = (id: string | null) =>
     installedShells().find((shell) => id === null ? shell.isDefault : shell.id === id)?.name ?? t("task.shell");
-  const labels = createMemo(() => tabLabels(props.task.agent, tabsOf(props.task.id), shellName));
+  const labels = createMemo(() => tabLabels(props.task.agent, tabsOf(props.task.id), shellName, (tabId) => pageOf(tabId)?.title));
   onCleanup(registerGoToSource(() => tabsOf(props.task.id).map((tab) => ({
     id: `tab:${props.task.id}:${tab.id}`,
     projectId: props.task.repoId ?? "",
@@ -297,6 +300,7 @@ export function TaskView(props: {
       const wasSelected = isTabSelected(id, tab);
       setTabsByTask((current) => new Map(current).set(id, tabsOf(id).filter((other) => other.id !== tab.id)));
       forgetTabState(tabKey(id, tab));
+      if (tab.kind === "browser") forgetView(tab.id);
       // Only once the tab is really gone: a refused close keeps its queued prompts.
       clearTabQueue(tabKey(id, tab));
       setTabDirty(tab.id, false);
@@ -416,6 +420,22 @@ export function TaskView(props: {
       update(before);
       setTabError(id, String(failure));
     });
+  };
+  // A new browser tab asks for its address, offering the task's first local server.
+  const [browser] = createResource(browserSupport);
+  const [pageDraft, setPageDraft] = createSignal<{ value: string; error?: string }>();
+  const askForPage = async () => {
+    const first = await firstLocalPage(props.task.id).catch(() => undefined);
+    setPageDraft({ value: first ?? "" });
+  };
+  const openPage = (text: string) => {
+    const url = normalizeAddress(text);
+    if (!url) {
+      setPageDraft({ value: text, error: t("browser.badAddress") });
+      return;
+    }
+    setPageDraft(undefined);
+    void requestContent({ taskId: props.task.id, kind: "browser", target: url });
   };
   const closeTabs = async (tabs: readonly TaskTab[]) => {
     for (const tab of tabs) await closeTab(tab);
@@ -655,7 +675,12 @@ export function TaskView(props: {
   const [waking, setWaking] = createSignal<ReadonlySet<string>>(new Set());
   createComputed(() => {
     const live = new Set(mounted());
-    for (const id of props.openIds) if (!live.has(id)) parkedIds.add(id);
+    for (const id of props.openIds) {
+      if (live.has(id) || parkedIds.has(id)) continue;
+      parkedIds.add(id);
+      // A parked task gives back its pages' memory; each page opens again at its address when shown.
+      for (const tab of untrack(() => tabsOf(id))) if (tab.kind === "browser") closeView(tab.id);
+    }
     for (const id of live) {
       if (!parkedIds.delete(id)) continue;
       setWaking((current) => new Set(current).add(id));
@@ -723,7 +748,9 @@ export function TaskView(props: {
                 onDblClick={() => keepTab(props.task.id, tab)}
                 onContextMenu={(event) => { event.preventDefault(); setTabActions({ anchor: event.currentTarget, tab }); }}>
                 <Show when={agentOfTab(tab)} fallback={
-                  <Show when={tab.kind === "shell"} fallback={<Icon name={tab.kind === "browser" ? "globe" : "file"} class="icon-sm" />}>
+                  <Show when={tab.kind === "shell"} fallback={tab.kind === "browser"
+                    ? <BrowserFavicon tabId={tab.id} target={tab.target} />
+                    : <Icon name="file" class="icon-sm" />}>
                     <ShellIcon shell={shellOf(tab.shell)} class="icon-sm" />
                   </Show>}>
                   {(agent) => (
@@ -829,6 +856,13 @@ export function TaskView(props: {
             </Menu>
           )}
         </Show>
+        <Show when={pageDraft()}>
+          {(draft) => (
+            <RenameDialog title={t("browser.openTitle")} label={t("browser.address")} saveLabel={t("browser.openSave")}
+              value={draft().value} maxLength={2048} hint={t("browser.openHint")} error={draft().error}
+              onSave={openPage} onClose={() => setPageDraft(undefined)} />
+          )}
+        </Show>
         <Show when={renamingTab()}>
           {(tab) => (
             <RenameDialog title={t("rename.tab")} value={labels().get(tab().id) ?? ""} maxLength={60} allowEmpty
@@ -876,6 +910,12 @@ export function TaskView(props: {
                   </MenuItem>
                 )}
               </For>
+              <Show when={browser()?.available}>
+                <MenuItem icon={<Icon name="globe" class="icon-sm" />} disabled={!tabsReady() || tabsSaving()}
+                  onSelect={() => { setTabMenu(undefined); void askForPage(); }}>
+                  {t("tab.browser")}
+                </MenuItem>
+              </Show>
               <MenuSeparator />
               <MenuItem icon={<Icon name="split" class="icon-sm" />}
                 onSelect={() => { setTabMenu(undefined); setLayout(layout() === "split" ? "agent" : "split"); }}>

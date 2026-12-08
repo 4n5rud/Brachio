@@ -1,0 +1,48 @@
+/* A web page in a task tab: the address bar on top, notices, then the area the native page covers. */
+.browser-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-panel);
+}
+.browser-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--size-tabs);
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--color-line);
+}
+.browser-address {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  box-sizing: border-box;
+  margin: 0 var(--space-1);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-canvas);
+  padding: 0 var(--space-2);
+  color: var(--color-text);
+  font: var(--text-label);
+}
+.browser-address:focus {
+  outline: none;
+  border-color: var(--color-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-focus) 22%, transparent);
+}
+.browser-address:disabled {
+  opacity: 0.45;
+}
+.browser-refused-url {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+/* The native page is placed over this area; the color shows only before it appears or while it hides. */
+.browser-page {
+  flex: 1;
+  min-height: 0;
+  background: var(--color-canvas);
+}

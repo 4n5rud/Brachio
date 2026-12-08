@@ -31,6 +31,7 @@ const dropUnsaved = (files: UnsavedFiles) => {
 
 // The code editor and its dependencies load the first time a file tab is shown.
 registerTabSurface("file", () => import("./components/FileTab").then((module) => module.FileTab));
+registerTabSurface("browser", () => import("./components/BrowserTab").then((module) => module.BrowserTab));
 import { EmptyRepo } from "./components/EmptyRepo";
 import { Button } from "./components/ui/Button";
 import { EmptyState } from "./components/ui/EmptyState";

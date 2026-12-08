@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import { reportOverlay } from "../../lib/native-overlay";
 import { shiftIntoWindow } from "../../lib/tooltip-fit";
 import { Kbd } from "./Kbd";
 import "./Tooltip.css";
@@ -35,6 +36,7 @@ export function Tooltip(props: {
   let tip: HTMLDivElement | undefined;
   createEffect(() => {
     if (!at()) return;
+    onCleanup(reportOverlay({ element: () => tip, modal: false }));
     const frame = requestAnimationFrame(() => tip && setShift(shiftIntoWindow(tip.getBoundingClientRect(), window.innerWidth)));
     onCleanup(() => cancelAnimationFrame(frame));
   });
