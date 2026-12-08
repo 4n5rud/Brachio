@@ -11,6 +11,9 @@ const report = (over: Record<string, unknown>): PrStatusReport => ({
   checkedAtMs: 1, noPullRequest: false, error: null, retryInSeconds: null, localHead: null, headMatchesLocal: null, linked: [],
 });
 const working = { status: { state: "working" } } as never;
+const idle = { status: { state: "idle" } } as never;
+const exited = { status: { state: "exited", code: 0 } } as never;
+const unknown = { status: { state: "unknown" } } as never;
 const blocked = { status: { state: "blocked", reason: "permission" } } as never;
 
 describe("laneOf", () => {
@@ -28,7 +31,22 @@ describe("laneOf", () => {
     expect(laneOf(working, report({ checks: { overall: "pending", passing: 0, failing: 0, pending: 1, skipped: 0 } }))).toBe("review");
   });
 
-  it("keeps a task with no pull request, or a merged one, in working", () => {
+  it("calls a task done once its agent exited cleanly or its pull request merged", () => {
+    expect(laneOf(exited, undefined)).toBe("done");
+    expect(laneOf(idle, report({ state: "merged" }))).toBe("done");
+    expect(laneOf(unknown, report({ state: "merged" }))).toBe("done");
+  });
+
+  it("keeps an open pull request in review after its agent exited", () => {
+    expect(laneOf(exited, report({ review: "pending" }))).toBe("review");
+  });
+
+  it("puts an agent that finished its turn in review, with no pull request or a closed one", () => {
+    expect(laneOf(idle, undefined)).toBe("review");
+    expect(laneOf(idle, report({ state: "closed" }))).toBe("review");
+  });
+
+  it("keeps a working agent with no pull request, or a merged one, in working", () => {
     expect(laneOf(working, undefined)).toBe("working");
     expect(laneOf(working, report({ state: "merged" }))).toBe("working");
   });
