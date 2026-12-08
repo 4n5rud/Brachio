@@ -5,6 +5,9 @@
 #
 # Usage: scripts/measure-memory-macos.sh APP_PID [SAMPLES] [INTERVAL_SECONDS] [RUNTIME_PID...]
 #
+# Pass - as APP_PID to sample only the runtime PIDs and their children, with no app and no WebKit
+# helpers.
+#
 # Prints one CSV row per sample, then the median and highest total of each column. Footprint is
 # phys_footprint from footprint(1), the figure Activity Monitor shows as Memory; RSS is the resident
 # size from ps(1), the closer match to Windows' working set. Both are in MiB.
@@ -15,6 +18,7 @@ if [ $# -lt 1 ]; then
   exit 2
 fi
 app=$1
+[ "$app" != - ] || app=""
 samples=${2:-60}
 interval=${3:-1}
 shift $(($# < 3 ? $# : 3))
@@ -23,6 +27,7 @@ runtimes="$*"
 # The WebKit helpers are XPC services of the app, so launchd is their parent; launchctl lists them
 # under the app's PID.
 helpers() {
+  [ -n "$app" ] || return 0
   launchctl print "pid/$app" 2>/dev/null |
     awk '/^\tservices = \{/ { inside = 1; next } inside && /^\t\}/ { exit }
          inside && $1 ~ /^[0-9]+$/ && $1 != 0 && $NF ~ /^com\.apple\.WebKit\./ { print $1 }'
@@ -54,7 +59,7 @@ echo "elapsed_s,app_footprint,webkit_footprint,runtime_footprint,total_footprint
 start=$(date +%s)
 i=0
 while [ "$i" -lt "$samples" ]; do
-  kill -0 "$app" 2>/dev/null || { echo "app $app exited; discard this run" >&2; exit 1; }
+  [ -z "$app" ] || kill -0 "$app" 2>/dev/null || { echo "app $app exited; discard this run" >&2; exit 1; }
   web=$(helpers | xargs)
   run=""
   for pid in $runtimes; do run="$run $pid $(descendants "$pid" | xargs)"; done
