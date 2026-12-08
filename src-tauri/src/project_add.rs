@@ -20,6 +20,7 @@ const PROGRESS_EVENT: &str = "project-clone-progress";
 /// What a cancelled clone returns; the window that asked for the cancel ignores it.
 const CANCELLED: &str = "cancelled";
 const CLONE_TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
+const MAX_CLONE_PROGRESS_LINE: usize = 4096;
 const MAX_URL_LEN: usize = 2048;
 const MAX_NAME_LEN: usize = 100;
 const EARLY_CANCEL_LIMIT: usize = 256;
@@ -238,6 +239,32 @@ fn progress_of(segment: &str) -> Option<u8> {
     u8::try_from(overall).ok()
 }
 
+/// Read complete progress records without retaining an unbounded line from Git.
+fn parse_clone_progress(
+    pending: &mut Option<String>,
+    chunk: &[u8],
+    mut on_progress: impl FnMut(u8),
+) {
+    for part in String::from_utf8_lossy(chunk).split_inclusive(['\r', '\n']) {
+        if let Some(line) = pending {
+            if line.len() + part.len() > MAX_CLONE_PROGRESS_LINE {
+                *pending = None;
+            } else {
+                line.push_str(part);
+            }
+        }
+        if !part.ends_with(['\r', '\n']) {
+            continue;
+        }
+        if let Some(percent) = pending
+            .replace(String::new())
+            .and_then(|line| progress_of(line.trim()))
+        {
+            on_progress(percent);
+        }
+    }
+}
+
 /// The reason a clone failed, from the end of what git printed: progress lines are dropped.
 fn failure_text(stderr_tail: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr_tail);
@@ -283,29 +310,25 @@ fn run_clone(
 ) -> Result<(), String> {
     let app = app.clone();
     let id = job_id.to_owned();
-    let mut pending = String::new();
+    let mut pending = Some(String::new());
     let mut last = 0u8;
     let reported = brachio_process::run_tree_reporting(
         clone_command(url, target),
         CLONE_TIME_LIMIT,
         cancel,
         move |chunk| {
-            pending.push_str(&String::from_utf8_lossy(chunk));
-            while let Some(end) = pending.find(['\r', '\n']) {
-                let segment: String = pending.drain(..=end).collect();
-                if let Some(percent) = progress_of(segment.trim()) {
-                    if percent > last {
-                        last = percent;
-                        let _ = app.emit(
-                            PROGRESS_EVENT,
-                            CloneProgress {
-                                job_id: id.clone(),
-                                percent,
-                            },
-                        );
-                    }
+            parse_clone_progress(&mut pending, chunk, |percent| {
+                if percent > last {
+                    last = percent;
+                    let _ = app.emit(
+                        PROGRESS_EVENT,
+                        CloneProgress {
+                            job_id: id.clone(),
+                            percent,
+                        },
+                    );
                 }
-            }
+            });
         },
     )
     .map_err(|error| format!("could not run git: {error}"))?;
@@ -425,6 +448,24 @@ pub async fn repo_remote_urls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_progress_discards_an_overlong_record_and_recovers_on_the_next_line() {
+        let mut pending = Some(String::new());
+        let mut progress = Vec::new();
+        parse_clone_progress(&mut pending, b"Receiving ob", |value| progress.push(value));
+        parse_clone_progress(&mut pending, b"jects: 50%\r", |value| progress.push(value));
+        let oversized = vec![b'x'; MAX_CLONE_PROGRESS_LINE];
+        parse_clone_progress(&mut pending, &oversized, |value| progress.push(value));
+        parse_clone_progress(&mut pending, b"x", |value| progress.push(value));
+        assert!(pending.is_none());
+        parse_clone_progress(
+            &mut pending,
+            b"Receiving objects: 80%\rResolving deltas: 50%\n",
+            |value| progress.push(value),
+        );
+        assert_eq!(progress, [45, 95]);
+    }
 
     #[test]
     fn accepts_https_ssh_and_scp_style_urls() {

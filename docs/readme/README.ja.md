@@ -58,7 +58,7 @@ Brachio は MIT ライセンスで、あなたのマシン上で動きます。�
 - **Windows:** SmartScreen にインストーラーを止められたら、**詳細情報** を選び、続けて **実行** を選びます。
 - **macOS:** **システム設定 > プライバシーとセキュリティ** を開き、Brachio の **このまま開く** を選びます。
 
-macOS 対応は実験的です。CI は macOS で Rust コードをビルドしてテストしますが、ターミナルランタイムはまだ実際の Mac でテストしていません。
+macOS 対応は実験的です。同梱のターミナルランタイムは Apple silicon 搭載 Mac で PTY の基本動作テストに合格しました。
 
 **必要なもの:** Git 2.38 以上と、ご自身の [Claude Code](https://docs.anthropic.com/en/docs/claude-code) または [Codex](https://github.com/openai/codex) アカウント。
 

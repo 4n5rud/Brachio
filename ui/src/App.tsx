@@ -263,7 +263,6 @@ export function App() {
   const holdWanted = createMemo(() => wantsKeepAwake({
     enabled: keepAwakeEnabled(),
     supported: keepAwakeSupported(),
-    taskStatuses: rows().map((task) => task.status),
     sessionStatuses: tasks().flatMap((task) =>
       [...(live().get(task.id)?.entries() ?? [])]
         .filter(([key]) => activeAgentKey(task.id, key) && !questions().some((question) => question.key === key))

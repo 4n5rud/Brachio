@@ -1,9 +1,12 @@
 name: Release
 
-# A maintainer pushes a tag such as v0.1.0 or v0.1.0-rc.1 after merging the version change.
-# The workflow checks the tag, drafts a GitHub release with generated notes, builds the
-# installers and attaches them. The release stays a draft until a maintainer publishes it.
+# A merged candidate version PR or a maintainer's tag starts a draft release.
+# Tag creation and installer builds share one workflow because GITHUB_TOKEN tag pushes
+# do not trigger the push workflow. Publication still happens after installer verification.
 on:
+  pull_request:
+    types: [closed]
+    branches: [main]
   push:
     tags:
       - 'v*'
@@ -12,12 +15,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.event.pull_request.merge_commit_sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Check the tag and draft the release
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.merged &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.title, 'chore: release ') &&
+       contains(github.event.pull_request.title, '-rc.'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -25,40 +34,83 @@ jobs:
     outputs:
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      tag: ${{ steps.tag.outputs.tag }}
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
       - name: Check the tag against the version files and main
         id: tag
+        env:
+          MERGED_PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          commit=$(git rev-parse HEAD)
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            if [[ ! "$MERGED_PR_TITLE" =~ ^chore:\ release\ ([0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+)$ ]]; then
+              echo "Automatic tagging requires a release candidate version PR."
+              exit 1
+            fi
+            tag="v${BASH_REMATCH[1]}"
+            if git diff --quiet HEAD^ HEAD -- Cargo.toml ||
+               git diff --quiet HEAD^ HEAD -- ui/package.json; then
+              echo "The merge must change both version files."
+              exit 1
+            fi
+            if [ -n "$(git diff --name-only HEAD^ HEAD -- . ':!Cargo.toml' ':!Cargo.lock' ':!ui/package.json')" ]; then
+              echo "Automatic tagging requires a version-only merge."
+              exit 1
+            fi
+          fi
+          version="${tag#v}"
           cargo_version=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
           ui_version=$(node -p "require('./ui/package.json').version")
           if [ "$version" != "$cargo_version" ] || [ "$version" != "$ui_version" ]; then
-            echo "Tag $GITHUB_REF_NAME, Cargo.toml $cargo_version and ui/package.json $ui_version must match."
+            echo "Tag $tag, Cargo.toml $cargo_version and ui/package.json $ui_version must match."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "Tag $GITHUB_REF_NAME is not on main."
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "The release commit is not on main."
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$commit" ]; then
+              echo "Tag $tag already points to a different commit."
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git push origin "$commit:refs/tags/$tag"
+          else
+            echo "Tag $tag was not found."
             exit 1
           fi
           case "$version" in
             *-*) prerelease=true ;;
             *) prerelease=false ;;
           esac
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "tag=$tag"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
       - name: Draft the release with generated notes
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.tag.outputs.version }}
           PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME already exists; leaving its notes alone."
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [ "$draft" != true ]; then
+              echo "Release $TAG is already public. Its installer assets must not be rebuilt."
+              exit 1
+            fi
+            echo "Draft $TAG already exists; keeping its notes."
             exit 0
           fi
           flags=(--draft --generate-notes --verify-tag --title "Brachio $VERSION")
@@ -71,7 +123,17 @@ jobs:
               flags+=(--notes-start-tag "$previous")
             fi
           fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}"
+          gh release create "$TAG" "${flags[@]}"
+      - name: Flag unclassified release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes=$(gh release view "$TAG" --json body --jq .body)
+          if grep -Eq '^#{2,6} Other changes[[:space:]]*$' <<< "$notes"; then
+            echo "::warning::The draft has an Other changes section. Review PR titles and release labels before publishing."
+          fi
 
   build:
     name: Installers (${{ matrix.os }})
@@ -90,6 +152,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -102,35 +167,133 @@ jobs:
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
       - run: pnpm --dir ui install --frozen-lockfile
+      - name: Require a draft before building installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           # MSI only accepts a numeric pre-release suffix, so a release candidate ships the NSIS installer alone.
           args: --config src-tauri/tauri.release.conf.json ${{ matrix.extra_args }} ${{ matrix.os == 'windows-latest' && needs.prepare.outputs.prerelease == 'true' && '--bundles nsis' || '' }}
-          tagName: ${{ github.ref_name }}
+          tagName: ${{ needs.prepare.outputs.tag }}
           releaseName: Brachio ${{ needs.prepare.outputs.version }}
           releaseDraft: true
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
 
   checksums:
     name: Attach SHA-256 checksums
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      asset_digest: ${{ steps.upload.outputs.asset_digest }}
     steps:
-      - name: Compute SHA256SUMS.txt for the installers and upload it to the draft release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Verify the installers and attach their checksums to the draft
+        id: upload
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           mkdir bundles
-          gh release download "$GITHUB_REF_NAME" --dir bundles \
+          gh release download "$TAG" --dir bundles \
             --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg'
-          cd bundles
-          sha256sum -- * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
+          node scripts/release-checksums.mjs "$VERSION" bundles > bundles/SHA256SUMS.txt
+          cat bundles/SHA256SUMS.txt
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" bundles/SHA256SUMS.txt --clobber
+          asset_digest=$(bash scripts/release-asset-digest.sh "$TAG")
+          echo "asset_digest=$asset_digest" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    name: Install and start (${{ matrix.os }}) ${{ needs.prepare.outputs.tag }} ${{ needs.prepare.outputs.commit }} ${{ needs.checksums.outputs.asset_digest }}
+    needs: [prepare, checksums]
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Launch the macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          mkdir -p "$fixture/downloads" "$fixture/mount" "$fixture/isolated"
+          gh release download "$TAG" --dir "$fixture/downloads" --pattern "Brachio_${VERSION}_aarch64.dmg"
+          hdiutil attach "$fixture/downloads/"*.dmg -nobrowse -readonly -mountpoint "$fixture/mount"
+          trap 'hdiutil detach "$fixture/mount" >/dev/null 2>&1 || true' EXIT
+          ditto "$fixture/mount/Brachio.app" "$fixture/Brachio.app"
+          hdiutil detach "$fixture/mount"
+          app="$fixture/Brachio.app/Contents/MacOS"
+          test -x "$app/brachio-runtime"
+          "$app/brachio" --version | grep -Fx "brachio $VERSION"
+          env -u GH_TOKEN HOME="$fixture/isolated" BRACHIO_RUNTIME_ENDPOINT=brachio-release-smoke "$app/brachio-app" >"$fixture/app.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat "$fixture/app.log"' EXIT
+          for _attempt in {1..40}; do
+            kill -0 "$pid"
+            if test -s "$fixture/isolated/Library/Application Support/dev.brachio.app/brachio.db"; then break; fi
+            sleep 1
+          done
+          test -s "$fixture/isolated/Library/Application Support/dev.brachio.app/brachio.db"
+          sleep 3
+          kill -0 "$pid"
+      - name: Install and launch the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'brachio-release-smoke'
+          $null = New-Item -ItemType Directory -Force $fixture
+          gh release download $env:TAG --dir $fixture --pattern "Brachio_$($env:VERSION)_x64-setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer download failed' }
+          Remove-Item Env:GH_TOKEN
+          $installer = Get-ChildItem $fixture -Filter '*x64-setup.exe' | Select-Object -First 1
+          if (!$installer) { throw 'Installer missing' }
+          $destination = Join-Path $fixture 'installed'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$destination") -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exit code $($setup.ExitCode)" }
+          foreach ($name in @('brachio-app.exe', 'brachio-runtime.exe', 'brachio.exe', 'conpty/conpty.dll', 'conpty/OpenConsole.exe')) {
+            if (!(Test-Path (Join-Path $destination $name) -PathType Leaf)) { throw "Missing installed $name" }
+          }
+          if ((& (Join-Path $destination 'brachio.exe') --version) -ne "brachio $env:VERSION") { throw 'Wrong helper version' }
+          $env:BRACHIO_RUNTIME_ENDPOINT = 'brachio-release-smoke'
+          $app = Start-Process -FilePath (Join-Path $destination 'brachio-app.exe') -PassThru
+          try {
+            $db = Join-Path $env:APPDATA 'dev.brachio.app\brachio.db'
+            for ($i = 0; $i -lt 40 -and !(Test-Path $db); $i++) {
+              $app.Refresh()
+              if ($app.HasExited) { throw "App exited with code $($app.ExitCode)" }
+              Start-Sleep -Seconds 1
+            }
+            if (!(Test-Path $db)) { throw 'App did not initialise its database' }
+            Start-Sleep -Seconds 3
+            $app.Refresh()
+            if ($app.HasExited) { throw "App exited with code $($app.ExitCode)" }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }

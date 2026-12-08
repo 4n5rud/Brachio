@@ -1,6 +1,6 @@
 # Memory benchmark methodology
 
-This page describes how to measure Brachio's memory use on Windows and macOS, and records the results so far, the size and dependency baseline, and the tab area budget. Only the results in [App memory baseline](#app-memory-baseline) are measured; make no other memory claims from this page.
+This page describes how to measure Brachio's memory use on Windows and macOS, and records the results so far, the size and dependency baseline, and the tab area budget. Only the results in [App memory baseline](#app-memory-baseline) and [Runtime memory with shell sessions](#runtime-memory-with-shell-sessions) are measured; make no other memory claims from this page.
 
 Use a release build on a single machine and start the sampler from a separate terminal window (PowerShell on Windows). Use one disposable repository and the same app build, terminal runtime mode, agent versions and configuration, task fixture, window size, scrollback settings, and warm-up for every run. Record the Windows or macOS version, CPU and logical processor count, RAM, app commit and build type, WebView2 version on Windows, runtime mode, and enabled agent tool versions.
 
@@ -60,12 +60,29 @@ Find the app PID with `pgrep -x brachio-app`, and the runtime with `pgrep -fl br
 scripts/measure-memory-macos.sh 1234 60 1 2345
 ```
 
-The arguments are the app PID, the number of samples, the pause between samples in seconds, and any runtime PIDs. The script finds the WebKit helpers at each sample and adds every descendant of a runtime PID, so agents and shells started by the runtime count in the runtime group. It prints one CSV row per sample and then the median and peak of each group. Each sample takes one to two seconds, because `footprint` is slow, so state the actual spacing from the `elapsed_s` column.
+The arguments are the app PID, the number of samples, the pause between samples in seconds, and any runtime PIDs. The script finds the WebKit helpers at each sample and adds every descendant of a runtime PID, so agents and shells started by the runtime count in the runtime group. Pass `-` as the app PID to sample only the runtime PIDs. It prints one CSV row per sample and then the median and peak of each group. Each sample takes one to two seconds, because `footprint` is slow, so state the actual spacing from the `elapsed_s` column.
 
 - Footprint is `phys_footprint` from `footprint(1)`: the process's dirty memory, including memory compressed or swapped out. It is what Activity Monitor shows as Memory, and the closest macOS figure to Windows private bytes.
 - RSS is the resident size from `ps`, the closest figure to the working set. On macOS it is often much lower than the footprint, because idle pages are compressed. Pages shared between processes count in each.
 
 A second instance on the same Mac needs its own bundle identifier, because a single-instance lock keyed on the identifier sends a second launch to the first one. To measure a build beside an installed Brachio, build it with `--config` pointing at a file that sets another `identifier`, start it with its own `BRACHIO_RUNTIME_ENDPOINT` and `HOME`, and leave the installed app's PIDs out of the command. The installed app's tasks and settings are then not loaded and not touched. WebKit ignores `HOME` and keeps its data and cache in the real `~/Library/WebKit` and `~/Library/Caches`, under the other identifier; delete those two folders after the runs.
+
+### Reaching the task states without the window
+
+`scripts/memory-fixture-macos.sh <fixture folder> <tasks> <identifier>` writes a throwaway `HOME` for the measured build: one git project, the given number of open tasks, each in its own worktree with Claude Code as its agent, and a stand-in `claude` in `~/.local/bin` of that `HOME`. The stand-in answers `--version`, prints one line and waits on its terminal, so no agent is installed or signed in and no model is called. It writes the database with the app's own migrations; run it again for each run, because the app records sessions in it.
+
+At launch the app opens the task in front, the first task on a fresh start, and resumes its agent, because "Resume the last task at launch" is on by default. The other tasks stay listed and start nothing until they are opened. So a fixture with one task gives "one task, one agent tab", and a fixture with ten tasks gives ten listed tasks with one agent tab running. The agent tab runs in the runtime, so pass the runtime PID to the sampler and report the runtime group apart from the app and its web view. Ten running agents is the 10-session scenario above and needs each task opened in the window.
+
+```sh
+scripts/memory-fixture-macos.sh "$FIXTURE" 1 dev.brachio.measure
+HOME="$FIXTURE/home" BRACHIO_RUNTIME_ENDPOINT=brachio-measure \
+  target/release/bundle/macos/Brachio.app/Contents/MacOS/brachio-app &
+pgrep -f "brachio-runtime --pipe brachio-measure serve"   # the runtime PID, once the agent tab has started
+```
+
+Wait until the runtime has a child process (the stand-in), warm up for 30 seconds, then run the sampler with the app and runtime PIDs. Stop the app and then the runtime and its children with `kill`. Quitting from the tray icon, or launching a second copy with the same identifier, brings the window to the front.
+
+The app activates and brings its window to the front when it starts. To measure without taking focus from other work, build the measured copy with `"focus": false` in its window settings, next to the other identifier, and with `.activate_ignoring_other_apps(false)` added to `tauri::Builder::default()` in `src-tauri/src/lib.rs`. With both, the app does not activate while another app is in front. Keep that line out of commits; it only changes how the app starts, and state it with the results.
 
 ## Report
 
@@ -93,7 +110,32 @@ How the macOS figures were taken:
 - Build: the local, unsigned release build of commit `f4313f5` described in [Local release build, macOS](#local-release-build-macos), built a second time with the bundle identifier changed so it could run beside an installed Brachio. Started from its binary with an empty `HOME` and its own `BRACHIO_RUNTIME_ENDPOINT`, so with no projects, tasks or settings.
 - Capture: for each run a fresh instance, 30 seconds after launch, `scripts/measure-memory-macos.sh <app pid> 60 1`, 60 samples over about 70 seconds; three runs. The installed Brachio and other apps kept running on the same Mac.
 
-The other two states need a project, tasks and a signed-in agent, set up through the app's window, and were not reached from the command line. On Windows, all three states are still to be measured with `scripts/measure-memory.ps1`.
+The other two states are reached with the fixture in [Reaching the task states without the window](#reaching-the-task-states-without-the-window) and are not measured yet. On Windows, all three states are still to be measured with `scripts/measure-memory.ps1`.
+
+## Runtime memory with shell sessions
+
+The terminal runtime and the shells it owns, in the scenarios listed under [Scenarios](#scenarios). These figures leave out the app process, its web view and any agent CLI, so they are not the memory of Brachio with that many agent tabs. Add them to an app figure only when both were taken the same way on the same build.
+
+| Scenario | macOS footprint | macOS RSS | Processes in the runtime tree | Windows |
+| --- | --- | --- | --- | --- |
+| Runtime, no sessions | 1.6 MiB (runs 1.5 to 1.6, peak 1.6) | 2.4 MiB (runs 2.4 to 2.5, peak 3.1) | 1 | not measured yet |
+| 1 shell session | 3.6 MiB (runs 3.6 to 3.6, peak 3.6) | 4.2 MiB (runs 3.6 to 6.4, peak 6.4) | 2 | not measured yet |
+| 5 shell sessions | 12.0 MiB (runs 11.9 to 12.0, peak 12.0) | 11.3 MiB (runs 10.2 to 12.2, peak 19.4) | 6 | not measured yet |
+| 10 shell sessions | 22.0 MiB (runs 21.8 to 22.0, peak 22.0) | 20.9 MiB (runs 17.7 to 21.1, peak 21.2) | 11 | not measured yet |
+| 10 sessions, all printing | 41.2 MiB (runs 41.0 to 42.5, peak 42.9) | 53.7 MiB (runs 52.2 to 58.4, peak 59.5) | 26 to 33 | not measured yet |
+| After stopping all 10 | 4.1 MiB (runs 4.0 to 6.0, peak 8.4) | 5.3 MiB (runs 2.5 to 9.4, peak 11.5) | 1 | not measured yet |
+
+Each figure is the median of three run medians, the range of the run medians, and the highest sample of any run. Each idle shell adds about 2 MiB of footprint. While printing, the tree also holds the print loop's `sh`, `yes`, `head` and `sleep` processes, and each session keeps up to 256 KiB of recent output. After every session is stopped, the runtime keeps running with no shells.
+
+How the macOS figures were taken:
+
+- Machine: Mac with Apple M2 (8 cores), 16 GB RAM, macOS 26.6 (25G72).
+- Build: `cargo build --release -p brachio-runtime` at commit `261bd17` with Rust 1.95.0, the runtime binary the app bundles as its sidecar.
+- Command: `scripts/measure-sessions-macos.sh target/release/brachio-runtime <output folder> 3`. It starts its own runtime with an empty `HOME`, `SHELL=/bin/zsh` and its own endpoint, opens each session with the runtime's `send ensure` command, waits 30 seconds, then runs `scripts/measure-memory-macos.sh - 60 1 <runtime pid>`; the `-` leaves out the app. It starts a fresh runtime for 0, 1, 5 and 10 sessions. With 10 sessions it captures again after writing the macOS print workload above to every shell, and once more 30 seconds after stopping every session. The workload runs for 150 seconds here so that it covers the whole capture.
+- Sessions are plain `zsh` shells with no startup files. No agent, agent CLI or tool server ran. Nothing read the sessions' output during the capture, while the app reads the output of the tabs it shows.
+- 60 samples per capture, over 64 to 77 seconds idle and 93 to 97 seconds while printing, because `footprint` slows down with more processes. Load average at the start of each capture was 1.7 to 6.9 on 8 cores; other apps kept running on the same Mac.
+
+On Windows, run the same scenarios with `scripts/measure-memory.ps1`.
 
 ## Automated upper bound
 
@@ -122,14 +164,14 @@ It is ignored by default, so `cargo test --workspace` skips it. The `Memory boun
 
 Installer sizes are the release assets as published. A MiB is 1,048,576 bytes.
 
-| Asset | 0.1.0 | 0.2.0-rc.2 | 0.2.0-rc.3 | 0.2.0-rc.4 | 0.2.0-rc.5 |
-| --- | --- | --- | --- | --- | --- |
-| Windows setup (`x64-setup.exe`) | 8.02 MiB | 8.76 MiB | 8.81 MiB | 9.20 MiB | 9.22 MiB |
-| Windows `.msi` | 10.79 MiB | not published | not published | not published | not published |
-| macOS disk image (`aarch64.dmg`) | 9.23 MiB | 10.00 MiB | 10.06 MiB | 10.49 MiB | 10.53 MiB |
-| macOS `app.tar.gz` | 9.16 MiB | 9.92 MiB | 9.98 MiB | 10.41 MiB | 10.43 MiB |
+| Asset | 0.1.0 | 0.2.0-rc.2 | 0.2.0-rc.3 | 0.2.0-rc.4 | 0.2.0-rc.5 | 0.2.0-rc.6 | 0.2.0-rc.7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Windows setup (`x64-setup.exe`) | 8.02 MiB | 8.76 MiB | 8.81 MiB | 9.20 MiB | 9.22 MiB | 9.29 MiB | 9.32 MiB |
+| Windows `.msi` | 10.79 MiB | not published | not published | not published | not published | not published | not published |
+| macOS disk image (`aarch64.dmg`) | 9.23 MiB | 10.00 MiB | 10.06 MiB | 10.49 MiB | 10.53 MiB | 10.59 MiB | 10.63 MiB |
+| macOS `app.tar.gz` | 9.16 MiB | 9.92 MiB | 9.98 MiB | 10.41 MiB | 10.43 MiB | 10.51 MiB | 10.55 MiB |
 
-Read them with `gh release view v0.2.0-rc.5 --json assets --jq '.assets[] | "\(.name) \(.size)"'` and divide the bytes by 1,048,576.
+Read them with `gh release view v0.2.0-rc.7 --json assets --jq '.assets[] | "\(.name) \(.size)"'` and divide the bytes by 1,048,576.
 
 ### Packaged binaries, 0.2.0-rc.5
 
@@ -161,7 +203,7 @@ The disk image is 0.08 MiB larger than the published 0.2.0-rc.3 one. The commits
 
 Dependency counts from `node scripts/size-baseline.mjs` at the listed commit and release tags.
 
-| Measure | f4313f5 | 0.2.0-rc.4 | 0.2.0-rc.5 |
+| Measure | f4313f5 | 0.2.0-rc.4 | 0.2.0-rc.5–rc.7 |
 | --- | --- | --- | --- |
 | Rust crates in the app's normal and build graph, Windows (`x86_64-pc-windows-msvc`) | 345 | 335 | 324 |
 | Rust crates in the app's normal and build graph, macOS (`aarch64-apple-darwin`) | 336 | 335 | 324 |

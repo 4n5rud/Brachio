@@ -37,9 +37,11 @@ function ResourceSummary(props: {
   tokenRows?: readonly { id: string; title: string }[];
 }) {
   const [anchor, setAnchor] = createSignal<HTMLElement>();
+  const sessions = () => `${t("statusbar.sessions")} ${props.sessions}`;
+  const label = () => `${t("statusbar.details")}: ${props.usageUnavailable ? `${t("statusbar.usageUnavailable")}, ${sessions()}` : sessions()}`;
   return (
     <>
-      <button type="button" class="statusbar-summary" aria-haspopup="dialog" aria-expanded={anchor() !== undefined}
+      <button type="button" class="statusbar-summary" aria-label={label()} aria-haspopup="dialog" aria-expanded={anchor() !== undefined}
         onClick={(event) => setAnchor(anchor() ? undefined : event.currentTarget)}>
         <Show when={props.usageUnavailable} fallback={<i class="dot" />}>
           <StatusGlyph tone="error" />
