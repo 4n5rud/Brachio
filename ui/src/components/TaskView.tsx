@@ -104,6 +104,8 @@ export function TaskView(props: {
   /** Asked before the last tab of a task closes; resolves false to keep it. */
   confirmCloseLastTab?: (taskId: string) => Promise<boolean>;
   onAnswer?: (id: number, allow: boolean) => void;
+  /** The name of every extra agent tab, by its key. */
+  onAgentNames?: (names: ReadonlyMap<string, string>) => void;
   /** Tabs whose question closed without an answer from here. */
   closedElsewhere?: readonly string[];
   onDismissClosedElsewhere?: (key: string) => void;
@@ -251,6 +253,14 @@ export function TaskView(props: {
       else next.delete(id);
       return next;
     });
+    const names = new Map<string, string>();
+    for (const [id, list] of tabsByTask()) {
+      const agent = props.findTask(id)?.agent;
+      if (!agent || !list.some(isAgentTab)) continue;
+      const named = tabLabels(agent, list, shellName);
+      for (const tab of list) if (isAgentTab(tab)) names.set(tabKey(id, tab), named.get(tab.id) ?? "");
+    }
+    props.onAgentNames?.(names);
     saveSelectedSecondaryAgents(selectedSecondary());
     if (props.task.id === id && layout() === "shell") setLayout("agent");
   };

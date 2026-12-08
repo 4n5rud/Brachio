@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, test, vi } from "vitest";
 import { TaskRowItem } from "./TaskRow";
@@ -84,4 +85,21 @@ test("Review with another agent starts the review once the task has a restore po
   await vi.waitFor(() => expect(item()?.disabled).toBe(false));
   item()!.click();
   await vi.waitFor(() => expect(onReview).toHaveBeenCalledWith("codex"));
+});
+
+test("each agent shows its own state once the task has more than one", () => {
+  setLocale("en");
+  const agents = [
+    { key: "task-1:agent", name: "Claude Code", status: { state: "working" } as const },
+    { key: "task-1:agent-x", name: "Codex", status: { state: "error" } as const },
+  ];
+  const [shown, setShown] = createSignal(agents.slice(0, 1));
+  const root = document.createElement("div");
+  document.body.append(root);
+  dispose = render(() => <TaskRowItem task={task} child={false} selected={false} now={0} unread={0} pr={null}
+    agents={shown()} onSelect={() => {}} />, root);
+  const rows = () => [...root.querySelectorAll(".task-agent")].map((row) => [...row.children].slice(1).map((part) => part.textContent));
+  expect(rows()).toEqual([]);
+  setShown(agents);
+  expect(rows()).toEqual([["Claude Code", "Working"], ["Codex", "Error"]]);
 });

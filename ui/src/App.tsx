@@ -251,6 +251,19 @@ export function App() {
   const rows = createMemo(() =>
     tasks().map((stored) => {
       const totals = diffByTask().get(stored.id);
+  const [agentNames, setAgentNames] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const agentsFor = (taskId: string) => {
+    const agent = tasks().find((task) => task.id === taskId)?.agent;
+    const extra = secondaryKeys().get(taskId) ?? [];
+    if (!agent || extra.length === 0) return [];
+    return [`${taskId}:agent`, ...extra].map((key, index) => ({
+      key,
+      name: index === 0 ? AGENT_NAME[agent] : agentNames().get(key) ?? "",
+      status: questions().some((question) => question.key === key)
+        ? { state: "blocked", reason: "permission" } as const
+        : live().get(taskId)?.get(key)?.status ?? { state: "unknown" } as const,
+    }));
+  };
       const task = totals ? { ...stored, ...totals } : stored;
       const pending = questions().find((question) =>
         taskIdOf(question.key) === task.id && activeAgentKey(task.id, question.key));
@@ -1676,6 +1689,7 @@ export function App() {
         </CollapsiblePanel>
         <Show when={heldHere() ? selected() : undefined}>
           {(task) => (
+          agentsFor={agentsFor}
             <main class="task-view task-held">
               <EmptyState title={task().title} body={t("task.resumeHeld")}>
                 <Button variant="primary" onClick={() => setHeldTask(undefined)}>{t("task.resumeAction")}</Button>
@@ -1703,6 +1717,7 @@ export function App() {
               onAnswer={(id, allow) => void answer(id, allow)}
               closedElsewhere={closedElsewhere().filter((key) => taskIdOf(key) === task().id)}
               onDismissClosedElsewhere={(key) => setClosedElsewhere((keys) => keys.filter((open) => open !== key))}
+              onAgentNames={setAgentNames}
               hasSetupInput={hasSetupInput}
               takeSetupInput={takeSetupInput}
               shouldResume={shouldResume}

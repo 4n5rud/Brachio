@@ -7,7 +7,7 @@ import { openTaskFolder, revealTask } from "../lib/workspace";
 import { Menu, MenuItem, MenuSeparator } from "./ui/Menu";
 import { chipOf, type PrChip as PrChipState } from "../lib/pr-status";
 import { prReport } from "../lib/pr-status-store";
-import { statusTone } from "../lib/status";
+import { statusLabel, statusTone, type AgentState } from "../lib/status";
 import { AGENT_NAME, shortBranch, type AgentKind, type TaskRow } from "../lib/tasks";
 import { formatAge } from "../lib/time";
 import { Icon } from "./Icon";
@@ -31,6 +31,8 @@ export function TaskRowItem(props: {
   entering?: boolean;
   /** The agent finished while the task was not open. */
   finished?: boolean;
+  /** Every agent of the task, listed when there is more than one. */
+  agents?: readonly { key: string; name: string; status: AgentState }[];
   /** The pull request chip to show; read from the pull request store when left out. */
   pr?: PrChipState | null;
   onSelect: () => void;
@@ -116,6 +118,15 @@ export function TaskRowItem(props: {
         </Show>
         <Show when={props.comparing}><span class="task-compare">{t("task.compare")}</span></Show>
       </span>
+      <Show when={sidebarRowParts().agent && (props.agents?.length ?? 0) > 1}>
+        <For each={props.agents}>{(agent) => (
+          <span class="task-agent">
+            <StatusGlyph tone={statusTone(agent.status)} />
+            <span class="task-agent-name">{agent.name}</span>
+            <span class={`status-${statusTone(agent.status)}`}>{statusLabel(agent.status)}</span>
+          </span>
+        )}</For>
+      </Show>
       <Show when={props.unread > 0}>
         <span class="task-extra">
           <MailboxBadge count={props.unread} />
