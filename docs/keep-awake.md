@@ -18,9 +18,9 @@ The app process holds the computer awake when all of these are true:
 
 - the setting is on,
 - the system accepted a test hold, and
-- at least one agent in an open task, or in another agent tab of one, is working.
+- at least one agent whose terminal has been opened since the app started is working.
 
-An agent whose state is not known yet counts as working, so a freshly started agent does not let the computer sleep before it reports. This includes a task whose terminal the window has not attached since the app started: its state stays unknown, and the hold stays, until the task is opened.
+An agent whose terminal was just opened counts as working until its first report, so the computer does not sleep while it starts. A task not opened since the app started does not count. If its agent is still working in the runtime, the hold starts only once the task is opened.
 
 When no agent is working, the hold is released. Asking for the hold again while it is held, or releasing it twice, does nothing, so the system never sees more than one hold from Brachio.
 
@@ -49,7 +49,7 @@ Run on macOS 26.6, Apple silicon, December 2026, with a debug build of commit `2
 | Setting off, agent working | No assertion |
 | App exits while holding (SIGTERM, then SIGKILL in a second run) | Both assertions disappear; the agent keeps running in the runtime, with no assertion |
 | App restarts while the agent still works | The app reattaches and takes the hold again |
-| An idle agent in the open task, and another task not opened since start | Both assertions stay for over 2 minutes with no agent working |
+| An idle agent in the open task, and another task not opened since start | Both assertions stayed for over 2 minutes with no agent working. Fixed after this run (#894); the fix is covered by the app test and was not run against the real app |
 | Two agents working at once | Not run against the real app (see below); covered by the app test |
 | System refuses the hold | Not run: the refusal could not be caused on macOS; covered by the crate and app tests |
 
