@@ -1,7 +1,7 @@
 name: Packaged macOS cross-version reattach
 on:
   push:
-    branches: [test/653-observe-terminal-buffer]
+    branches: [test/653-matched-xterm-addons]
 permissions:
   contents: read
 jobs:
