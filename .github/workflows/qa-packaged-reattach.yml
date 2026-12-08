@@ -1,7 +1,7 @@
 name: Packaged macOS cross-version reattach
 on:
   push:
-    branches: [test/653-matched-xterm-addons]
+    branches: [test/653-webgl-control]
 permissions:
   contents: read
 jobs:

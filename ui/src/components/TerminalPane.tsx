@@ -185,6 +185,8 @@ export function TerminalPane(props: {
   const [outputTrimmed, setOutputTrimmed] = createSignal(false);
   const [promptNote, setPromptNote] = createSignal<"notSent" | "deferred">();
   const [authNeeded, setAuthNeeded] = createSignal(false);
+  let controlHost!: HTMLDivElement;
+  const [qaControl, setQaControl] = createSignal("");
   const [qaBuffer, setQaBuffer] = createSignal("QA received 0 bytes");
   const [searching, setSearching] = createSignal(false);
   let findInTerminal: (query: string, backwards: boolean) => boolean = () => false;
@@ -209,6 +211,20 @@ export function TerminalPane(props: {
         cursor: cssVar("--color-text-2"),
       },
     });
+    const control = new Terminal({ rows: 3, cols: 40, allowProposedApi: true, fontSize: 18 });
+    control.open(controlHost);
+    try {
+      const controlGl = new WebglAddon();
+      controlGl.onContextLoss(() => setQaControl("QA control context lost"));
+      control.loadAddon(controlGl);
+      const gl = controlHost.querySelector("canvas:not(.xterm-link-layer)") as HTMLCanvasElement | null;
+      const context = gl?.getContext("webgl2");
+      const info = context?.getExtension("WEBGL_debug_renderer_info");
+      setQaControl(`QA control webgl ${info ? context?.getParameter(info.UNMASKED_RENDERER_WEBGL) : "none"} lost ${context?.isContextLost()} size ${gl?.width}x${gl?.height}`);
+    } catch (failure) {
+      setQaControl(`QA control failed ${String(failure)}`);
+    }
+    control.write("FRESH CONTROL VISIBLE");
     const fit = new FitAddon();
     term.loadAddon(fit);
     const search = new SearchAddon();
@@ -907,6 +923,8 @@ export function TerminalPane(props: {
         <Notice tone="info" lead={t("terminal.restored")}>{t("terminal.restoredNote")}</Notice>
       </Show>
       <div>{qaBuffer()}</div>
+      <div>{qaControl()}</div>
+      <div ref={controlHost} style={{ height: "90px", width: "500px", "flex-shrink": 0 }} />
       <Show when={continuity()}>{(message) => <Notice tone={CONTINUITY_TONE[message()] ?? "info"}
         lead={message() === "terminal.liveAttached" ? t(message()) : undefined}>
         {message() === "terminal.liveAttached" ? undefined : t(message())}</Notice>}</Show>
