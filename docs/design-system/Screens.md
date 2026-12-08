@@ -26,7 +26,7 @@ The smallest window is 1000 × 600.
 | ScreenMainWindows | Windows chrome; Codex and a shell side by side; Files tab |
 | ScreenFocus | both panels hidden; a lead asks to create a child task |
 | ScreenBoard | Board view, columns by status, filter by project |
-| ScreenReview | diff side by side in the wide inspector, writing a line comment |
+| ScreenReview | the Review changes tab: files, one file's diff at reading width, and comments collected for an agent |
 | ScreenCrashed | the agent exited with code 101; error toast with Report problem |
 | ScreenRestore | after a restart: recovered screen and an unknown launch |
 | ScreenNewTask | New task (`⌘N`, Windows `Ctrl+Shift+N`) |

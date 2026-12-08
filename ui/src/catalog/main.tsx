@@ -9,6 +9,7 @@ import { ChangesStates } from "./changes-states";
 import { DialogsStates } from "./dialogs-states";
 import { FilesQaStates } from "./files-qa-states";
 import { SettingsStates } from "./settings-states";
+import { ReviewStates } from "./review-states";
 import { ApprovalBar } from "../components/ApprovalBar";
 import { PlanGraph } from "../components/PlanGraph";
 import type { ChildView } from "../lib/orchestration";
@@ -572,6 +573,10 @@ function Catalog() {
 
       <Section title="Changes, diff and pull request">
         <ChangesStates />
+      </Section>
+
+      <Section title="Review changes">
+        <ReviewStates />
       </Section>
 
       <Section title="PlanGraph">

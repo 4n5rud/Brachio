@@ -16,6 +16,7 @@ import { Icon } from "./Icon";
 import { attentionOf, sortByAttention } from "../lib/attention";
 import { prioritySortEnabled } from "../lib/sidebar-sort";
 import { TaskRowItem } from "./TaskRow";
+import type { AgentState } from "../lib/status";
 import { HiddenByFilter, TaskFilter } from "./TaskFilter";
 import { hiddenCount, passesFilter, sidebarFilter } from "../lib/sidebar-filter";
 import { createReorder } from "../lib/drag-reorder";
@@ -84,6 +85,8 @@ export function TaskList(props: {
   now: number;
   unreadForTask?: (taskId: string) => number;
   finishedUnread?: (taskId: string) => boolean;
+  /** Every agent of a task with its state. */
+  agentsFor?: (taskId: string) => readonly { key: string; name: string; status: AgentState }[];
 }) {
   let groupsEl: HTMLElement | undefined;
   // Tasks seen so far. The first non-empty list is the baseline, so rows that were there at start do not all move at once.
@@ -271,6 +274,7 @@ export function TaskList(props: {
                             now={props.now}
                             unread={props.unreadForTask?.(task.id) ?? 0}
                             finished={props.finishedUnread?.(task.id)}
+                            agents={props.agentsFor?.(task.id)}
                             pr={props.prFor?.(task.id)}
                             onSelect={() => props.onSelect(task.id)}
                             reorder={props.onReorderTasks ? taskReorder.item(task.id) : undefined}

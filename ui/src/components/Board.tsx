@@ -13,10 +13,11 @@ const COLUMN: Record<BoardLane, { tone: StatusTone; label: () => string }> = {
   needs: { tone: "blocked", label: () => t("group.needs") },
   working: { tone: "working", label: () => t("group.working") },
   review: { tone: "ready", label: () => t("lane.review") },
-  ready: { tone: "done", label: () => t("lane.ready") },
+  ready: { tone: "ready", label: () => t("lane.ready") },
+  done: { tone: "done", label: () => t("group.done") },
 };
 
-/** Every task on one screen: a lane per derived state (needs you, working, in review, ready to merge), filtered by project. */
+/** Every task on one screen: a lane per derived state (needs you, working, in review, ready to merge, done), filtered by project. */
 export function Board(props: {
   tasks: readonly TaskRow[];
   repos: readonly { id: string; name: string }[];

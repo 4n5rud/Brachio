@@ -24,12 +24,13 @@ import { TaskActivityList } from "./TaskActivityList";
 import { TaskOverlaps } from "./TaskOverlaps";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { TaskCommits } from "./TaskCommits";
-import { turnActive } from "../lib/checkpoints";
+import { refreshAfterTurn } from "../lib/turn-refresh";
 import { listTaskActivity } from "../lib/task-activity";
 import { revealRequest } from "../lib/file-reveal";
 import { openInEditor } from "../lib/editor";
 import { confirmDialog } from "./ui/ConfirmDialog";
-import { discardTaskFile, discardTaskHunk } from "../lib/workspace";
+import { changesEdited, changesPaneRequest, noteChangesEdited, openReview } from "../lib/review-view";
+import { discardTaskFile } from "../lib/workspace";
 
 /** How often the open Activity tab reloads, since the core records events the interface never sees. */
 const ACTIVITY_REFRESH_MS = 5_000;
@@ -43,6 +44,8 @@ export function Inspector(props: {
   isGit?: boolean;
   onDraft: (taskId: string, text: string) => Promise<boolean>;
   now: number;
+  /** An agent of the task is in a turn, so files may still change. */
+  turnActive: boolean;
   onDiffTotals: (taskId: string, totals: DiffTotals | undefined) => void;
   /** True while a diff is open side by side, so the inspector can widen. */
   onWide?: (wide: boolean) => void;
@@ -56,6 +59,7 @@ export function Inspector(props: {
   });
   const [pane, setPane] = createSignal<Pane>(isGit() ? "changes" : "files");
   createEffect(on(revealRequest, (request) => { if (request?.taskId === props.task.id) setPane("files"); }));
+  createEffect(on(changesPaneRequest, (request) => { if (request?.taskId === props.task.id) setPane("changes"); }));
   createEffect(() => {
     if (!isGit() && pane() === "changes") setPane("files");
   });
@@ -69,6 +73,13 @@ export function Inspector(props: {
       }
     },
   );
+  createEffect(on(changesEdited, (event) => { if (event?.taskId === props.task.id) void refetch(); }, { defer: true }));
+  refreshAfterTurn({
+    taskId: () => props.task.id,
+    active: () => props.turnActive,
+    held: () => false,
+    refresh: () => void refetch(),
+  });
   const reload = useAsyncAction(async () => { await refetch(); }, { failureToast: true });
   const [history, { refetch: refetchHistory }] = createResource(
     () => pane() === "activity" && props.task.id,
@@ -85,7 +96,7 @@ export function Inspector(props: {
     onCleanup(visibleInterval(() => void refetchHistory(), ACTIVITY_REFRESH_MS));
   });
   const currentChanges = () => changes()?.id === props.task.id ? changes() : undefined;
-  createEffect(() => props.onWide?.(pane() === "changes" && split() && !!currentChanges()?.data?.patch));
+  createEffect(() => props.onWide?.(pane() === "changes" && split()));
   createEffect(on(currentChanges, (result) => {
     if (!result) return;
     const data = result.data;
@@ -137,7 +148,7 @@ export function Inspector(props: {
                   <>
                     <ChangedFiles additions={props.task.additions} deletions={props.task.deletions}
                       loading={changes.loading || reload.pending()} error={currentChanges()?.error} data={currentChanges()?.data}
-                      files={files()} busy={runner.busy()} split={split()} onSplit={setSplit}
+                      files={files()} busy={runner.busy()} onReview={() => openReview(id)}
                       onRefresh={() => void reload.run()}
                       onStage={(path) => void runner.run({ action: "stageFile", path }).then(reportStageFailure)}
                       onUnstage={(path) => void runner.run({ action: "unstageFile", path }).then(reportStageFailure)}
@@ -152,19 +163,10 @@ export function Inspector(props: {
                         try { await discardTaskFile(id, path); } catch (failure) {
                           pushToast({ tone: "error", title: t("changes.discardFailed"), message: String(failure) });
                         }
-                        await refetch();
-                      }}
-                      onDiscardHunk={async (patch) => {
-                        const ok = await confirmDialog({ title: t("changes.discardHunkTitle"), body: t("changes.discardHunkBody"), confirmLabel: t("changes.discard") });
-                        if (!ok) return;
-                        try { await discardTaskHunk(id, patch); } catch (failure) {
-                          pushToast({ tone: "error", title: t("changes.discardFailed"), message: String(failure) });
-                        }
-                        await refetch();
-                      }}
-                      onDraft={(text) => props.onDraft(id, text)} />
+                        noteChangesEdited(id);
+                      }} />
                     <TaskOverlaps taskId={id} changesRevision={currentChanges()?.data} />
-                    <TaskCheckpoints taskId={id} working={turnActive(props.task.status)} now={props.now}
+                    <TaskCheckpoints taskId={id} working={props.turnActive} now={props.now}
                       split={split()} onSplit={setSplit} onDraft={(text) => props.onDraft(id, text)} />
                     <TaskCommits taskId={id} now={props.now} split={split()} onSplit={setSplit}
                       onDraft={(text) => props.onDraft(id, text)} />

@@ -59,7 +59,7 @@ const files = diffFiles(PATCH);
 const base: ChangesData = { patch: PATCH, staged: [], untracked: [], conflicts: [], truncated: false };
 const changed = (data: Partial<ChangesData> = {}, extra: Partial<Parameters<typeof ChangedFiles>[0]> = {}) => (
   <ChangedFiles additions={131} deletions={56} loading={false} data={{ ...base, ...data }} files={files} busy={false}
-    split={false} onSplit={() => {}} onRefresh={() => {}} onStage={() => {}} onDraft={none} {...extra} />
+    onRefresh={() => {}} onStage={() => {}} onReview={() => {}} {...extra} />
 );
 const empty: ChangesData = { patch: "", staged: [], untracked: [], conflicts: [], truncated: false };
 
@@ -125,18 +125,18 @@ export function ChangesStates() {
   };
   return (
     <div class="catalog-cells">
-      <Cell cap="Loading">{[<ChangedFiles loading files={[]} busy={false} split={false} onSplit={() => {}} onRefresh={() => {}}
-        onStage={() => {}} onDraft={none} />, panel()]}</Cell>
+      <Cell cap="Loading">{[<ChangedFiles loading files={[]} busy={false} onRefresh={() => {}}
+        onStage={() => {}} />, panel()]}</Cell>
       <Cell cap="Nothing changed yet">{[changed(empty, { additions: 0, deletions: 0 }), panel(report({ snapshot: null, noPullRequest: true }))]}</Cell>
       <Cell cap="Files: added, modified, deleted, renamed">{changed()}</Cell>
       <Cell cap="Line totals unavailable">
-        <ChangedFiles additions={undefined} deletions={undefined} loading={false} files={[]} busy={false} split={false}
-          onSplit={() => {}} onRefresh={() => {}} onStage={() => {}} onDraft={none} />
+        <ChangedFiles additions={undefined} deletions={undefined} loading={false} files={[]} busy={false}
+          onRefresh={() => {}} onStage={() => {}} />
       </Cell>
       <Cell cap="Large diff cut">{changed({ truncated: true, patch: PATCH.split("\n").slice(0, 7).join("\n") })}</Cell>
       <Cell cap="Changes could not be read">
         <ChangedFiles loading={false} error="git status failed with status 128: fatal: unable to read tree 3f19c0a" files={[]}
-          busy={false} split={false} onSplit={() => {}} onRefresh={() => {}} onStage={() => {}} onDraft={none} />
+          busy={false} onRefresh={() => {}} onStage={() => {}} />
       </Cell>
       <Cell cap="Staged and untracked">
         <TaskGitActions taskId="catalog" branch="brachio/rate-limit-7f2a" runner={runner} files={files}
