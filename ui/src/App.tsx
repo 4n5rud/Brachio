@@ -912,8 +912,7 @@ export function App() {
   // A repository can ask for commands to run, so the user agrees once per exact list.
   const approveSetup = (taskId: string, repoId: string, commands: readonly string[]) => {
     const entry = [repoId, ...commands].join("\n");
-    const approved = loadApprovedSetups();
-    if (approved.includes(entry)) return Promise.resolve(true);
+    if (loadApprovedSetups().includes(entry)) return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
       const answer = (run: boolean) => {
         setSetupRequests((items) => {
@@ -921,7 +920,7 @@ export function App() {
           next.delete(taskId);
           return next;
         });
-        if (run) saveApprovedSetups([...approved, entry]);
+        if (run) saveApprovedSetups([...new Set([...loadApprovedSetups(), entry])]);
         resolve(run);
       };
       setSetupRequests((items) => new Map(items).set(taskId, { commands, answer }));
