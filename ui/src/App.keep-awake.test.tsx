@@ -50,10 +50,14 @@ test("agent status and setting changes control the actual app's awake request", 
   dispose = render(() => <App />, root);
   await vi.waitFor(() => expect(mocks.taskView).toBeDefined());
   const requested = () => mocks.invoke.mock.calls.filter(([command]) => command === "keep_awake_set").at(-1)?.[1]?.on;
-  // Unknown is deliberately treated as potentially working until status arrives.
+  // Stored rows that have never reported a live terminal do not keep the system awake.
+  expect(requested()).toBe(false);
+  expect(mocks.invoke.mock.calls.some(([command, args]) =>
+    command === "keep_awake_set" && args?.on)).toBe(false);
+  // A just-opened terminal counts while waiting for its first real agent status.
+  mocks.taskView?.onStatus("t1", "t1:agent", { state: "unknown" }, null);
   await vi.waitFor(() => expect(requested()).toBe(true));
   mocks.taskView?.onStatus("t1", "t1:agent", { state: "idle" }, null);
-  mocks.taskView?.onStatus("t2", "t2:agent", { state: "idle" }, null);
   await vi.waitFor(() => expect(requested()).toBe(false));
   mocks.taskView?.onStatus("t1", "t1:agent", { state: "working" }, null);
   await vi.waitFor(() => expect(requested()).toBe(true));

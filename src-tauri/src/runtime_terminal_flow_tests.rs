@@ -354,6 +354,11 @@ enum Ending {
 /// Then it waits for input, which the terminal echoes.
 #[cfg(unix)]
 fn full_screen_launch(world: &World, ending: Ending) -> Launch {
+    full_screen_launch_with_frames(world, ending, 400)
+}
+
+#[cfg(unix)]
+fn full_screen_launch_with_frames(world: &World, ending: Ending, frames: u32) -> Launch {
     let ending = match ending {
         Ending::Settled => "'",
         Ending::Unfinished => "\\033['",
@@ -363,7 +368,7 @@ fn full_screen_launch(world: &World, ending: Ending) -> Launch {
     };
     let script = format!(
         "printf '\\033[?1049h\\033[H\\033[2Jbrachio-full-screen-ready'; i=0; \
-         while [ $i -lt 400 ]; do printf '\\033[2;1H%01000d' $i; i=$((i+1)); done; \
+         while [ $i -lt {frames} ]; do printf '\\033[2;1H%01000d' $i; i=$((i+1)); done; \
          printf '\\033[3;1Hbrachio-drawn{ending}; exec cat"
     );
     Launch {
@@ -814,7 +819,7 @@ async fn redraw_from_previous_generation(key: &str, busy: bool) {
         old_client.call(Action::Hello).await.is_ok()
     })
     .await;
-    let mut program = full_screen_launch(&world, Ending::Settled);
+    let mut program = full_screen_launch_with_frames(&world, Ending::Settled, 6_600);
     if busy {
         program.args = vec![
             "-c".to_owned(),
@@ -836,6 +841,28 @@ async fn redraw_from_previous_generation(key: &str, busy: bool) {
         })
         .await
         .expect("the previous runtime launches the program");
+
+    // The original report had over six MiB of PTY output. Make sure the marker is
+    // gone from replay history so only the saved terminal frame can show it.
+    eventually("the old runtime to truncate at least six MiB of output", || async {
+        let Ok(reply) = old_client
+            .call(Action::Read {
+                key: key.to_owned(),
+                after: 0,
+            })
+            .await
+        else {
+            return false;
+        };
+        matches!(
+            reply.result,
+            ResponseResult::Success { session, output: Some(page) }
+                if session.output_bytes >= 6 * 1024 * 1024
+                    && page.truncated
+                    && !String::from_utf8_lossy(&page.bytes).contains("brachio-full-screen-ready")
+        )
+    })
+    .await;
 
     let terminals = RuntimeTerminals::default();
     let window = Window::default();

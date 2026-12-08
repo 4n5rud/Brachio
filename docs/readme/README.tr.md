@@ -58,7 +58,7 @@ Yükleyiciler henüz kod imzalı değil. Bunları yalnızca yukarıdaki resmi Re
 - **Windows:** SmartScreen yükleyiciyi engellerse **Ek bilgi**'yi, ardından **Yine de çalıştır**'ı seçin.
 - **macOS:** **Sistem Ayarları > Gizlilik ve Güvenlik**'i açın ve Brachio için **Yine de Aç**'ı seçin.
 
-macOS desteği deneyseldir: CI, Rust kodunu macOS'ta derler ve test eder, ancak terminal çalışma ortamı henüz gerçek bir Mac'te test edilmedi.
+macOS desteği deneyseldir. Paketle gelen terminal çalışma ortamı, Apple silicon işlemcili bir Mac üzerinde temel PTY testini geçti.
 
 **Gerekenler:** Git 2.38 veya üstü ve kendi [Claude Code](https://docs.anthropic.com/en/docs/claude-code) ya da [Codex](https://github.com/openai/codex) hesabınız.
 
