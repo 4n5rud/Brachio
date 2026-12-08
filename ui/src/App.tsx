@@ -106,6 +106,7 @@ import { clampPanelWidth, loadInspectorWidth, loadSidebarWidth, saveInspectorWid
 import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen } from "./lib/panel-visibility";
 import { statusTone, type AgentState } from "./lib/status";
 import { forkTask as forkTaskFromPoint, recordTurnBoundary, reviewTask as reviewTaskChanges, turnActive } from "./lib/checkpoints";
+import { leadingReport } from "./lib/task-report";
 import { openFileWatch } from "./lib/open-file-watch";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
 import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
@@ -233,9 +234,9 @@ export function App() {
     });
   };
   const [live, setLive] = createSignal<ReadonlyMap<string, ReadonlyMap<string, LiveStatus>>>(new Map());
-  const [questions, setQuestions] = createSignal<ApprovalQuestion[]>([]);
   const anyTurnActive = (taskId: string) =>
     [...(live().get(taskId)?.values() ?? [])].some((report) => turnActive(report.status));
+  const [questions, setQuestions] = createSignal<ApprovalQuestion[]>([]);
   const [secondaryKeys, setSecondaryKeys] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
   const [mailPromptReady, setMailPromptReady] = createSignal<ReadonlyMap<string, boolean>>(new Map());
   const [mailbox, setMailbox] = createSignal<{ unread: ReadonlyMap<string, number>; revision: number }>({
@@ -254,10 +255,7 @@ export function App() {
       const pending = questions().find((question) =>
         taskIdOf(question.key) === task.id && activeAgentKey(task.id, question.key));
       const statuses = live().get(task.id);
-      const reports = [...(statuses?.values() ?? [])];
-      const report = reports.find((row) => row.status.state === "blocked")
-        ?? reports.find((row) => row.status.state === "working")
-        ?? statuses?.get(`${task.id}:agent`) ?? reports[0];
+      const report = leadingReport(statuses, task.id);
       if (pending) return { ...task, status: { state: "blocked", reason: "permission" } as const };
       if (!report) return task;
       return { ...task, status: report.status, note: report.message ?? undefined, updatedAt: report.at };
@@ -1738,9 +1736,9 @@ export function App() {
               <Inspector
                 task={task()}
                 isGit={repos().find((item) => item.id === task().repoId)?.isGit !== false}
-                turnActive={anyTurnActive(task().id) || turnActive(task().status)}
                 onDraft={draftComment}
                 now={now()}
+                turnActive={anyTurnActive(task().id) || turnActive(task().status)}
                 onDiffTotals={recordDiffTotals}
                 onWide={setInspectorWide}
               />
