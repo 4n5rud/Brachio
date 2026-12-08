@@ -158,8 +158,9 @@ fn register_scratch(
     })
 }
 
+/// Whether `path` is a folder directly in `root`. `root/..` has `root` as its parent but no name.
 fn is_inside(root: &Path, path: &Path) -> bool {
-    path.parent() == Some(root)
+    path.parent() == Some(root) && path.file_name().is_some()
 }
 
 /// The scratch folders on disk and the scratch projects, merged by path.
@@ -634,6 +635,18 @@ mod tests {
         assert!(convert_scratch(&database, &scratch, &folder.id, parent.path(), "x").is_err());
         assert!(discard_scratch(&database, &scratch, own.path()).is_err());
         assert!(own.path().is_dir());
+    }
+
+    #[test]
+    fn the_folder_above_scratch_cannot_be_discarded() {
+        let database = database();
+        let root = tempfile::tempdir().unwrap();
+        let scratch = canonical_root(&root.path().join("scratch")).unwrap();
+        let kept = root.path().join("brachio.db");
+        fs::write(&kept, "data").unwrap();
+        assert!(discard_scratch(&database, &scratch, &scratch.join("..")).is_err());
+        assert!(discard_scratch(&database, &scratch, &scratch).is_err());
+        assert!(kept.is_file() && scratch.is_dir());
     }
 
     #[test]
