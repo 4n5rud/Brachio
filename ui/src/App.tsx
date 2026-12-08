@@ -234,6 +234,8 @@ export function App() {
   };
   const [live, setLive] = createSignal<ReadonlyMap<string, ReadonlyMap<string, LiveStatus>>>(new Map());
   const [questions, setQuestions] = createSignal<ApprovalQuestion[]>([]);
+  const anyTurnActive = (taskId: string) =>
+    [...(live().get(taskId)?.values() ?? [])].some((report) => turnActive(report.status));
   const [secondaryKeys, setSecondaryKeys] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
   const [mailPromptReady, setMailPromptReady] = createSignal<ReadonlyMap<string, boolean>>(new Map());
   const [mailbox, setMailbox] = createSignal<{ unread: ReadonlyMap<string, number>; revision: number }>({
@@ -768,7 +770,7 @@ export function App() {
     if (!task || !activeAgentKey(taskId, sessionKey)) return;
     const previous = live().get(taskId)?.get(sessionKey)?.status ?? { state: "unknown" };
     const at = Date.now();
-    const taskActive = () => [...(live().get(taskId)?.values() ?? [])].some((report) => turnActive(report.status));
+    const taskActive = () => anyTurnActive(taskId);
     const wasActive = taskActive();
     setLive((map) => new Map(map).set(taskId, new Map(map.get(taskId)).set(sessionKey, { status, message, at })));
     if (inTauri) openFileWatch.recheck(taskId);
@@ -1736,6 +1738,7 @@ export function App() {
               <Inspector
                 task={task()}
                 isGit={repos().find((item) => item.id === task().repoId)?.isGit !== false}
+                turnActive={anyTurnActive(task().id) || turnActive(task().status)}
                 onDraft={draftComment}
                 now={now()}
                 onDiffTotals={recordDiffTotals}
