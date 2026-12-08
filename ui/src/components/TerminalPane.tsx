@@ -244,9 +244,16 @@ export function TerminalPane(props: {
         // WebGL unavailable: xterm keeps its DOM renderer.
       }
     };
+    // Disposing the addon can throw (it did when the task view closed for the board).
+    // A throw here must not skip the rest of the cleanup, which releases the session and the terminal.
     const stopWebgl = () => {
-      webgl?.dispose();
+      const addon = webgl;
       webgl = null;
+      try {
+        addon?.dispose();
+      } catch (failure) {
+        console.warn("Could not release the terminal's WebGL renderer", failure);
+      }
     };
     copyTail = () => {
       const buffer = term.buffer.active;
@@ -343,6 +350,7 @@ export function TerminalPane(props: {
       if (!session) return;
       const launch = ++generation;
       let streamEnded = false;
+      let reportedStatus = false;
       const earlyOutput = createEarlyOutput(EARLY_OUTPUT_MAX_BYTES);
       const flushEarlyOutput = (write: (bytes: Uint8Array) => void) => {
         if (earlyOutput.overflowed()) setOutputTrimmed(true);
@@ -377,6 +385,7 @@ export function TerminalPane(props: {
         }
         if (message.type === "status") {
           if (exited) return;
+          reportedStatus = true;
           blocked = message.status.state === "blocked";
           setAuthNeeded(message.status.state === "blocked" && message.status.reason === "auth");
           working = message.status.state === "working";
@@ -437,6 +446,7 @@ export function TerminalPane(props: {
             return;
           }
           handle = opened;
+          if (session.agent && !reportedStatus) props.onStatus?.({ state: "unknown" }, null);
           hostAnswersQueries = opened.hosted;
           props.onHosted?.(opened.hosted);
           if (opened.attached) setContinuity("terminal.liveAttached");

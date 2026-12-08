@@ -7,8 +7,8 @@ const idle: AgentState = { state: "idle" };
 const blocked: AgentState = { state: "blocked", reason: "permission" };
 const exited: AgentState = { state: "exited", code: 0 };
 
-const wants = (taskStatuses: AgentState[], enabled = true, supported = true) =>
-  wantsKeepAwake({ enabled, supported, taskStatuses });
+const wants = (sessionStatuses: AgentState[], enabled = true, supported = true) =>
+  wantsKeepAwake({ enabled, supported, sessionStatuses });
 
 describe("wanting the computer kept awake", () => {
   it("wants it once an agent starts working and not after it stops", () => {
@@ -69,7 +69,6 @@ it("keeps the computer awake when one agent works while another asks for approva
   expect(wantsKeepAwake({
     enabled: true,
     supported: true,
-    taskStatuses: [blocked],
     sessionStatuses: [blocked, working],
   })).toBe(true);
 });
@@ -86,7 +85,7 @@ describe("keep-awake lifecycle with mock agent events", () => {
       held = wanted;
     };
     const update = async () => {
-      const wanted = wantsKeepAwake({ enabled, supported: true, taskStatuses: [...agents.values()] });
+      const wanted = wantsKeepAwake({ enabled, supported: true, sessionStatuses: [...agents.values()] });
       await applyKeepAwake(wanted, hold, report);
     };
 
@@ -117,7 +116,7 @@ describe("keep-awake lifecycle with mock agent events", () => {
   it("reports an acquisition failure when a mock agent starts", async () => {
     const report = vi.fn();
     const hold = vi.fn().mockRejectedValue(new Error("power unavailable"));
-    const wanted = wantsKeepAwake({ enabled: true, supported: true, taskStatuses: [working] });
+    const wanted = wantsKeepAwake({ enabled: true, supported: true, sessionStatuses: [working] });
 
     await applyKeepAwake(wanted, hold, report);
 

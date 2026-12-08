@@ -124,3 +124,20 @@ Every interactive component defines default, hover, pressed, focus, disabled and
 - The shared primitives live in `ui/src/components/ui/`, one `.tsx` and one `.css` each: Button, IconButton, Input, Combobox, Menu, Tooltip, Toggle, SegmentedControl, Kbd, PathLink, Dialog, ConfirmDialog, Toast, Notice, EmptyState.
 - Open the component catalog with `pnpm --dir ui dev`, then `http://localhost:5173/catalog.html`. It shows every primitive in every state, with a switcher for the 8 themes and for English and Korean, to compare against `components/<Name>/preview.html`. The catalog is a dev-server page only and is not part of `vite build`.
 - Confirmations use `confirmDialog()`, errors and results use `pushToast()`; the native `confirm` and `alert` are not used.
+
+## Release checklist
+
+- [x] Check all eight themes in English and Korean.
+- [x] Verify the Windows minimum window size.
+- [x] Verify all Windows window controls.
+- [x] Verify the macOS minimum window size and traffic lights.
+- [x] Record the independent review.
+
+The independent review covers the component catalog and the published 0.2.0-rc.7 app. The package checks ran on GitHub-hosted Windows and macOS runners.
+
+| Check | Result |
+| --- | --- |
+| Eight themes in English and Korean | All 16 catalog combinations applied the expected palette and language at 1000 × 600. The title bar fit in all 32 theme, language and platform combinations. [Catalog record](https://github.com/4n5rud/Brachio/issues/418) |
+| Windows minimum window size | The installed app reported a minimum of 1000 × 600 at 96 DPI through Win32. [Windows geometry run](https://github.com/4n5rud/Brachio/actions/runs/47058829910) |
+| Windows window controls | The installed app had a 1 px non-client top inset. Accessibility invoked the custom buttons and observed maximize, restore, minimize and close in Win32 on an installer built with the close fix. [Fixed installer run](https://github.com/4n5rud/Brachio/actions/runs/47060029681), [close fix](https://github.com/4n5rud/Brachio/pull/905) |
+| macOS minimum window size and traffic lights | The macOS title bar fit with the 80 px inset in the catalog. The installed app exposed all three enabled native traffic lights and clamped an 800 × 450 resize request to 1000 × 600. [macOS native run](https://github.com/4n5rud/Brachio/actions/runs/47060326309) |
