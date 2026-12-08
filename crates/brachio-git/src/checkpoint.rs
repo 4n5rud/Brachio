@@ -156,7 +156,7 @@ pub fn list_checkpoints(git: &Git, task_id: &str) -> Result<Vec<Checkpoint>, Git
 pub struct ForkPoint {
     /// The restore point's number.
     pub number: u32,
-    /// The hidden commit to branch from.
+    /// The commit to branch from: the restore point's files on top of the branch's history.
     pub commit: String,
     /// The commit's abbreviated hash, for showing.
     pub short: String,
@@ -172,7 +172,8 @@ pub fn latest_fork_point(git: &Git, task_id: &str) -> Result<ForkPoint, GitError
     let Some(latest) = list_checkpoints(git, task_id)?.pop() else {
         return Err(rejected("There is no restore point to fork from yet."));
     };
-    let short = git.run(&["rev-parse", "--short", &latest.commit])?;
+    let commit = commit_on_branch(git, &latest)?;
+    let short = git.run(&["rev-parse", "--short", &commit])?;
     let taken_at = git.run(&[
         "show",
         "-s",
@@ -182,10 +183,32 @@ pub fn latest_fork_point(git: &Git, task_id: &str) -> Result<ForkPoint, GitError
     ])?;
     Ok(ForkPoint {
         number: latest.number,
-        commit: latest.commit,
+        commit,
         short,
         taken_at,
     })
+}
+
+/// A commit that holds the restore point's files and follows the branch's HEAD. A restore point
+/// has no parent, so a branch started on it could be neither compared with nor merged into any
+/// other.
+fn commit_on_branch(git: &Git, point: &Checkpoint) -> Result<String, GitError> {
+    let head = git.run(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let tree = |commit: &str| git.run(&["rev-parse", &format!("{commit}^{{tree}}")]);
+    let files = tree(&point.commit)?;
+    if tree(&head)? == files {
+        return Ok(head);
+    }
+    identity(git).run(&[
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        &files,
+        "-p",
+        &head,
+        "-m",
+        &format!("Start from restore point {}", point.number),
+    ])
 }
 
 /// The task's changes as a reviewer reads them: what the restore point holds that `target` does
