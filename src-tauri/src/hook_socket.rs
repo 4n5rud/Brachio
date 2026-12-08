@@ -29,6 +29,8 @@ use crate::child_task_request::{ChildRequest, ChildTasks};
 
 /// How long a client may take to send its request once connected.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait after a connection could not be accepted, such as when files run out.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 const REVIEW_PROMPT_CHARS: usize = 2000;
 
 /// True when the client sends back an acknowledgement of exactly `ids` in time.
@@ -234,9 +236,18 @@ impl Approvals {
         Ok((id, receiver))
     }
 
-    /// Serves hooks and helper commands until the listener fails.
+    /// Serves hooks and helper commands for as long as the app runs.
     pub async fn serve(self: Arc<Self>, listener: Listener) {
-        while let Ok(stream) = listener.accept().await {
+        loop {
+            let stream = match listener.accept().await {
+                Ok(stream) => stream,
+                // One failed accept must not cut every agent off from the app.
+                Err(error) => {
+                    tracing::warn!(%error, "could not accept a hook connection");
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                }
+            };
             let approvals = Arc::clone(&self);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = approvals.handle(stream).await {
