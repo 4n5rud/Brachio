@@ -81,6 +81,10 @@ pub enum Action {
         #[arg(long)]
         #[serde(default)]
         env: Vec<String>,
+        /// One inherited variable the program does not get; repeat for several. Since version 9.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
         /// Initial height in rows.
         #[arg(long, default_value_t = 24)]
         rows: u16,
@@ -106,6 +110,10 @@ pub enum Action {
         /// Environment entries.
         #[arg(long)]
         env: Vec<String>,
+        /// Inherited variables the program does not get. Since version 9.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
         /// Initial rows.
         rows: u16,
         /// Initial columns.
@@ -564,6 +572,7 @@ mod outcome_tests {
             program: "test".into(),
             args: vec![],
             env: vec![],
+            unset: vec![],
             rows: 24,
             cols: 80,
         };

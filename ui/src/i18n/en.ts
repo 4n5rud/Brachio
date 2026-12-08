@@ -269,6 +269,7 @@ export const en = {
   "terminal.outputTrimmed": "Earlier output was skipped while the terminal was opening.",
   "terminal.exited":"Process exited",
   "terminal.launchUncertain": "The previous launch outcome is unknown. Its agent may still be running.",
+  "terminal.runtimeTooOld": "The terminal service that kept running from before the update cannot keep this account’s login separate, so this tab did not open. Close the agents that were already running, then reopen this tab.",
   "terminal.launchReset": "Forget previous launch",
   "terminal.launchResetAnyway": "Forget and reopen anyway",
   "terminal.launchResetCancel": "Keep waiting",

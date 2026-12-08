@@ -271,6 +271,7 @@ export const ko: Messages = {
   "terminal.outputTrimmed": "터미널이 열리는 동안 이전 출력 일부를 건너뛰었습니다.",
   "terminal.exited":"프로세스 종료됨",
   "terminal.launchUncertain": "이전 실행 결과를 확인할 수 없습니다. 에이전트가 계속 실행 중일 수 있습니다.",
+  "terminal.runtimeTooOld": "업데이트 전부터 실행 중인 터미널 서비스는 이 계정의 로그인을 따로 지킬 수 없어서 탭을 열지 않았습니다. 이미 실행 중이던 에이전트를 모두 닫은 뒤 이 탭을 다시 여세요.",
   "terminal.launchReset": "기록 지우고 다시 열기",
   "terminal.launchResetAnyway": "그래도 지우고 다시 열기",
   "terminal.launchResetCancel": "계속 기다리기",

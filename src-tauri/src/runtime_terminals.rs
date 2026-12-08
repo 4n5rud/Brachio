@@ -39,6 +39,8 @@ pub struct Launch {
     pub args: Vec<String>,
     /// `NAME=value` entries.
     pub env: Vec<String>,
+    /// Variables of the runtime's own environment the program does not get.
+    pub unset: Vec<String>,
     /// Initial height in rows.
     pub rows: u16,
     /// Initial width in columns.
@@ -220,9 +222,7 @@ impl RuntimeTerminals {
                 let ResponseResult::Hello { runtime } = hello.result else {
                     bail!("runtime did not provide its protocol version");
                 };
-                if runtime.current_version < 6 {
-                    bail!("the running terminal runtime cannot safely start a new session; update or restart the runtime");
-                }
+                check_runtime_supports(runtime.current_version, &launch)?;
                 let record = PendingLaunch {
                     key: key.clone(),
                     instance: hello.instance,
@@ -696,6 +696,17 @@ fn ensure_request_fits(action: &Action) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a launch that the running runtime cannot carry out as asked.
+fn check_runtime_supports(current_version: u8, launch: &Launch) -> Result<()> {
+    if current_version < 6 {
+        bail!("the running terminal runtime cannot safely start a new session; update or restart the runtime");
+    }
+    if !launch.unset.is_empty() && current_version < brachio_runtime::protocol::UNSET_VARIABLES {
+        bail!("RUNTIME_TOO_OLD: the running terminal runtime cannot remove inherited variables, so it cannot keep this account's login separate; end the agents it runs, then reopen the tab");
+    }
+    Ok(())
+}
+
 fn launch_action(key: &str, launch: Launch, pending: &PendingLaunch) -> Action {
     Action::LaunchOnce {
         instance: pending.instance.clone(),
@@ -705,6 +716,7 @@ fn launch_action(key: &str, launch: Launch, pending: &PendingLaunch) -> Action {
         program: launch.program,
         args: launch.args,
         env: launch.env,
+        unset: launch.unset,
         rows: launch.rows,
         cols: launch.cols,
     }
@@ -1719,9 +1731,35 @@ mod pending_launch_tests {
             program: "claude".into(),
             args: vec![arg],
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         }
+    }
+
+    #[test]
+    fn a_launch_that_removes_variables_needs_a_runtime_that_removes_them() {
+        let launch = |unset: &[&str]| Launch {
+            cwd: PathBuf::from("/work"),
+            program: "codex".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            unset: unset.iter().map(|name| (*name).to_owned()).collect(),
+            rows: 24,
+            cols: 80,
+        };
+        let removing = launch(&["OPENAI_API_KEY"]);
+        let older = brachio_runtime::protocol::UNSET_VARIABLES - 1;
+        let error = check_runtime_supports(older, &removing).expect_err("older runtime");
+        assert!(
+            error.to_string().starts_with("RUNTIME_TOO_OLD:"),
+            "the window recognizes the refusal by its prefix: {error}"
+        );
+        assert!(
+            check_runtime_supports(brachio_runtime::protocol::UNSET_VARIABLES, &removing).is_ok()
+        );
+        assert!(check_runtime_supports(older, &launch(&[])).is_ok());
+        assert!(check_runtime_supports(5, &launch(&[])).is_err());
     }
 
     #[test]
