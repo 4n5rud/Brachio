@@ -12,7 +12,7 @@ import { QuitConfirmHost, askQuit } from "./components/QuitConfirmDialog";
 import { SystemCheckHost, openSystemCheck } from "./components/SystemCheckDialog";
 import { firstRunPending } from "./lib/system-check";
 import { alertSoundKind, playAlertSound } from "./lib/alert-sound";
-import { archiveIfMerged, autoArchiveMergedEnabled, mergedTasksToArchive } from "./lib/auto-archive";
+import { archiveMergedTasks, keepFromAutoArchive } from "./lib/auto-archive";
 import { prReport } from "./lib/pr-status-store";
 import { quitConfirmEnabled, runningAgentKeys, setQuitConfirmEnabled } from "./lib/quit-confirm";
 import { confirmQuitUnsaved, markUnsaved, unsavedFilesOf, unsavedTabs } from "./lib/editor-settings";
@@ -1186,34 +1186,11 @@ export function App() {
     }
   };
   // Archives merged tasks nobody is working on; one undo toast brings them all back.
-  const autoArchiveAsked = new Map<string, number>();
-  let autoArchiving = false;
-  createEffect(() => {
-    if (!inTauri || !autoArchiveMergedEnabled() || autoArchiving) return;
-    const due = mergedTasksToArchive(tasks(), prReport, live(), autoArchiveAsked, Date.now());
-    if (due.length === 0) return;
-    autoArchiving = true;
-    void (async () => {
-      const done: TaskRow[] = [];
-      for (const id of due) {
-        autoArchiveAsked.set(id, Date.now());
-        const task = findTask(id);
-        try {
-          if (task && await archiveIfMerged(id) === "archived") {
-            hideArchived(task);
-            done.push(task);
-          }
-        } catch (failure) {
-          console.warn("automatic archive failed", failure);
-        }
-      }
-      autoArchiving = false;
-      if (done.length === 0) return;
-      const message = done.length === 1
-        ? t("undo.autoArchived").replace("{title}", () => done[0]?.title ?? "")
-        : t("undo.autoArchivedMany").replace("{count}", String(done.length));
-      pushUndoToast(message, async () => { for (const task of done) await restore(task.id); });
-    })();
+  if (inTauri) archiveMergedTasks(tasks, prReport, live, hideArchived, (done) => {
+    const message = done.length === 1
+      ? t("undo.autoArchived").replace("{title}", () => done[0]?.title ?? "")
+      : t("undo.autoArchivedMany").replace("{count}", String(done.length));
+    pushUndoToast(message, async () => { for (const task of done) await restore(task.id); });
   });
   // Ends a comparison: the other tasks run on the same prompt are archived and this one stays.
   const keepOnly = async (task: TaskRow): Promise<boolean> => {
@@ -1246,6 +1223,7 @@ export function App() {
 
   const restore = async (id: string) => {
     const task = toTaskRow(await restoreTask(id));
+    keepFromAutoArchive(id);
     batch(() => {
       setArchived((items) => items.filter((item) => item.id !== id));
       setTasks((items) => [task, ...items].sort((a, b) => b.updatedAt - a.updatedAt));
