@@ -480,7 +480,7 @@ async fn read_auth_status(
 }
 
 /// A native auth action selected by the user.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum CodexAuthAction {
     /// Launch the CLI's sign-in flow.
@@ -524,9 +524,18 @@ impl SignInRun {
     }
 }
 
+/// What a sign-in or sign-out ended with.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthOutcome {
+    /// `false` when the person cancelled a sign-in.
+    pub completed: bool,
+    /// The account signed in as the agent's only account while none was the default, and new
+    /// tasks now use it.
+    pub made_default: bool,
+}
+
 /// Runs the explicitly selected vendor CLI command. Credentials stay with the CLI.
-///
-/// Resolves to `false` when a sign-in was cancelled, `true` otherwise.
 #[tauri::command]
 pub async fn codex_auth_action(
     action: CodexAuthAction,
@@ -536,14 +545,50 @@ pub async fn codex_auth_action(
     folder: State<'_, AccountsFolder>,
     run: State<'_, SignInRun>,
     readings: State<'_, AgentReadings>,
-) -> Result<bool, String> {
+) -> Result<AuthOutcome, String> {
     let kind = kind.unwrap_or(AgentKind::Codex);
     account_agent(kind)?;
     let environment = selected_environment(&database, &folder, kind, account_id.as_deref())?;
     let result = codex_auth_change(action, kind, environment, &run).await;
     readings.invalidate_auth(kind, account_id.as_deref())?;
     readings.codex_usage.clear().await;
-    result
+    let completed = result?;
+    Ok(settle_default(
+        &database,
+        kind,
+        action,
+        account_id.as_deref(),
+        completed,
+    ))
+}
+
+/// After a sign-in the CLI finished, makes the account the agent's default when it is the only
+/// account and none is the default. The sign-in itself succeeded, so a failure here is logged
+/// and the default stays as it was.
+fn settle_default(
+    database: &Database,
+    kind: AgentKind,
+    action: CodexAuthAction,
+    account_id: Option<&str>,
+    completed: bool,
+) -> AuthOutcome {
+    let made_default = match (action, account_id) {
+        (CodexAuthAction::SignIn, Some(id)) if completed => database
+            .lock()
+            .and_then(|db| {
+                brachio_store::default_signed_in_account(&db, account_agent(kind)?, id)
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap_or_else(|error| {
+                tracing::warn!("could not make the signed-in account the default: {error}");
+                false
+            }),
+        _ => false,
+    };
+    AuthOutcome {
+        completed,
+        made_default,
+    }
 }
 
 async fn codex_auth_change(
@@ -1135,6 +1180,53 @@ esac
                 "signed-in"
             );
         }
+    }
+
+    #[test]
+    fn only_a_finished_sign_in_of_the_only_account_makes_it_the_default() {
+        let database = Database(Mutex::new(
+            brachio_store::open_in_memory().expect("database"),
+        ));
+        let id = {
+            let db = database.lock().expect("lock");
+            brachio_store::add_agent_account(&db, "x1", "codex", "Work", 1)
+                .expect("account")
+                .id
+        };
+        let default = || {
+            brachio_store::default_agent_account(&database.lock().expect("lock"), "codex")
+                .expect("default")
+                .map(|account| account.id)
+        };
+        let settle = |action, account: Option<&str>, completed| {
+            settle_default(&database, AgentKind::Codex, action, account, completed)
+        };
+        let unchanged = |completed| AuthOutcome {
+            completed,
+            made_default: false,
+        };
+        assert_eq!(
+            settle(CodexAuthAction::SignIn, Some(&id), false),
+            unchanged(false)
+        );
+        assert_eq!(
+            settle(CodexAuthAction::SignOut, Some(&id), true),
+            unchanged(true)
+        );
+        assert_eq!(settle(CodexAuthAction::SignIn, None, true), unchanged(true));
+        assert_eq!(
+            default(),
+            None,
+            "a cancelled sign-in or a sign-out keeps the CLI login"
+        );
+        assert_eq!(
+            settle(CodexAuthAction::SignIn, Some(&id), true),
+            AuthOutcome {
+                completed: true,
+                made_default: true
+            }
+        );
+        assert_eq!(default().as_deref(), Some("x1"));
     }
 
     // The tests below run on every platform CI covers. Their fake CLI is this test binary started

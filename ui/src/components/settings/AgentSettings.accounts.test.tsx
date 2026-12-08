@@ -3,6 +3,7 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { t } from "../../i18n";
 import { invalidateAgentReadings } from "../../lib/agent-readings";
+import { toasts } from "../../lib/toasts";
 import { AgentSettings } from "./AgentSettings";
 
 const { invoke, confirmDialog } = vi.hoisted(() => ({ invoke: vi.fn(), confirmDialog: vi.fn() }));
@@ -14,6 +15,8 @@ vi.mock("../../lib/terminal", () => ({
 
 interface Saved { id: string | null; name: string; isDefault: boolean }
 let saved: Saved[];
+/** What the next sign-in reports; like the app, a made default is already saved when it reports. */
+let signInOutcome: { completed: boolean; madeDefault: boolean } | undefined;
 let dispose: (() => void) | undefined;
 
 const agents = (kinds: string[]) => kinds.map((kind) => ({ kind, path: `/bin/${kind}`, version: "1" }));
@@ -31,6 +34,8 @@ function backend(kinds: string[] = ["codex"], signedIn: Record<string, boolean> 
     if (command === "agent_account_add") saved = [...saved, { id: "new", name: args?.name ?? "", isDefault: false }];
     if (command === "agent_account_rename") saved = saved.map((account) => account.id === args?.accountId ? { ...account, name: args?.name ?? "" } : account);
     if (command === "agent_account_remove") saved = saved.filter((account) => account.id !== args?.accountId);
+    if (command === "codex_auth_action" && signInOutcome?.madeDefault) saved = saved.map((account) => ({ ...account, isDefault: account.id === args?.accountId }));
+    if (command === "codex_auth_action") return signInOutcome;
     return undefined;
   });
 }
@@ -60,6 +65,7 @@ beforeEach(() => {
     { id: null, name: "", isDefault: true },
     { id: "work", name: "Work", isDefault: false },
   ];
+  signInOutcome = undefined;
   confirmDialog.mockResolvedValue(true);
 });
 afterEach(() => {
@@ -368,4 +374,41 @@ test("sign-in readings run two at a time", async () => {
   gates.slice(1).forEach((gate) => gate.resolve({ signedIn: true, account: null }));
   await vi.waitFor(() => expect(gates.length).toBe(5));
   gates.forEach((gate) => gate.resolve({ signedIn: true, account: null }));
+});
+
+const madeDefaultToasts = () => toasts().filter((toast) => toast.message === t("settings.accountMadeDefault"));
+
+test("a newly added only account stays a plain choice until it signs in, then shows as the current default with a toast", async () => {
+  saved = [{ id: null, name: "", isDefault: true }];
+  const root = await open(undefined, { new: false });
+  click(named(root, t("settings.accountAdd")));
+  const input = await vi.waitFor(() => root.querySelector<HTMLInputElement>(".account-add input")!);
+  input.value = "Personal";
+  input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  const submit = named(root, t("settings.accountAddSubmit")) as HTMLButtonElement;
+  await vi.waitFor(() => expect(submit.disabled).toBe(false));
+  click(submit);
+  await vi.waitFor(() => expect(rowOf(root, "Personal")).toBeTruthy());
+  expect(rowOf(root, t("settings.accountBuiltin")).hasAttribute("data-current")).toBe(true);
+  expect(rowOf(root, "Personal").hasAttribute("data-current")).toBe(false);
+
+  signInOutcome = { completed: true, madeDefault: true };
+  await vi.waitFor(() => expect(named(rowOf(root, "Personal"), t("settings.agentSignIn"))).toBeTruthy());
+  click(named(rowOf(root, "Personal"), t("settings.agentSignIn")));
+  await vi.waitFor(() => expect(rowOf(root, "Personal").hasAttribute("data-current")).toBe(true));
+  expect(rowOf(root, t("settings.accountBuiltin")).hasAttribute("data-current")).toBe(false);
+  expect(madeDefaultToasts().length).toBe(1);
+});
+
+test("a sign-in that leaves the default where it was keeps the current row and shows no default toast", async () => {
+  const before = madeDefaultToasts().length;
+  signInOutcome = { completed: true, madeDefault: false };
+  const root = await open(undefined, { work: false });
+  await vi.waitFor(() => expect(named(rowOf(root, "Work"), t("settings.agentSignIn"))).toBeTruthy());
+  click(named(rowOf(root, "Work"), t("settings.agentSignIn")));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("codex_auth_action", { kind: "codex", accountId: "work", action: "sign_in" }));
+  await vi.waitFor(() => expect(named(rowOf(root, "Work"), t("settings.agentSignIn"))).toBeTruthy());
+  expect(rowOf(root, t("settings.accountBuiltin")).hasAttribute("data-current")).toBe(true);
+  expect(rowOf(root, "Work").hasAttribute("data-current")).toBe(false);
+  expect(madeDefaultToasts().length).toBe(before);
 });
