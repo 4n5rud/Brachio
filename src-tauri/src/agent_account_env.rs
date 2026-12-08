@@ -62,7 +62,27 @@ fn config_folder(root: &Path, account: &AgentAccount) -> Result<PathBuf, String>
     Ok(folder)
 }
 
-/// The environment variable that points `kind` at the account's folder.
+/// What a launch under an extra account changes in the agent CLI's environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountEnvironment {
+    /// Variables given to the CLI: the account's config folder.
+    pub set: Vec<(String, String)>,
+    /// Inherited variables taken out of the CLI's environment, such as a machine-wide API key.
+    /// They are removed rather than set to an empty value because a CLI can read an empty
+    /// variable as a setting: Codex takes an empty `OPENAI_IDENTITY_TOKEN_FILE` as a request for
+    /// workload identity and then cannot report a valid sign-in.
+    pub unset: Vec<String>,
+}
+
+impl AccountEnvironment {
+    /// Whether the launch keeps the CLI's own login on this computer.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty() && self.unset.is_empty()
+    }
+}
+
+/// What makes `kind` use the account's folder and nothing inherited from another login.
 ///
 /// # Errors
 /// Fails when the account belongs to another agent, the agent has no account support, or the
@@ -71,7 +91,7 @@ pub fn account_environment(
     root: &Path,
     kind: AgentKind,
     account: &AgentAccount,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<AccountEnvironment, String> {
     let variable = config_variable(kind)
         .ok_or_else(|| format!("{} has no separate accounts.", kind.spec().name))?;
     if account.agent != kind.spec().id {
@@ -100,13 +120,13 @@ pub fn account_environment(
         | AgentKind::Cursor
         | AgentKind::Copilot => &[],
     };
-    let mut environment = vec![(variable.to_owned(), folder.to_string_lossy().into_owned())];
-    environment.extend(
-        auth_variables
+    Ok(AccountEnvironment {
+        set: vec![(variable.to_owned(), folder.to_string_lossy().into_owned())],
+        unset: auth_variables
             .iter()
-            .map(|name| ((*name).to_owned(), String::new())),
-    );
-    Ok(environment)
+            .map(|name| (*name).to_owned())
+            .collect(),
+    })
 }
 
 /// The account a new task gets: the one chosen, else the agent's default. `None` is the
@@ -151,18 +171,18 @@ pub fn launch_environment(
     root: &Path,
     task_id: &str,
     kind: AgentKind,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<AccountEnvironment, String> {
     let Some(id) = brachio_store::task_agent_account(connection, task_id)
         .map_err(|error| error.to_string())?
     else {
-        return Ok(Vec::new());
+        return Ok(AccountEnvironment::default());
     };
     let account = brachio_store::agent_account(connection, &id).map_err(|_| {
         "The account this task was created with has been removed. Create a new task with another account."
             .to_owned()
     })?;
     if account.agent != kind.spec().id {
-        return Ok(Vec::new());
+        return Ok(AccountEnvironment::default());
     }
     account_environment(root, kind, &account)
 }
@@ -220,13 +240,14 @@ mod tests {
         let claude = brachio_store::add_agent_account(&db, "c1", "claude_code", "Work", 1).unwrap();
         let codex = brachio_store::add_agent_account(&db, "x1", "codex", "Work", 1).unwrap();
         let env = account_environment(root.path(), AgentKind::ClaudeCode, &claude).unwrap();
-        assert_eq!(env[0].0, "CLAUDE_CONFIG_DIR");
-        assert!(env.contains(&("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), String::new())));
-        assert_eq!(Path::new(&env[0].1), root.path().join("c1"));
+        let folder = root.path().join("c1").to_string_lossy().into_owned();
+        assert_eq!(env.set, [("CLAUDE_CONFIG_DIR".to_owned(), folder)]);
+        assert!(env.unset.contains(&"CLAUDE_CODE_OAUTH_TOKEN".to_owned()));
         assert!(root.path().join("c1").is_dir());
         let env = account_environment(root.path(), AgentKind::Codex, &codex).unwrap();
-        assert_eq!(env[0].0, "CODEX_HOME");
-        assert!(env.contains(&("OPENAI_API_KEY".to_owned(), String::new())));
+        let folder = root.path().join("x1").to_string_lossy().into_owned();
+        assert_eq!(env.set, [("CODEX_HOME".to_owned(), folder)]);
+        assert!(env.unset.contains(&"OPENAI_IDENTITY_TOKEN_FILE".to_owned()));
         assert!(account_environment(root.path(), AgentKind::Codex, &claude).is_err());
         assert!(account_environment(root.path(), AgentKind::Grok, &claude).is_err());
     }
@@ -257,7 +278,7 @@ mod tests {
         brachio_store::add_agent_account(&db, "x1", "codex", "Work", 1).unwrap();
         brachio_store::set_task_agent_account(&db, "t", "x1").unwrap();
         let env = launch_environment(&db, root.path(), "t", AgentKind::Codex).unwrap();
-        assert_eq!(env[0].0, "CODEX_HOME");
+        assert_eq!(env.set[0].0, "CODEX_HOME");
         // The task's other agent tabs are not changed by an account of Codex.
         assert!(
             launch_environment(&db, root.path(), "t", AgentKind::ClaudeCode)

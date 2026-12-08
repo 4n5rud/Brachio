@@ -17,7 +17,9 @@ use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
 
-use crate::agent_account_env::{account_environment, config_variable, AccountsFolder};
+use crate::agent_account_env::{
+    account_environment, config_variable, AccountEnvironment, AccountsFolder,
+};
 use crate::workspace::{new_id, now_ms, Database};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,7 +44,7 @@ fn resolved_cli(kind: AgentKind, args: &[&str]) -> Result<ResolvedCommand, Strin
 fn cli(
     kind: AgentKind,
     args: &[&str],
-    environment: &[(String, String)],
+    environment: &AccountEnvironment,
 ) -> Result<Command, String> {
     let resolved = resolved_cli(kind, args)?;
     let mut command = Command::from(configured_cli(resolved, environment));
@@ -54,13 +56,14 @@ fn cli(
 
 fn configured_cli(
     resolved: ResolvedCommand,
-    environment: &[(String, String)],
+    environment: &AccountEnvironment,
 ) -> std::process::Command {
     let mut command = std::process::Command::new(resolved.program);
-    command
-        .args(resolved.args)
-        .envs(resolved.env)
-        .envs(environment.iter().cloned());
+    command.args(resolved.args).envs(resolved.env);
+    for name in &environment.unset {
+        command.env_remove(name);
+    }
+    command.envs(environment.set.iter().cloned());
     command
 }
 
@@ -194,9 +197,9 @@ fn selected_environment(
     folder: &AccountsFolder,
     kind: AgentKind,
     account_id: Option<&str>,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<AccountEnvironment, String> {
     let Some(id) = account_id else {
-        return Ok(Vec::new());
+        return Ok(AccountEnvironment::default());
     };
     let account = get_account(&*database.lock()?, kind, id)?;
     account_environment(&folder.0, kind, &account)
@@ -212,6 +215,7 @@ pub(crate) fn claude_account_folder(
     let environment =
         selected_environment(database, folder, AgentKind::ClaudeCode, Some(account_id))?;
     environment
+        .set
         .into_iter()
         .find(|(name, _)| config_variable(AgentKind::ClaudeCode) == Some(name.as_str()))
         .map(|(_, value)| value.into())
@@ -386,7 +390,10 @@ pub async fn agent_auth_status(
             readings.auth_cache(kind, Some(id))?,
         )
     } else {
-        (Vec::new(), readings.auth_cache(kind, None)?)
+        (
+            AccountEnvironment::default(),
+            readings.auth_cache(kind, None)?,
+        )
     };
     let result = readings
         .auth_status(
@@ -404,7 +411,7 @@ pub async fn agent_auth_status(
 /// Requires an authenticated isolated login before a new agent process starts.
 pub async fn check_isolated_login(
     kind: Option<AgentKind>,
-    environment: &[(String, String)],
+    environment: &AccountEnvironment,
 ) -> Result<(), String> {
     let Some(kind) = kind.filter(|_| !environment.is_empty()) else {
         return Ok(());
@@ -417,7 +424,7 @@ pub async fn check_isolated_login(
 
 async fn read_auth_status(
     kind: AgentKind,
-    environment: &[(String, String)],
+    environment: &AccountEnvironment,
 ) -> Result<AgentAuthStatus, String> {
     let args: &[&str] = match kind {
         AgentKind::Codex => &["login", "status"],
@@ -542,7 +549,7 @@ pub async fn codex_auth_action(
 async fn codex_auth_change(
     action: CodexAuthAction,
     kind: AgentKind,
-    environment: Vec<(String, String)>,
+    environment: AccountEnvironment,
     run: &SignInRun,
 ) -> Result<bool, String> {
     if matches!(action, CodexAuthAction::SignIn) {
@@ -581,7 +588,7 @@ async fn codex_auth_change(
 async fn agent_sign_in(
     kind: AgentKind,
     args: &[&str],
-    environment: Vec<(String, String)>,
+    environment: AccountEnvironment,
     run: &SignInRun,
 ) -> Result<bool, String> {
     let resolved = resolved_cli(kind, args)?;
@@ -671,7 +678,7 @@ pub async fn codex_usage(
 }
 
 async fn read_codex_usage(
-    environment: &[(String, String)],
+    environment: &AccountEnvironment,
     include_account: bool,
 ) -> Result<CodexQuota, String> {
     let unavailable = || "Codex did not return usage for this login.".to_owned();
@@ -800,8 +807,6 @@ pub async fn open_claude_usage() -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::agent_account_env::launch_environment;
-    #[cfg(unix)]
-    use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;
 
     async fn counted(reads: &AtomicUsize, answer: Result<u32, String>) -> Result<u32, String> {
@@ -1092,7 +1097,7 @@ esac
                 account_environment(folders.path(), kind, &chosen).expect("chosen environment");
             let other_env =
                 account_environment(folders.path(), kind, &other).expect("other environment");
-            let run = |action: &str, environment: &[(String, String)]| {
+            let run = |action: &str, environment: &AccountEnvironment| {
                 // The inherited home deliberately points at the built-in account. The selected
                 // account must override it for every status and authentication operation.
                 let resolved = ResolvedCommand {
@@ -1110,7 +1115,7 @@ esac
                     .expect("run fake CLI")
                     .success()
             };
-            assert!(run("login", &[]));
+            assert!(run("login", &AccountEnvironment::default()));
             assert!(run("login", &other_env));
             assert!(
                 !run("status", &chosen_env),
@@ -1121,7 +1126,10 @@ esac
             assert!(run("logout", &chosen_env));
             assert!(!run("status", &chosen_env));
             assert!(run("status", &other_env), "another isolated login survives");
-            assert!(run("status", &[]), "built-in login survives");
+            assert!(
+                run("status", &AccountEnvironment::default()),
+                "built-in login survives"
+            );
             assert_eq!(
                 std::fs::read_to_string(builtin.join("login-marker")).expect("built-in marker"),
                 "signed-in"
@@ -1129,8 +1137,12 @@ esac
         }
     }
 
-    // The tests below run on every platform CI covers. Their fake CLI is a shell script on Unix
-    // and a batch file on Windows, and it records the variables it was started with.
+    // The tests below run on every platform CI covers. Their fake CLI is this test binary started
+    // again for `environment_probe_child`, which records the variables it was started with. A
+    // shell script or a batch file cannot tell an empty variable from a missing one on every
+    // platform, and an empty one is not the same to every CLI.
+
+    const PROBE_OUTPUT: &str = "BRACHIO_TEST_PROBE_OUTPUT";
 
     const CLAUDE_AUTH: [&str; 3] = [
         "ANTHROPIC_API_KEY",
@@ -1153,62 +1165,115 @@ esac
         }
     }
 
-    /// Starts a fake CLI the way a launch does and returns the `NAME=value` it saw for each name.
-    /// A variable that is unset or empty is reported as an empty value.
-    fn probe(
-        kind: AgentKind,
-        variable: &str,
-        inherited: &[(&str, &str)],
-        environment: &[(String, String)],
-    ) -> Result<HashMap<String, String>, String> {
-        let scripts = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let mut names = vec![variable];
-        names.extend(auth_names(kind));
-        let output = scripts.path().join("seen.txt");
-        let output_arg = output.to_string_lossy().into_owned();
-        #[cfg(unix)]
-        let (program, args) = {
-            let script = scripts.path().join("probe.sh");
-            let body: String = names
-                .iter()
-                .map(|name| format!("printf '{name}=%s\\n' \"${{{name}-}}\" >> \"$1\"\n"))
-                .collect();
-            std::fs::write(&script, body).map_err(|error| error.to_string())?;
-            (
-                PathBuf::from("/bin/sh"),
-                vec![script.to_string_lossy().into_owned(), output_arg],
-            )
+    /// Every variable the probe reports.
+    fn watched_names() -> impl Iterator<Item = &'static str> {
+        ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+            .into_iter()
+            .chain(CLAUDE_AUTH)
+            .chain(CODEX_AUTH)
+    }
+
+    /// Marks the test binary started as the launching app.
+    const LAUNCHER: &str = "BRACHIO_TEST_LAUNCHER";
+    /// The account's variables for the launcher, one `NAME=value` per line.
+    const LAUNCH_SET: &str = "BRACHIO_TEST_LAUNCH_SET";
+    /// The variables the launcher removes, one name per line.
+    const LAUNCH_UNSET: &str = "BRACHIO_TEST_LAUNCH_UNSET";
+
+    /// This test binary, started again to run only the test `name`.
+    fn this_test(name: &str, env: Vec<(String, String)>) -> Result<ResolvedCommand, String> {
+        let module = module_path!()
+            .split_once("::")
+            .map_or(module_path!(), |(_, rest)| rest);
+        Ok(ResolvedCommand {
+            program: std::env::current_exe().map_err(|error| error.to_string())?,
+            args: vec![
+                "--exact".to_owned(),
+                format!("{module}::{name}"),
+                "--test-threads=1".to_owned(),
+            ],
+            env,
+        })
+    }
+
+    /// The fake CLI. Run directly by the test harness, it does nothing.
+    #[test]
+    fn environment_probe_child() {
+        let Some(output) = std::env::var_os(PROBE_OUTPUT) else {
+            return;
         };
-        #[cfg(windows)]
-        let (program, args) = {
-            let script = scripts.path().join("probe.cmd");
-            // The redirect comes first so a value that ends in a digit is not read as a handle.
-            let body: String = names
-                .iter()
-                .map(|name| {
-                    format!(
-                        "if defined {name} >>\"%~1\" echo {name}=%{name}%\r\n\
-                         if not defined {name} >>\"%~1\" echo {name}=\r\n"
-                    )
-                })
-                .collect();
-            std::fs::write(&script, format!("@echo off\r\nchcp 65001 >nul\r\n{body}"))
-                .map_err(|error| error.to_string())?;
-            (script, vec![output_arg])
-        };
-        let resolved = ResolvedCommand {
-            program,
-            args,
-            env: inherited
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        let seen: String = watched_names()
+            .filter_map(|name| {
+                std::env::var_os(name).map(|value| format!("{name}={}\n", value.to_string_lossy()))
+            })
+            .collect();
+        std::fs::write(output, seen).expect("write what the probe saw");
+    }
+
+    /// The app, started with the inherited variables as its own environment. It starts the fake
+    /// CLI the way the app starts an agent CLI. Run directly by the test harness, it does nothing.
+    #[test]
+    fn environment_launcher_child() {
+        if std::env::var_os(LAUNCHER).is_none() {
+            return;
+        }
+        let set = std::env::var(LAUNCH_SET).unwrap_or_default();
+        let unset = std::env::var(LAUNCH_UNSET).unwrap_or_default();
+        let environment = AccountEnvironment {
+            set: set
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
                 .collect(),
+            unset: unset.lines().map(str::to_owned).collect(),
         };
-        let status = configured_cli(resolved, environment)
+        let probe = this_test("environment_probe_child", Vec::new()).expect("probe command");
+        let status = configured_cli(probe, &environment)
+            .env_remove(LAUNCHER)
+            .stdout(Stdio::null())
+            .status()
+            .expect("start the fake CLI");
+        assert!(status.success(), "the fake CLI failed: {status}");
+    }
+
+    /// Starts the app with `inherited` in its own environment, lets it start the fake CLI under
+    /// `environment`, and returns the value the CLI saw for each watched variable that was
+    /// present, including an empty one. A missing variable has no entry.
+    fn probe(
+        inherited: &[(&str, &str)],
+        environment: &AccountEnvironment,
+    ) -> Result<HashMap<String, String>, String> {
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let output = folder.path().join("seen.txt");
+        let mut variables: Vec<(String, String)> = inherited
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        variables.extend([
+            (LAUNCHER.to_owned(), "1".to_owned()),
+            (
+                PROBE_OUTPUT.to_owned(),
+                output.to_string_lossy().into_owned(),
+            ),
+            (
+                LAUNCH_SET.to_owned(),
+                environment
+                    .set
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}\n"))
+                    .collect(),
+            ),
+            (LAUNCH_UNSET.to_owned(), environment.unset.join("\n")),
+        ]);
+        let launcher = this_test("environment_launcher_child", variables)?;
+        let status = std::process::Command::new(launcher.program)
+            .args(launcher.args)
+            .envs(launcher.env)
+            .stdout(Stdio::null())
             .status()
             .map_err(|error| error.to_string())?;
         if !status.success() {
-            return Err(format!("the fake CLI failed: {status}"));
+            return Err(format!("the launcher failed: {status}"));
         }
         let seen = std::fs::read_to_string(&output).map_err(|error| error.to_string())?;
         Ok(seen
@@ -1241,12 +1306,7 @@ esac
             .map_err(|error| error.to_string())?;
             let environment = account_environment(root.path(), kind, &account)?;
             // The inherited value is another login's folder and must lose.
-            let seen = probe(
-                kind,
-                variable,
-                &[(variable, "inherited-folder")],
-                &environment,
-            )?;
+            let seen = probe(&[(variable, "inherited-folder")], &environment)?;
             let expected = root.path().join(&account.id);
             assert_eq!(
                 seen.get(variable).map(String::as_str),
@@ -1259,7 +1319,7 @@ esac
     }
 
     #[test]
-    fn an_isolated_launch_blanks_auth_variables_inherited_from_the_parent() -> Result<(), String> {
+    fn an_isolated_launch_removes_auth_variables_inherited_from_the_app() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|error| error.to_string())?;
         let db = brachio_store::open_in_memory().map_err(|error| error.to_string())?;
         for (kind, variable) in agent_variables() {
@@ -1276,14 +1336,17 @@ esac
                 .iter()
                 .map(|name| (*name, "parent-secret"))
                 .collect();
-            let seen = probe(kind, variable, &inherited, &environment)?;
+            let seen = probe(&inherited, &environment)?;
+            // Present but empty is not enough: Codex reads an empty OPENAI_IDENTITY_TOKEN_FILE as
+            // a request for workload identity.
             for name in auth_names(kind) {
                 assert_eq!(
-                    seen.get(*name).map(String::as_str),
-                    Some(""),
-                    "{name} must not reach an isolated account"
+                    seen.get(*name),
+                    None,
+                    "{name} must not reach an isolated account, not even empty"
                 );
             }
+            assert!(seen.contains_key(variable), "{variable}");
         }
         Ok(())
     }
@@ -1304,7 +1367,7 @@ esac
             assert!(environment.is_empty(), "the system login adds nothing");
             let mut inherited = vec![(variable, "system-folder")];
             inherited.extend(auth_names(kind).iter().map(|name| (*name, "system-key")));
-            let seen = probe(kind, variable, &inherited, &environment)?;
+            let seen = probe(&inherited, &environment)?;
             assert_eq!(
                 seen.get(variable).map(String::as_str),
                 Some("system-folder")
@@ -1334,7 +1397,7 @@ esac
             )
             .map_err(|error| error.to_string())?;
             let environment = account_environment(root.path(), kind, &account)?;
-            let seen = probe(kind, variable, &[], &environment)?;
+            let seen = probe(&[], &environment)?;
             let expected = root.path().join(&account.id);
             assert_eq!(
                 seen.get(variable).map(String::as_str),
