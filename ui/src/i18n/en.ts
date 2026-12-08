@@ -1052,6 +1052,7 @@ export const en = {
   "cue.deleted": "Cue deleted",
   "cue.ran": "Ran {label}",
   "git.reasonMessage": "Write a commit message first",
+  "git.reasonStage": "Stage the changes to commit first",
   "git.reasonPrTitle": "Write a title first",
   "sound.playing": "Playing",
   "files.trashed": "Moved to trash",

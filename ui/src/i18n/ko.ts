@@ -1070,6 +1070,7 @@ export const ko: Messages = {
   "cue.deleted": "Cue를 삭제했습니다",
   "cue.ran": "{label} 실행함",
   "git.reasonMessage": "커밋 메시지를 먼저 입력하세요",
+  "git.reasonStage": "커밋할 변경을 먼저 스테이징하세요",
   "git.reasonPrTitle": "제목을 먼저 입력하세요",
   "sound.playing": "재생 중",
   "files.trashed": "휴지통으로 옮겼습니다",
