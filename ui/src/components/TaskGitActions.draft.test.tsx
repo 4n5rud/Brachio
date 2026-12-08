@@ -30,3 +30,23 @@ test("typed commit and pull request text stay with their task", () => {
   expect(open("b").map((field) => field.value)).toEqual(["", "", ""]);
   expect(open("a").map((field) => field.value)).toEqual(["fix the thing", "Fix the thing", "Details"]);
 });
+
+test("commit waits for staged files unless Git stopped in a merge", () => {
+  const commitEnabled = (taskId: string, staged: string[], operation: "merge" | null) => {
+    dispose?.();
+    document.body.innerHTML = "";
+    const root = document.createElement("div");
+    document.body.append(root);
+    dispose = render(() => (
+      <TaskGitActions taskId={taskId} runner={{ busy: () => false, run: async () => undefined }}
+        files={[]} staged={staged} untracked={[]} conflicts={[]} operation={operation} onDraft={async () => true} />
+    ), root);
+    const message = root.querySelector("textarea")!;
+    message.value = "fix the thing";
+    message.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    return !root.querySelector<HTMLButtonElement>("button.button-primary")!.disabled;
+  };
+  expect(commitEnabled("c", [], null)).toBe(false);
+  expect(commitEnabled("d", ["a.ts"], null)).toBe(true);
+  expect(commitEnabled("e", [], "merge")).toBe(true);
+});

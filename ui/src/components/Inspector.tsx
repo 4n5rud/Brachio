@@ -183,7 +183,7 @@ export function Inspector(props: {
                           </Show>
                           <TaskGitActions taskId={id} branch={props.task.branch} runner={runner}
                             files={files()} staged={data().staged} untracked={data().untracked}
-                            conflicts={data().conflicts} onDraft={(text) => props.onDraft(id, text)} />
+                            conflicts={data().conflicts} operation={data().operation} onDraft={(text) => props.onDraft(id, text)} />
                         </>
                       )}
                     </Show>
