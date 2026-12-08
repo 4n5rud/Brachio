@@ -63,6 +63,10 @@
   font: var(--text-label);
   white-space: nowrap;
 }
+.tab-count {
+  font: var(--text-meta);
+  color: var(--color-text-3);
+}
 .tab-item {
   display: flex;
   flex: none;

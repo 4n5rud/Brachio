@@ -25,6 +25,10 @@ import type { SetupOutcome, SetupResult } from "../lib/setup-signal";
 import { onShellRequest } from "../lib/shell-request";
 import { Menu, MenuItem, MenuSeparator } from "./ui/Menu";
 import { DropVeil } from "./DropVeil";
+import { ReviewPane } from "./ReviewPane";
+import { openReview, reviewMode, setReviewMode, yieldReview } from "../lib/review-view";
+import { reviewNotes } from "../lib/review-notes";
+import type { DiffTotals } from "../lib/diff";
 import { taskIdOf } from "../lib/approvals";
 import { CORE_AGENT } from "../lib/terminal";
 import { MAX_MOUNTED_TERMINALS, drawnTaskIds, mountedTaskIds, touchRecent } from "../lib/terminal-parking";
@@ -100,12 +104,12 @@ export function TaskView(props: {
   questions?: readonly ApprovalQuestion[];
   requestedTab?: { key: string };
   onSecondaryKeys?: (keys: ReadonlyMap<string, readonly string[]>) => void;
+  /** The name of every extra agent tab, by its key. */
+  onAgentNames?: (names: ReadonlyMap<string, string>) => void;
   onSecondaryClosed?: (taskId: string, key: string) => void;
   /** Asked before the last tab of a task closes; resolves false to keep it. */
   confirmCloseLastTab?: (taskId: string) => Promise<boolean>;
   onAnswer?: (id: number, allow: boolean) => void;
-  /** The name of every extra agent tab, by its key. */
-  onAgentNames?: (names: ReadonlyMap<string, string>) => void;
   /** Tabs whose question closed without an answer from here. */
   closedElsewhere?: readonly string[];
   onDismissClosedElsewhere?: (key: string) => void;
@@ -137,6 +141,11 @@ export function TaskView(props: {
   mailPromptReady?: (id: string, key: string) => boolean;
   /** Files are being dragged over the terminal. */
   filesOver?: boolean;
+  /** The task is a Git worktree, so its changes can be reviewed. */
+  reviewable?: boolean;
+  /** An agent of the task is in a turn, so files may still change. */
+  turnActive?: boolean;
+  onDiffTotals?: (taskId: string, totals: DiffTotals | undefined) => void;
   /** Opens the problem report with the error text. */
   onReportProblem?: (message: string) => void;
 }) {
@@ -244,15 +253,6 @@ export function TaskView(props: {
   createEffect(() => {
     props.onSecondaryKeys?.(new Map([...tabsByTask()].map(([id, list]) =>
       [id, list.filter(isAgentTab).map((tab) => tabKey(id, tab))])));
-  });
-  const selectTab = (id: string, tab: TaskTab | undefined) => {
-    if (tab) lastUsed.set(tab.id, ++useClock);
-    setSelectedSecondary((current) => {
-      const next = new Map(current);
-      if (tab) next.set(id, tab.id);
-      else next.delete(id);
-      return next;
-    });
     const names = new Map<string, string>();
     for (const [id, list] of tabsByTask()) {
       const agent = props.findTask(id)?.agent;
@@ -261,6 +261,16 @@ export function TaskView(props: {
       for (const tab of list) if (isAgentTab(tab)) names.set(tabKey(id, tab), named.get(tab.id) ?? "");
     }
     props.onAgentNames?.(names);
+  });
+  const selectTab = (id: string, tab: TaskTab | undefined) => {
+    if (tab) lastUsed.set(tab.id, ++useClock);
+    yieldReview(id);
+    setSelectedSecondary((current) => {
+      const next = new Map(current);
+      if (tab) next.set(id, tab.id);
+      else next.delete(id);
+      return next;
+    });
     saveSelectedSecondaryAgents(selectedSecondary());
     if (props.task.id === id && layout() === "shell") setLayout("agent");
   };
@@ -467,9 +477,12 @@ export function TaskView(props: {
     setLayouts((current) => update(current));
     saveLayouts(shells());
   };
+  const reviewing = () => (props.reviewable && props.task.worktreePath ? reviewMode(props.task.id) : undefined);
+  const reviewFull = () => reviewing() === "full";
   const layout = () => shells().get(props.task.id) ?? "agent";
   const setLayout = (next: TerminalLayout) => {
     if (props.task.worktreePath) {
+      yieldReview(props.task.id);
       setShells((current) => new Map(current).set(props.task.id, next));
     }
   };
@@ -505,6 +518,27 @@ export function TaskView(props: {
     const prepared = writer?.(picked.format === "reference" ? picked.text : fencedSelection(picked.text));
     if (prepared && await prepared.insert()) pushToast({ tone: "success", message: t("selection.sent") });
     else pushToast({ tone: "error", message: t("selection.notReady") });
+  };
+  // A hidden terminal takes no input, so the agent's tab is shown beside the changes first.
+  const sendReview = async (id: string, key: string, text: string): Promise<string | undefined> => {
+    setReviewMode(id, "side");
+    selectKey(key);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    if (props.task.id !== id || activeAgentTab() !== key) return t("draft.problem.changed");
+    if (props.questions?.some((question) => question.key === key)) return t("draft.problem.approval");
+    if (tabTone(key) === "working") return t("reviewTab.working");
+    const writer = key === terminalKey(id, "agent") ? primaryWriters.get(id) : secondaryWriters.get(key);
+    const prepared = writer?.(text);
+    if (!prepared) {
+      const problem = writer?.problem?.();
+      return t(problem === "exited" || problem === "blocked" ? `draft.problem.${problem}` : "draft.problem.notReady");
+    }
+    if (prepared.userTyped) return t("queue.steer.typing");
+    queueHolds.set(key, Date.now());
+    const sent = await prepared.insert(true).catch(() => false);
+    if (sent) return undefined;
+    queueHolds.delete(key);
+    return t("draft.problem.changed");
   };
   // Queued prompts go to a tab when its agent is idle. A tab is held after a send (or a draft) until
   // the agent has left idle, so one prompt is never followed at once by the next.
@@ -626,11 +660,15 @@ export function TaskView(props: {
     }
   };
   const activeAgentTab = () => {
-    if (layout() === "shell") return undefined;
+    if (layout() === "shell" || reviewFull()) return undefined;
     const id = props.task.id;
     const tab = selectedTab(id);
     if (!tab) return terminalKey(id, "agent");
     return isAgentTab(tab) ? tabKey(id, tab) : undefined;
+  };
+  const agentTabKey = () => {
+    const tab = selectedTab(props.task.id);
+    return tab && isAgentTab(tab) ? tabKey(props.task.id, tab) : terminalKey(props.task.id, "agent");
   };
   const pendingAgentName = (key: string) => {
     const tab = agentTabs(props.task.id).find((candidate) => tabKey(props.task.id, candidate) === key);
@@ -734,7 +772,7 @@ export function TaskView(props: {
           </Show>
         </>} />
       <div class="tabs" role="tablist" ref={tabRow}>
-        <button class="tab" role="tab" aria-selected={layout() !== "shell" && !isSecondarySelected(props.task.id)} type="button"
+        <button class="tab" role="tab" aria-selected={!reviewFull() && layout() !== "shell" && !isSecondarySelected(props.task.id)} type="button"
           onClick={() => selectAgent(props.task.id, false)}>
           <StatusGlyph tone={tabTone(terminalKey(props.task.id, "agent"))} />
           <AgentIcon agent={props.task.agent} />
@@ -748,11 +786,11 @@ export function TaskView(props: {
         <For each={tabsOf(props.task.id)}>
           {(tab) => (
             <div class="tab-item" role="presentation"
-              data-selected={layout() !== "shell" && isTabSelected(props.task.id, tab)}
+              data-selected={!reviewFull() && layout() !== "shell" && isTabSelected(props.task.id, tab)}
               data-temporary={isTemporary(props.task.id, tab) || undefined}
               {...tabReorder.item(tab.id)}>
               <button class="tab" role="tab" type="button" aria-haspopup="menu"
-                aria-selected={layout() !== "shell" && isTabSelected(props.task.id, tab)}
+                aria-selected={!reviewFull() && layout() !== "shell" && isTabSelected(props.task.id, tab)}
                 title={isTemporary(props.task.id, tab) ? t("tab.temporaryHint") : undefined}
                 onClick={() => { selectTab(props.task.id, tab); }}
                 onDblClick={() => keepTab(props.task.id, tab)}
@@ -783,14 +821,24 @@ export function TaskView(props: {
           )}
         </For>
         <Show when={shells().has(props.task.id)}>
-          <div class="tab-item" role="presentation" data-selected={layout() === "shell"}>
-            <button class="tab" role="tab" aria-selected={layout() === "shell"} type="button"
+          <div class="tab-item" role="presentation" data-selected={!reviewFull() && layout() === "shell"}>
+            <button class="tab" role="tab" aria-selected={!reviewFull() && layout() === "shell"} type="button"
               onClick={() => setLayout("shell")}>
               <Icon name="terminal" class="icon-sm" />
               {t("task.shell")}
             </button>
             <TabClose onClose={closeShell} />
           </div>
+        </Show>
+        <Show when={props.reviewable && props.task.worktreePath}>
+          <button class="tab" role="tab" type="button" aria-selected={reviewing() !== undefined}
+            onClick={() => openReview(props.task.id)}>
+            <Icon name="diff" class="icon-sm" />
+            {t("reviewTab.title")}
+            <Show when={reviewNotes(props.task.id).length}>
+              {(count) => <span class="tab-count" aria-label={t("reviewTab.count").replace("{count}", String(count()))}>{count()}</span>}
+            </Show>
+          </button>
         </Show>
         <Show when={props.task.worktreePath}>
           <IconButton icon="plus" size="sm" class="tab-add" label={t("task.addTab")} hint={t("task.addTabHint")} aria-haspopup="menu"
@@ -987,7 +1035,7 @@ export function TaskView(props: {
             </Notice>
           )}
         </Show>
-        <div class="pane-body">
+        <div class="pane-body" data-review={reviewing()}>
           <Show when={props.filesOver}><DropVeil target="terminal" /></Show>
           <Show when={waking().has(props.task.id)}>
             <Notice tone="info" lead={props.task.status.state === "exited"
@@ -999,7 +1047,7 @@ export function TaskView(props: {
           <For each={drawn()}>
             {(id) => {
               const primarySession = sessionFor(id);
-              const selected = () => props.visible && id === props.task.id;
+              const selected = () => props.visible && id === props.task.id && !reviewFull();
               const mode = () => shells().get(id);
               const extraSelected = () => isSecondarySelected(id);
               let slot: HTMLDivElement | undefined;
@@ -1020,7 +1068,7 @@ export function TaskView(props: {
               return (
                 <div ref={slot} class="terminal-slot" classList={{ "terminal-split": mode() === "split" }}
                   style={mode() === "split" ? { "grid-template-columns": splitColumns() } : undefined}
-                  hidden={id !== props.task.id}>
+                  hidden={id !== props.task.id || reviewFull()}>
                   <div class="terminal-cell" hidden={mode() === "shell"}>
                     <div class="terminal-cell" hidden={extraSelected()}>
                       <TerminalPane
@@ -1139,6 +1187,16 @@ export function TaskView(props: {
               );
             }}
           </For>
+          <Show when={props.visible && reviewing() ? props.task.id : undefined} keyed>
+            {(id) => (
+              <div class="review-host">
+                <ReviewPane taskId={id} mode={reviewing() ?? "full"} turnActive={props.turnActive ?? false}
+                  targets={selectionTargets("")} preferredTarget={agentTabKey()}
+                  isWorking={(key) => tabTone(key) === "working"} onSend={(key, text) => sendReview(id, key, text)}
+                  onDiffTotals={props.onDiffTotals} />
+              </div>
+            )}
+          </Show>
         </div>
         <Show when={queueOpen() ? activeAgentTab() : undefined} keyed>
           {(key) => <PromptQueue tabKey={key} agent={agentOfKey(key)} tone={tabTone(key)} onSteer={(text) => steerTab(key, text)} />}

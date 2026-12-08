@@ -1,4 +1,4 @@
-import { Show, batch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount, untrack } from "solid-js";
+import { Show, batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import { unverifiedIgnoredWarning } from "./lib/delete-warning";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -107,6 +107,8 @@ import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen 
 import { statusTone, type AgentState } from "./lib/status";
 import { forkTask as forkTaskFromPoint, recordTurnBoundary, reviewTask as reviewTaskChanges, turnActive } from "./lib/checkpoints";
 import { leadingReport } from "./lib/task-report";
+import { changesPaneRequest } from "./lib/review-view";
+import { clearReviewNotes } from "./lib/review-notes";
 import { openFileWatch } from "./lib/open-file-watch";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
 import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
@@ -190,6 +192,7 @@ export function App() {
     if (sidebar !== undefined) saveSidebarWidth(sidebar);
     if (inspector !== undefined) saveInspectorWidth(inspector);
   };
+  createEffect(on(changesPaneRequest, (request) => { if (request) setInspectorOpen(true); }, { defer: true }));
   const toggleInspector = () => setInspectorOpen((open) => { saveInspectorOpen(!open); return !open; });
   const [repos, setRepos] = createSignal<RepoRecord[]>([]);
   const [tasks, setTasks] = createSignal<TaskRow[]>(inTauri ? [] : sampleTasks(now()));
@@ -248,9 +251,6 @@ export function App() {
   const [requestedTab, setRequestedTab] = createSignal<{ key: string }>();
   const activeAgentKey = (taskId: string, key: string) =>
     key === `${taskId}:agent` || (secondaryKeys().get(taskId) ?? []).includes(key);
-  const rows = createMemo(() =>
-    tasks().map((stored) => {
-      const totals = diffByTask().get(stored.id);
   const [agentNames, setAgentNames] = createSignal<ReadonlyMap<string, string>>(new Map());
   const agentsFor = (taskId: string) => {
     const agent = tasks().find((task) => task.id === taskId)?.agent;
@@ -264,6 +264,9 @@ export function App() {
         : live().get(taskId)?.get(key)?.status ?? { state: "unknown" } as const,
     }));
   };
+  const rows = createMemo(() =>
+    tasks().map((stored) => {
+      const totals = diffByTask().get(stored.id);
       const task = totals ? { ...stored, ...totals } : stored;
       const pending = questions().find((question) =>
         taskIdOf(question.key) === task.id && activeAgentKey(task.id, question.key));
@@ -711,6 +714,7 @@ export function App() {
     // The project's tasks are gone for good, so their queued prompts go too.
     for (const taskId of ownedIds) {
       clearTaskQueues(taskId);
+      clearReviewNotes(taskId);
       clearTaskPrFeedback(taskId);
     }
     batch(() => {
@@ -1273,6 +1277,7 @@ export function App() {
   const deleteArchived = async (task: TaskRow) => {
     await clearQueuesAfter(() => deleteArchivedTask(task), () => {
       clearTaskQueues(task.id);
+      clearReviewNotes(task.id);
       clearTaskPrFeedback(task.id);
       dropUnsaved(unsavedFilesOf([task.id]));
     });
@@ -1684,12 +1689,12 @@ export function App() {
           needsYou={needsYou()}
           unreadForTask={unreadForTask}
           finishedUnread={(id) => unreadFinish().has(id)}
+          agentsFor={agentsFor}
           now={now()}
         />
         </CollapsiblePanel>
         <Show when={heldHere() ? selected() : undefined}>
           {(task) => (
-          agentsFor={agentsFor}
             <main class="task-view task-held">
               <EmptyState title={task().title} body={t("task.resumeHeld")}>
                 <Button variant="primary" onClick={() => setHeldTask(undefined)}>{t("task.resumeAction")}</Button>
@@ -1712,12 +1717,15 @@ export function App() {
                 taskIdOf(question.key) === task().id && activeAgentKey(task().id, question.key))}
               requestedTab={requestedTab()}
               onSecondaryKeys={setSecondaryKeys}
+              onAgentNames={setAgentNames}
+              reviewable={inTauri && repos().find((item) => item.id === task().repoId)?.isGit !== false}
+              turnActive={anyTurnActive(task().id) || turnActive(task().status)}
+              onDiffTotals={recordDiffTotals}
               onSecondaryClosed={closeSecondarySession}
               confirmCloseLastTab={confirmCloseLastTab}
               onAnswer={(id, allow) => void answer(id, allow)}
               closedElsewhere={closedElsewhere().filter((key) => taskIdOf(key) === task().id)}
               onDismissClosedElsewhere={(key) => setClosedElsewhere((keys) => keys.filter((open) => open !== key))}
-              onAgentNames={setAgentNames}
               hasSetupInput={hasSetupInput}
               takeSetupInput={takeSetupInput}
               shouldResume={shouldResume}
