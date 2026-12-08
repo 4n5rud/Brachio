@@ -24,7 +24,7 @@ import { TaskActivityList } from "./TaskActivityList";
 import { TaskOverlaps } from "./TaskOverlaps";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { TaskCommits } from "./TaskCommits";
-import { turnActive } from "../lib/checkpoints";
+import { refreshAfterTurn } from "../lib/turn-refresh";
 import { listTaskActivity } from "../lib/task-activity";
 import { revealRequest } from "../lib/file-reveal";
 import { openInEditor } from "../lib/editor";
@@ -43,6 +43,8 @@ export function Inspector(props: {
   isGit?: boolean;
   onDraft: (taskId: string, text: string) => Promise<boolean>;
   now: number;
+  /** An agent of the task is in a turn, so files may still change. */
+  turnActive: boolean;
   onDiffTotals: (taskId: string, totals: DiffTotals | undefined) => void;
   /** True while a diff is open side by side, so the inspector can widen. */
   onWide?: (wide: boolean) => void;
@@ -69,6 +71,13 @@ export function Inspector(props: {
       }
     },
   );
+  const [commenting, setCommenting] = createSignal(false);
+  refreshAfterTurn({
+    taskId: () => props.task.id,
+    active: () => props.turnActive,
+    held: commenting,
+    refresh: () => void refetch(),
+  });
   const reload = useAsyncAction(async () => { await refetch(); }, { failureToast: true });
   const [history, { refetch: refetchHistory }] = createResource(
     () => pane() === "activity" && props.task.id,
@@ -139,6 +148,7 @@ export function Inspector(props: {
                       loading={changes.loading || reload.pending()} error={currentChanges()?.error} data={currentChanges()?.data}
                       files={files()} busy={runner.busy()} split={split()} onSplit={setSplit}
                       onRefresh={() => void reload.run()}
+                      onCommenting={setCommenting}
                       onStage={(path) => void runner.run({ action: "stageFile", path }).then(reportStageFailure)}
                       onUnstage={(path) => void runner.run({ action: "unstageFile", path }).then(reportStageFailure)}
                       onOpenInEditor={(path) => void openInEditor(id, path)}
@@ -164,7 +174,7 @@ export function Inspector(props: {
                       }}
                       onDraft={(text) => props.onDraft(id, text)} />
                     <TaskOverlaps taskId={id} changesRevision={currentChanges()?.data} />
-                    <TaskCheckpoints taskId={id} working={turnActive(props.task.status)} now={props.now}
+                    <TaskCheckpoints taskId={id} working={props.turnActive} now={props.now}
                       split={split()} onSplit={setSplit} onDraft={(text) => props.onDraft(id, text)} />
                     <TaskCommits taskId={id} now={props.now} split={split()} onSplit={setSplit}
                       onDraft={(text) => props.onDraft(id, text)} />

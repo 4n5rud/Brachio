@@ -24,7 +24,7 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(260px, 1fr));
+  grid-template-columns: repeat(5, minmax(220px, 1fr));
   gap: var(--space-3);
   padding: var(--space-4) 18px;
   overflow: auto;
