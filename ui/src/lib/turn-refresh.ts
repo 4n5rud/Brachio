@@ -1,13 +1,16 @@
 import { createComputed, createMemo, createSignal, untrack, type Accessor } from "solid-js";
 
-/** Calls `refresh` when a task's turn ends, or once `held` clears if it was set at that moment. */
+/**
+ * Calls `refresh` when a task's turn ends, or once `held` clears if it was set at that moment.
+ * `waiting` is true while a refresh is put off, and `refreshNow` runs it at once.
+ */
 export function refreshAfterTurn(input: {
   taskId: Accessor<string>;
   active: Accessor<boolean>;
   /** Puts the refresh off, so it does not pull content away from under the person. */
   held: Accessor<boolean>;
   refresh: () => void;
-}): void {
+}): { waiting: Accessor<boolean>; refreshNow: () => void } {
   const [due, setDue] = createSignal(false);
   const turn = createMemo(() => ({ id: input.taskId(), active: input.active() }));
   createComputed<{ id: string; active: boolean } | undefined>((previous) => {
@@ -21,4 +24,12 @@ export function refreshAfterTurn(input: {
     setDue(false);
     untrack(input.refresh);
   });
+  return {
+    waiting: due,
+    refreshNow: () => {
+      if (!due()) return;
+      setDue(false);
+      input.refresh();
+    },
+  };
 }
