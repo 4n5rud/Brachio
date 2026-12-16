@@ -275,13 +275,14 @@ fn plan_copy(
     if kind.file_type().is_symlink() {
         return Err("Links cannot be copied.".to_owned());
     }
+    // In a worktree or submodule `.git` is a file that points at the repository.
+    if from
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+    {
+        return Err("A folder's .git cannot be copied.".to_owned());
+    }
     if kind.is_dir() {
-        if from
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
-        {
-            return Err("A .git folder cannot be copied.".to_owned());
-        }
         plan.push(Copy::Dir(to.to_path_buf()));
         for entry in fs::read_dir(from).map_err(to_text)? {
             let entry = entry.map_err(to_text)?;
@@ -331,6 +332,22 @@ mod tests {
         assert_eq!(
             move_inside(dir.path(), "docs/a.txt", "").as_deref(),
             Ok("a.txt")
+        );
+    }
+
+    #[test]
+    fn refuses_to_copy_a_worktrees_git_file() {
+        let dir = task();
+        write(&dir.path().join(".git"), "gitdir: /mine");
+        let other = tempfile::tempdir().expect("temp dir");
+        let worktree = other.path().join("worktree");
+        write(&worktree.join(".git"), "gitdir: /other");
+        assert!(copy_inside(dir.path(), std::slice::from_ref(&worktree), "docs", false).is_err());
+        assert!(!dir.path().join("docs/worktree").exists());
+        assert!(copy_inside(dir.path(), &[worktree.join(".git")], "", true).is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".git")).expect("kept"),
+            "gitdir: /mine"
         );
     }
 

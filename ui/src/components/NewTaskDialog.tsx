@@ -12,6 +12,7 @@ import { filterProjects, projectSubline, type AddProjectKind, type ProjectChoice
 import { t } from "../i18n";
 import { AGENT_KINDS, hasAccounts } from "../lib/agent-catalog";
 import { AGENT_NAME, type AgentKind, type TaskRow } from "../lib/tasks";
+import { defaultAgent } from "../lib/default-agent";
 import { profileLabel, profilesFor, repoProfiles } from "../lib/agent-profiles";
 import { CORE_AGENT, detectAgents } from "../lib/terminal";
 import { BranchField } from "./BranchField";
@@ -113,6 +114,11 @@ export function NewTaskDialog(props: {
       return undefined;
     }
   });
+  let agentPicked = false;
+  createEffect(() => {
+    const found = installed();
+    if (found && !agentPicked) setAgent(defaultAgent(found.map((item) => item.kind)));
+  });
   const [conversations] = createResource(
     () => (agent() === "codex" ? props.repoId : false),
     async (repoId) => {
@@ -185,7 +191,7 @@ export function NewTaskDialog(props: {
     (!hasAccounts(CORE_AGENT[agent()]) || (!accounts.loading && !accounts.error));
   const requestClose = async () => {
     if (busy() || confirmingClose()) return;
-    if (!prompt().trim() && !title().trim() && !base().trim() && agent() === "claude" && !conversationId() && !compare()) {
+    if (!prompt().trim() && !title().trim() && !base().trim() && !agentPicked && !conversationId() && !compare()) {
       props.onClose();
       return;
     }
@@ -325,7 +331,7 @@ export function NewTaskDialog(props: {
                   name="agent"
                   checked={agent() === kind}
                   disabled={agentInfo(kind).missing || comparing()}
-                  onChange={() => { setAgent(kind); setConversationId(""); setProfile(""); }}
+                  onChange={() => { agentPicked = true; setAgent(kind); setConversationId(""); setProfile(""); }}
                 />
                 <AgentIcon agent={kind} />
                 <span class="agent-card-text">

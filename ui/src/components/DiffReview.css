@@ -38,6 +38,11 @@
 .drow.add { background: var(--color-add-bg); }
 .drow.del { background: var(--color-del-bg); }
 .drow.hunk { background: var(--color-panel); color: var(--color-text-3); }
+.drow.hunk > :last-child {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .drow.note { color: var(--color-text-3); }
 .drow.sel { box-shadow: inset 2px 0 0 var(--color-accent-text); }
 .drow .sg { text-align: center; color: var(--color-text-3); }

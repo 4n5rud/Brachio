@@ -1,4 +1,4 @@
-import { Show, batch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount, untrack } from "solid-js";
+import { Show, batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import { unverifiedIgnoredWarning } from "./lib/delete-warning";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -12,7 +12,7 @@ import { QuitConfirmHost, askQuit } from "./components/QuitConfirmDialog";
 import { SystemCheckHost, openSystemCheck } from "./components/SystemCheckDialog";
 import { firstRunPending } from "./lib/system-check";
 import { alertSoundKind, playAlertSound } from "./lib/alert-sound";
-import { archiveIfMerged, autoArchiveMergedEnabled, mergedTasksToArchive } from "./lib/auto-archive";
+import { archiveMergedTasks, keepFromAutoArchive } from "./lib/auto-archive";
 import { prReport } from "./lib/pr-status-store";
 import { quitConfirmEnabled, runningAgentKeys, setQuitConfirmEnabled } from "./lib/quit-confirm";
 import { confirmQuitUnsaved, markUnsaved, unsavedFilesOf, unsavedTabs } from "./lib/editor-settings";
@@ -106,6 +106,9 @@ import { clampPanelWidth, loadInspectorWidth, loadSidebarWidth, saveInspectorWid
 import { loadInspectorOpen, loadSidebarOpen, saveInspectorOpen, saveSidebarOpen } from "./lib/panel-visibility";
 import { statusTone, type AgentState } from "./lib/status";
 import { forkTask as forkTaskFromPoint, recordTurnBoundary, reviewTask as reviewTaskChanges, turnActive } from "./lib/checkpoints";
+import { leadingReport } from "./lib/task-report";
+import { changesPaneRequest } from "./lib/review-view";
+import { clearReviewNotes } from "./lib/review-notes";
 import { openFileWatch } from "./lib/open-file-watch";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
 import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
@@ -189,6 +192,7 @@ export function App() {
     if (sidebar !== undefined) saveSidebarWidth(sidebar);
     if (inspector !== undefined) saveInspectorWidth(inspector);
   };
+  createEffect(on(changesPaneRequest, (request) => { if (request) setInspectorOpen(true); }, { defer: true }));
   const toggleInspector = () => setInspectorOpen((open) => { saveInspectorOpen(!open); return !open; });
   const [repos, setRepos] = createSignal<RepoRecord[]>([]);
   const [tasks, setTasks] = createSignal<TaskRow[]>(inTauri ? [] : sampleTasks(now()));
@@ -233,6 +237,8 @@ export function App() {
     });
   };
   const [live, setLive] = createSignal<ReadonlyMap<string, ReadonlyMap<string, LiveStatus>>>(new Map());
+  const anyTurnActive = (taskId: string) =>
+    [...(live().get(taskId)?.values() ?? [])].some((report) => turnActive(report.status));
   const [questions, setQuestions] = createSignal<ApprovalQuestion[]>([]);
   const [secondaryKeys, setSecondaryKeys] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
   const [mailPromptReady, setMailPromptReady] = createSignal<ReadonlyMap<string, boolean>>(new Map());
@@ -245,6 +251,19 @@ export function App() {
   const [requestedTab, setRequestedTab] = createSignal<{ key: string }>();
   const activeAgentKey = (taskId: string, key: string) =>
     key === `${taskId}:agent` || (secondaryKeys().get(taskId) ?? []).includes(key);
+  const [agentNames, setAgentNames] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const agentsFor = (taskId: string) => {
+    const agent = tasks().find((task) => task.id === taskId)?.agent;
+    const extra = secondaryKeys().get(taskId) ?? [];
+    if (!agent || extra.length === 0) return [];
+    return [`${taskId}:agent`, ...extra].map((key, index) => ({
+      key,
+      name: index === 0 ? AGENT_NAME[agent] : agentNames().get(key) ?? "",
+      status: questions().some((question) => question.key === key)
+        ? { state: "blocked", reason: "permission" } as const
+        : live().get(taskId)?.get(key)?.status ?? { state: "unknown" } as const,
+    }));
+  };
   const rows = createMemo(() =>
     tasks().map((stored) => {
       const totals = diffByTask().get(stored.id);
@@ -252,10 +271,7 @@ export function App() {
       const pending = questions().find((question) =>
         taskIdOf(question.key) === task.id && activeAgentKey(task.id, question.key));
       const statuses = live().get(task.id);
-      const reports = [...(statuses?.values() ?? [])];
-      const report = reports.find((row) => row.status.state === "blocked")
-        ?? reports.find((row) => row.status.state === "working")
-        ?? statuses?.get(`${task.id}:agent`) ?? reports[0];
+      const report = leadingReport(statuses, task.id);
       if (pending) return { ...task, status: { state: "blocked", reason: "permission" } as const };
       if (!report) return task;
       return { ...task, status: report.status, note: report.message ?? undefined, updatedAt: report.at };
@@ -698,6 +714,7 @@ export function App() {
     // The project's tasks are gone for good, so their queued prompts go too.
     for (const taskId of ownedIds) {
       clearTaskQueues(taskId);
+      clearReviewNotes(taskId);
       clearTaskPrFeedback(taskId);
     }
     batch(() => {
@@ -768,7 +785,7 @@ export function App() {
     if (!task || !activeAgentKey(taskId, sessionKey)) return;
     const previous = live().get(taskId)?.get(sessionKey)?.status ?? { state: "unknown" };
     const at = Date.now();
-    const taskActive = () => [...(live().get(taskId)?.values() ?? [])].some((report) => turnActive(report.status));
+    const taskActive = () => anyTurnActive(taskId);
     const wasActive = taskActive();
     setLive((map) => new Map(map).set(taskId, new Map(map.get(taskId)).set(sessionKey, { status, message, at })));
     if (inTauri) openFileWatch.recheck(taskId);
@@ -912,8 +929,7 @@ export function App() {
   // A repository can ask for commands to run, so the user agrees once per exact list.
   const approveSetup = (taskId: string, repoId: string, commands: readonly string[]) => {
     const entry = [repoId, ...commands].join("\n");
-    const approved = loadApprovedSetups();
-    if (approved.includes(entry)) return Promise.resolve(true);
+    if (loadApprovedSetups().includes(entry)) return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
       const answer = (run: boolean) => {
         setSetupRequests((items) => {
@@ -921,7 +937,7 @@ export function App() {
           next.delete(taskId);
           return next;
         });
-        if (run) saveApprovedSetups([...approved, entry]);
+        if (run) saveApprovedSetups([...new Set([...loadApprovedSetups(), entry])]);
         resolve(run);
       };
       setSetupRequests((items) => new Map(items).set(taskId, { commands, answer }));
@@ -1187,34 +1203,11 @@ export function App() {
     }
   };
   // Archives merged tasks nobody is working on; one undo toast brings them all back.
-  const autoArchiveAsked = new Map<string, number>();
-  let autoArchiving = false;
-  createEffect(() => {
-    if (!inTauri || !autoArchiveMergedEnabled() || autoArchiving) return;
-    const due = mergedTasksToArchive(tasks(), prReport, live(), autoArchiveAsked, Date.now());
-    if (due.length === 0) return;
-    autoArchiving = true;
-    void (async () => {
-      const done: TaskRow[] = [];
-      for (const id of due) {
-        autoArchiveAsked.set(id, Date.now());
-        const task = findTask(id);
-        try {
-          if (task && await archiveIfMerged(id) === "archived") {
-            hideArchived(task);
-            done.push(task);
-          }
-        } catch (failure) {
-          console.warn("automatic archive failed", failure);
-        }
-      }
-      autoArchiving = false;
-      if (done.length === 0) return;
-      const message = done.length === 1
-        ? t("undo.autoArchived").replace("{title}", () => done[0]?.title ?? "")
-        : t("undo.autoArchivedMany").replace("{count}", String(done.length));
-      pushUndoToast(message, async () => { for (const task of done) await restore(task.id); });
-    })();
+  if (inTauri) archiveMergedTasks(tasks, prReport, live, hideArchived, (done) => {
+    const message = done.length === 1
+      ? t("undo.autoArchived").replace("{title}", () => done[0]?.title ?? "")
+      : t("undo.autoArchivedMany").replace("{count}", String(done.length));
+    pushUndoToast(message, async () => { for (const task of done) await restore(task.id); });
   });
   // Ends a comparison: the other tasks run on the same prompt are archived and this one stays.
   const keepOnly = async (task: TaskRow): Promise<boolean> => {
@@ -1247,6 +1240,7 @@ export function App() {
 
   const restore = async (id: string) => {
     const task = toTaskRow(await restoreTask(id));
+    keepFromAutoArchive(id);
     batch(() => {
       setArchived((items) => items.filter((item) => item.id !== id));
       setTasks((items) => [task, ...items].sort((a, b) => b.updatedAt - a.updatedAt));
@@ -1260,6 +1254,7 @@ export function App() {
   const deleteArchived = async (task: TaskRow) => {
     await clearQueuesAfter(() => deleteArchivedTask(task), () => {
       clearTaskQueues(task.id);
+      clearReviewNotes(task.id);
       clearTaskPrFeedback(task.id);
       dropUnsaved(unsavedFilesOf([task.id]));
     });
@@ -1671,6 +1666,7 @@ export function App() {
           needsYou={needsYou()}
           unreadForTask={unreadForTask}
           finishedUnread={(id) => unreadFinish().has(id)}
+          agentsFor={agentsFor}
           now={now()}
         />
         </CollapsiblePanel>
@@ -1698,6 +1694,10 @@ export function App() {
                 taskIdOf(question.key) === task().id && activeAgentKey(task().id, question.key))}
               requestedTab={requestedTab()}
               onSecondaryKeys={setSecondaryKeys}
+              onAgentNames={setAgentNames}
+              reviewable={inTauri && repos().find((item) => item.id === task().repoId)?.isGit !== false}
+              turnActive={anyTurnActive(task().id) || turnActive(task().status)}
+              onDiffTotals={recordDiffTotals}
               onSecondaryClosed={closeSecondarySession}
               confirmCloseLastTab={confirmCloseLastTab}
               onAnswer={(id, allow) => void answer(id, allow)}
@@ -1738,6 +1738,7 @@ export function App() {
                 isGit={repos().find((item) => item.id === task().repoId)?.isGit !== false}
                 onDraft={draftComment}
                 now={now()}
+                turnActive={anyTurnActive(task().id) || turnActive(task().status)}
                 onDiffTotals={recordDiffTotals}
                 onWide={setInspectorWide}
               />
