@@ -42,6 +42,7 @@ const PATHS = {
   checkCircle: () => <><circle cx="8" cy="8" r="5.5" /><path d="m5.5 8.2 1.8 1.8 3.2-3.8" /></>,
   activity: () => <path d="M1.5 8h3l2-5 3 10 2-5h3" />,
   download: () => <><path d="M8 2.5v7M5 6.5l3 3 3-3" /><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2" /></>,
+  upload: () => <><path d="M8 9.5v-7M5 5.5l3-3 3 3" /><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2" /></>,
   mail: () => <><rect x="2" y="3.5" width="12" height="9" rx="1.5" /><path d="m2.5 4.5 5.5 4.2 5.5-4.2" /></>,
   pin: () => <path d="M6 2.5h4l-.5 4 2 2H4.5l2-2zM8 8.5V14" />,
   keyboard: () => <><rect x="2" y="4" width="12" height="8" rx="1.5" /><path d="M5 7h.01M8 7h.01M11 7h.01M5.5 9.5h5" /></>,
