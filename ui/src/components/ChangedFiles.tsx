@@ -39,6 +39,8 @@ export function ChangedFiles(props: {
   onDiscardFile?: (path: string) => void;
   /** One hunk with its file header, as `git apply` reads it. */
   onDiscardHunk?: (patch: string) => void;
+  /** True while a line comment is being written. */
+  onCommenting?: (open: boolean) => void;
 }) {
   const [menu, setMenu] = createSignal<{ path: string; anchor: HTMLElement }>();
   const staged = (path: string) => props.data?.staged.includes(path) ?? false;
@@ -76,7 +78,8 @@ export function ChangedFiles(props: {
               </div>
             )}</For>
             <Show when={data().patch}>
-              <DiffReview patch={data().patch} split={props.split} onSplit={props.onSplit} onDraft={props.onDraft} onDiscardHunk={props.onDiscardHunk} />
+              <DiffReview patch={data().patch} split={props.split} onSplit={props.onSplit} onDraft={props.onDraft} onDiscardHunk={props.onDiscardHunk}
+                onCommenting={props.onCommenting} />
             </Show>
             <Show when={data().truncated}><InspectorNote>{t("inspector.truncated")}</InspectorNote></Show>
             <Show when={!data().patch && data().untracked.length === 0 && data().staged.length === 0 && data().conflicts.length === 0}>

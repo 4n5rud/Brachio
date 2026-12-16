@@ -2,7 +2,7 @@ import { SegmentedControl } from "./ui/SegmentedControl";
 import { Button } from "./ui/Button";
 import { TextArea } from "./ui/Input";
 import { DiffStat } from "./ui/DiffStat";
-import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { t } from "../i18n";
 import { takeDraftProblem } from "../lib/draft-problem";
 import { hunkPatch } from "../lib/diff-hunks";
@@ -28,6 +28,8 @@ export function DiffReview(props: {
   onDraft?: (text: string) => Promise<boolean>;
   /** Throws away one hunk; given its patch with the file header. */
   onDiscardHunk?: (patch: string) => void;
+  /** True while a comment box is open. */
+  onCommenting?: (open: boolean) => void;
   /** A line already chosen, for the component catalog. */
   initial?: { line?: number; side?: "old" | "new"; comment?: string; error?: string };
 }) {
@@ -73,6 +75,8 @@ export function DiffReview(props: {
     props.initial?.line === undefined ? undefined
       : rows().find((row) => row.location?.line === props.initial?.line && row.location?.side === (props.initial?.side ?? "new"))?.location,
   );
+  createEffect(() => props.onCommenting?.(location() !== undefined));
+  onCleanup(() => props.onCommenting?.(false));
   const [comment, setComment] = createSignal(props.initial?.comment ?? "");
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal(props.initial?.error ?? "");
