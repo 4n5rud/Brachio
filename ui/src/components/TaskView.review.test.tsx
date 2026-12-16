@@ -54,6 +54,8 @@ afterEach(() => { dispose?.(); setReviewMode("a", undefined); clearReviewNotes("
 const tab = (label: string) => [...root.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((item) => item.textContent?.includes(label))!;
 const slot = () => root.querySelector<HTMLElement>(".terminal-slot")!;
 const send = async () => {
+  // Sending fails while the terminal has not mounted, which takes longer on a busy machine.
+  await vi.waitFor(() => expect(root.querySelector(".fake-terminal")).not.toBeNull());
   tab("Review changes").click();
   await vi.waitFor(() => expect(root.querySelector(".review-send")).not.toBeNull());
   [...root.querySelectorAll("button")].find((item) => item.textContent === "Send comments")!.click();
