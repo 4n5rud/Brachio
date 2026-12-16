@@ -110,6 +110,7 @@ import { leadingReport } from "./lib/task-report";
 import { changesPaneRequest } from "./lib/review-view";
 import { clearReviewNotes } from "./lib/review-notes";
 import { openFileWatch } from "./lib/open-file-watch";
+import { closeTaskViews } from "./lib/browser-view";
 import { clearQueuesAfter, clearTaskQueues, taskQueuedCount } from "./lib/prompt-queue";
 import { clearTaskPrFeedback } from "./lib/pr-auto-feedback";
 import { CORE_AGENT, shellKind } from "./lib/terminal";
@@ -1169,6 +1170,8 @@ export function App() {
         setWorkspaceTaskIds((ids) => ids.filter((id) => id !== task.id));
         if (selectedId() === task.id) setSelectedId(repoRows()[0]?.id);
       });
+      // After the batch: a browser tab it unmounted only hides its page at first.
+      closeTaskViews(task.id);
       firstPrompts.delete(task.id);
       createdThisRun.delete(task.id);
       setupRequests().get(task.id)?.answer(false);

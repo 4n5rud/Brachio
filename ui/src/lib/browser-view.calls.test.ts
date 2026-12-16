@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { browserErrorKey, RELEASE_AFTER_MS, releaseLater, showView } from "./browser-view";
+import { browserErrorKey, closeTaskViews, RELEASE_AFTER_MS, releaseLater, showView } from "./browser-view";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -43,6 +43,21 @@ describe("releaseLater", () => {
     await showView("t1", "tab-1", "https://example.com/", BOUNDS);
     vi.advanceTimersByTime(RELEASE_AFTER_MS);
     expect(commands()).toEqual(["browser_hide", "browser_show"]);
+  });
+});
+
+describe("closeTaskViews", () => {
+  it("closes the task's shown and hidden views at once and leaves other tasks alone", async () => {
+    vi.useFakeTimers();
+    await showView("archived", "shown", "https://example.com/", BOUNDS);
+    await showView("archived", "hidden", "https://example.com/", BOUNDS);
+    await showView("kept", "other", "https://example.com/", BOUNDS);
+    releaseLater("hidden");
+    invoke.mockClear();
+    closeTaskViews("archived");
+    expect(invoke.mock.calls).toEqual([["browser_close", { tabId: "shown" }], ["browser_close", { tabId: "hidden" }]]);
+    vi.advanceTimersByTime(RELEASE_AFTER_MS);
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 });
 

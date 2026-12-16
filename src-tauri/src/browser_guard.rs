@@ -4,6 +4,8 @@
 //! The web view of a browser tab is a child of the main window, so a page loaded from the app's
 //! own origin there could call app commands. The guard below is what keeps it on the web.
 
+use std::net::IpAddr;
+
 use tauri::Url;
 
 /// Whether the web view of a browser tab may load `url`.
@@ -51,12 +53,14 @@ fn serves_interface(url: &Url, host: &str, dev: &Url) -> bool {
     host == dev_host || (is_loopback(&dev_host) && is_loopback(host))
 }
 
+/// Whether `host`, as [`Url::host_str`] writes it, reaches this machine: a `localhost` name, or a
+/// loopback or unspecified address, also when IPv6 wraps an IPv4 one (`[::ffff:127.0.0.1]`).
 fn is_loopback(host: &str) -> bool {
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host == "[::1]"
-        || host == "0.0.0.0"
-        || host.starts_with("127.")
+    let address = host.trim_start_matches('[').trim_end_matches(']');
+    match address.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
 }
 
 /// The 16 bytes that name a project's browser storage: the start of the SHA-256 of its id. On
@@ -153,6 +157,13 @@ mod tests {
         let dev = url("http://localhost:5173");
         assert!(!may_load(&url("http://127.0.0.1:5173/"), Some(&dev)));
         assert!(!may_load(&url("http://[::1]:5173/#/x"), Some(&dev)));
+        assert!(!may_load(
+            &url("http://[::ffff:127.0.0.1]:5173/"),
+            Some(&dev)
+        ));
+        assert!(!may_load(&url("http://[::]:5173/"), Some(&dev)));
+        assert!(!may_load(&url("http://[::ffff:0.0.0.0]:5173/"), Some(&dev)));
+        assert!(may_load(&url("http://[2001:db8::1]:5173/"), Some(&dev)));
         assert!(may_load(&url("http://127.0.0.1:5174/"), Some(&dev)));
         assert!(may_load(&url("https://example.com:5173/"), Some(&dev)));
 

@@ -27,12 +27,12 @@ Turning the feature on does not change `Cargo.lock`. Without it, the "+" menu ha
 
 | Rule | Where |
 | --- | --- |
-| Only `http` and `https` addresses with a host load. `localhost`, `*.localhost` (the app's own origins) and, in a development build, the interface's development address on any loopback host never load. On macOS the check also runs for redirects and frames, where `about:blank` and `about:srcdoc` frames are allowed too. A typed `localhost` opens as `127.0.0.1`. | `src-tauri/src/browser_guard.rs` (`may_load`, `may_navigate`), `ui/src/lib/browser-view.ts` (`normalizeAddress`) |
+| Only `http` and `https` addresses with a host load. `localhost`, `*.localhost` (the app's own origins) and, in a development build, the interface's development address on any loopback host (also `[::]` and IPv4 addresses written as IPv6, such as `[::ffff:127.0.0.1]`) never load. On macOS the check also runs for redirects and frames, where `about:blank` and `about:srcdoc` frames are allowed too. A typed `localhost` opens as `127.0.0.1`. | `src-tauri/src/browser_guard.rs` (`may_load`, `may_navigate`), `ui/src/lib/browser-view.ts` (`normalizeAddress`) |
 | Downloads, permission prompts (camera, microphone, location, notifications) and new windows are refused, and the tab shows what it refused. A link meant for a new window opens in the same tab when its address may load. | `src-tauri/src/browser_view_native.rs` |
 | Each project has its own cookies and storage, apart from the interface and the system browser: a data store identifier per project on macOS 14 and later, a data folder per project on Windows. macOS 13 and earlier have no store identifiers, so the page gets a store that lasts only while its view is open. | `storage` in `browser_view_native.rs` |
 | The interface owns the view's place. It sends the rectangle of the tab area, and the narrow presets inside it, whenever the area moves or resizes. | `ui/src/components/BrowserTab.tsx` |
 | The view hides while an overlay covers it, because no element of the interface can be drawn over a native view. A modal dialog hides it wherever it is drawn; menus, popovers, combobox lists, tooltips, toasts and the drop veil hide it only when they overlap it. | `ui/src/lib/native-overlay.ts` |
-| A hidden tab hides its view and closes it after 5 minutes. A parked task closes the views of its browser tabs at once. Closing a tab closes its view. A closed view opens again at its last address when its tab is shown. When the interface starts, including after a reload, it closes every view left from before, before it opens any. | `ui/src/lib/browser-view.ts`, `ui/src/components/TaskView.tsx` |
+| A hidden tab hides its view and closes it after 5 minutes. A parked or archived task closes the views of its browser tabs at once. Closing a tab closes its view. A closed view opens again at its last address when its tab is shown. When the interface starts, including after a reload, it closes every view left from before, before it opens any. | `ui/src/lib/browser-view.ts`, `ui/src/components/TaskView.tsx` |
 
 A new overlay component must report itself with `reportOverlay` while it is open, or it will be drawn behind the page.
 
@@ -53,8 +53,5 @@ The view was built and its unit tests run on macOS only. Nothing below was check
 
 ## Before the feature is turned on in release builds
 
-- Narrow the app's capability from `"windows": ["main"]` to `"webviews": ["main"]`, so a page in a browser view cannot call app commands even if the address check misses it, and test frames on Windows.
-- Treat `[::ffff:127.0.0.1]` and `[::]` as loopback hosts in the address check.
-- Have the file drop picture report itself as an overlay.
-- Close the views of an archived task at once instead of after 5 minutes.
+- Narrow the app's capability from `"windows": ["main"]` to `"webviews": ["main"]`, so a page in a browser view cannot call Tauri's window, dialog or clipboard commands even if the address check misses it. The app's own commands are open to every local origin until they are listed in an app manifest (`tauri_build::AppManifest`), so they need that as well. Test frames on Windows.
 - Remove the preview dialog, since terminal links then open in browser tabs.
