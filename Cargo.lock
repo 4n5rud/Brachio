@@ -468,7 +468,6 @@ name = "brachio-process"
 version = "0.2.0-rc.7"
 dependencies = [
  "process-wrap",
- "windows",
 ]
 
 [[package]]

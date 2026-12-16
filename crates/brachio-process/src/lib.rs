@@ -133,13 +133,12 @@ fn tree_command(command: Command, new_console: bool) -> CommandWrap {
     #[cfg(windows)]
     {
         use process_wrap::std::{CreationFlags, JobObject};
-        use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
         let flags = if new_console {
             CREATE_NEW_CONSOLE
         } else {
             CREATE_NO_WINDOW
         };
-        wrapped.wrap(CreationFlags(PROCESS_CREATION_FLAGS(flags)));
+        wrapped.wrap(CreationFlags(flags));
         wrapped.wrap(JobObject);
     }
     #[cfg(unix)]
@@ -296,7 +295,13 @@ impl Running {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         match self {
             Self::Single(child) => child.try_wait(),
-            Self::Tree(child) => child.try_wait(),
+            Self::Tree(child) => {
+                // A run ends with its leader, and `stop` then ends the rest. On Windows the
+                // wrapper reports an exit only once every process of the job is gone.
+                #[cfg(windows)]
+                let child = child.inner_mut();
+                child.try_wait()
+            }
         }
     }
 
