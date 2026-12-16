@@ -13,7 +13,7 @@ use brachio_runtime::wire::{Action, Request, ResponseResult, RuntimeInfo};
 use uuid::Uuid;
 
 use crate::journal::{Journal, SessionRecord};
-use crate::launcher::{parse_env, shell_command};
+use crate::launcher::{parse_env, parse_unset, shell_command};
 use crate::recovery::PendingSave;
 use crate::screen::{COLS, ROWS};
 use crate::session::{get, lock, ScreenMark, Session};
@@ -125,6 +125,7 @@ impl Runtime {
                     args,
                     cwd,
                     env: Vec::new(),
+                    unset: Vec::new(),
                     rows: ROWS.get(),
                     cols: COLS.get(),
                 };
@@ -158,6 +159,7 @@ impl Runtime {
                 program,
                 args,
                 env,
+                unset,
                 rows,
                 cols,
             } => {
@@ -167,8 +169,9 @@ impl Runtime {
                 if operation_id.is_empty() || operation_id.len() > 128 {
                     bail!("invalid launch operation ID");
                 }
-                let arguments =
-                    serde_json::to_string(&(&key, &cwd, &program, &args, &env, rows, cols))?;
+                let arguments = serde_json::to_string(&(
+                    &key, &cwd, &program, &args, &env, &unset, rows, cols,
+                ))?;
                 let mut operations = lock(&self.operations)?;
                 if let Some(operation) = operations.get(&operation_id) {
                     if operation.arguments != arguments {
@@ -201,6 +204,7 @@ impl Runtime {
                         args,
                         cwd,
                         env: parse_env(env)?,
+                        unset: parse_unset(unset)?,
                         rows: rows.max(1),
                         cols: cols.max(1),
                     };
@@ -221,6 +225,7 @@ impl Runtime {
                 program,
                 args,
                 env,
+                unset,
                 rows,
                 cols,
             } => {
@@ -229,6 +234,7 @@ impl Runtime {
                     args,
                     cwd,
                     env: parse_env(env)?,
+                    unset: parse_unset(unset)?,
                     rows: rows.max(1),
                     cols: cols.max(1),
                 };
@@ -348,6 +354,7 @@ mod operation_tests {
                 program: program.to_owned(),
                 args: Vec::new(),
                 env: Vec::new(),
+                unset: vec![],
                 rows: 24,
                 cols: 80,
             },

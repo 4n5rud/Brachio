@@ -478,6 +478,7 @@ mod stalled_child_tests {
             args: vec!["30".to_owned()],
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         };
@@ -543,6 +544,7 @@ mod windows_tests {
             .collect(),
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         };
@@ -594,6 +596,7 @@ mod windows_tests {
                 .collect(),
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         };
@@ -651,6 +654,7 @@ mod windows_tests {
             args: ["/d", "/c", "cd"].into_iter().map(str::to_owned).collect(),
             cwd: folder,
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 200,
         };
@@ -709,6 +713,7 @@ mod tests {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         }

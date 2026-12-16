@@ -22,9 +22,10 @@ mod task_tabs;
 mod usage_record;
 
 pub use agent_account_record::{
-    add_agent_account, agent_account, agent_accounts, default_agent_account, remove_agent_account,
-    rename_agent_account, set_default_agent_account, set_task_agent_account, task_agent_account,
-    AgentAccount, MAX_ACCOUNTS_PER_AGENT, MAX_ACCOUNT_NAME_CHARS,
+    add_agent_account, agent_account, agent_accounts, default_agent_account,
+    default_signed_in_account, remove_agent_account, rename_agent_account,
+    set_default_agent_account, set_task_agent_account, task_agent_account, AgentAccount,
+    MAX_ACCOUNTS_PER_AGENT, MAX_ACCOUNT_NAME_CHARS,
 };
 pub use child_report::{child_reports, ChildReport};
 pub use database::{open, open_in_memory, StoreError};

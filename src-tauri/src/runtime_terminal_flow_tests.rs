@@ -137,6 +137,7 @@ impl World {
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         }
@@ -834,6 +835,7 @@ async fn redraw_from_previous_generation(key: &str, busy: bool) {
             program: program.program,
             args: program.args,
             env: program.env,
+            unset: program.unset,
             rows: 50,
             cols: 179,
         })

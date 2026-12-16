@@ -22,6 +22,7 @@ fn launch_exiting(runtime: &Runtime, key: &str) {
                 program: program.to_owned(),
                 args: args.into_iter().map(str::to_owned).collect(),
                 env: Vec::new(),
+                unset: vec![],
                 rows: 24,
                 cols: 80,
             },

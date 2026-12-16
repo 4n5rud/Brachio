@@ -2,6 +2,7 @@ import { confirmDialog } from "./ui/ConfirmDialog";
 import { Notice, type NoticeTone } from "./ui/Notice";
 import { Button } from "./ui/Button";
 import { FolderAccessNotice } from "./FolderAccessNotice";
+import { launchFailureDetail, needsAccountSignIn } from "../lib/agent-accounts";
 import { blockedFolder } from "../lib/folder-access";
 import { pushToast } from "../lib/toasts";
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
@@ -18,7 +19,7 @@ import { registerShellCueRunner } from "../lib/cues";
 import { openInEditor } from "../lib/editor";
 import { noteRecentFile } from "../lib/recent-files";
 import { openExternalLink } from "../lib/pr-status";
-import { previewIfRegistered } from "../lib/local-preview";
+import { openLocalLink } from "../lib/local-link";
 import { isMac } from "../lib/shortcut";
 import { findTerminalLinks, joinCells, taskRelativePath, type CellText } from "../lib/terminal-links";
 import { releaseTerminal } from "../lib/terminal-release";
@@ -244,9 +245,16 @@ export function TerminalPane(props: {
         // WebGL unavailable: xterm keeps its DOM renderer.
       }
     };
+    // Disposing the addon can throw (it did when the task view closed for the board).
+    // A throw here must not skip the rest of the cleanup, which releases the session and the terminal.
     const stopWebgl = () => {
-      webgl?.dispose();
+      const addon = webgl;
       webgl = null;
+      try {
+        addon?.dispose();
+      } catch (failure) {
+        console.warn("Could not release the terminal's WebGL renderer", failure);
+      }
     };
     copyTail = () => {
       const buffer = term.buffer.active;
@@ -463,7 +471,7 @@ export function TerminalPane(props: {
           }
           const uncertain = /BRACHIO_LAUNCH_UNCERTAIN:([0-9a-f-]{36})/i.exec(String(error));
           setUncertainOperation(uncertain?.[1]);
-          const detail = String(error).startsWith("ISOLATED_LOGIN_REQUIRED:") ? t("settings.accountSignInRequired") : String(error);
+          const detail = launchFailureDetail(String(error));
           term.writeln(`\r\n${t("terminal.startFailed")}: ${uncertain ? t("terminal.launchUncertain") : detail}`);
           setCanReopen(true);
           if (!uncertain) setEnded({ kind: "failed", reason: String(error) });
@@ -705,7 +713,7 @@ export function TerminalPane(props: {
       if (link.kind === "url") {
         const external = () => openExternalLink(link.url).catch((failure: unknown) => pushToast({ tone: "error", message: String(failure) }));
         if (!taskId) { void external(); return; }
-        previewIfRegistered(taskId, link.url).then((shown) => { if (!shown) return external(); }, external);
+        openLocalLink(taskId, link.url).then((shown) => { if (!shown) return external(); }, external);
         return;
       }
       const relative = session ? taskRelativePath(link.path, session.cwd) : undefined;
@@ -979,8 +987,8 @@ export function TerminalPane(props: {
           if (e.kind === "detached") {
             return <Notice tone="error" lead={t("terminal.detached")} actions={reopenAction(true)} />;
           }
-          const isolatedLogin = e.reason.startsWith("ISOLATED_LOGIN_REQUIRED:");
-          const reason = isolatedLogin ? t("settings.accountSignInRequired") : e.reason;
+          const isolatedLogin = needsAccountSignIn(e.reason);
+          const reason = launchFailureDetail(e.reason);
           const blocked = blockedFolder(e.reason);
           if (blocked !== null) return <FolderAccessNotice path={blocked} onRetry={() => reopen()} />;
           return (

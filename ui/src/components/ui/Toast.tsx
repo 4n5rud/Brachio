@@ -1,5 +1,6 @@
-import { For, Show, createEffect } from "solid-js";
+import { For, Show, createEffect, onCleanup } from "solid-js";
 import { t } from "../../i18n";
+import { reportOverlay } from "../../lib/native-overlay";
 import { dismissToast, toasts, type ToastInput, type ToastTone } from "../../lib/toasts";
 import type { StatusTone } from "../../lib/status";
 import { StatusGlyph } from "./StatusBadge";
@@ -11,8 +12,10 @@ const GLYPH: Record<ToastTone, StatusTone> = { success: "done", error: "error", 
 
 /** One message with the status glyph, at most one action and a dismiss button. */
 export function Toast(props: ToastInput & { onDismiss: () => void }) {
+  let toast: HTMLDivElement | undefined;
+  onCleanup(reportOverlay({ element: () => toast, modal: false }));
   return (
-    <div class="toast" classList={{ "toast-error": props.tone === "error" }}
+    <div ref={toast} class="toast" classList={{ "toast-error": props.tone === "error" }}
       role={props.tone === "error" ? "alert" : "status"}>
       <StatusGlyph tone={GLYPH[props.tone]} />
       <span class="toast-text">

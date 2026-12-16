@@ -1,6 +1,7 @@
 import { Show, createUniqueId, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { focusableIn, registerDialog, wrapFocusIndex } from "../../lib/dialog-focus";
+import { reportOverlay } from "../../lib/native-overlay";
 import { Kbd } from "./Kbd";
 import "./Dialog.css";
 
@@ -35,6 +36,7 @@ export function Dialog(props: {
   const titleId = createUniqueId();
   let panel!: HTMLElement;
   const registration = registerDialog();
+  onCleanup(reportOverlay({ element: () => panel, modal: true }));
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const onKeyDown = (event: KeyboardEvent) => {

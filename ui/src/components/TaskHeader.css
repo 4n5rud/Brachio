@@ -63,6 +63,10 @@
   font: var(--text-label);
   white-space: nowrap;
 }
+.tab-count {
+  font: var(--text-meta);
+  color: var(--color-text-3);
+}
 .tab-item {
   display: flex;
   flex: none;
@@ -80,6 +84,11 @@
 /* A temporary file tab: the next single click in the file list replaces it. */
 .tab-item[data-temporary] > .tab {
   font-style: italic;
+}
+/* A browser tab's site icon, in the place of the globe. */
+.tab-favicon {
+  object-fit: contain;
+  border-radius: var(--radius-xs);
 }
 /* Unsaved edits in a file tab. */
 .tab-unsaved {

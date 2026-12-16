@@ -1,5 +1,6 @@
 import { createEffect, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import { reportOverlay } from "../../lib/native-overlay";
 import "./Popover.css";
 
 /** Free-form content opened from a button and shown above it; closes on Esc or an outside click. */
@@ -11,6 +12,7 @@ export function Popover(props: {
   children: JSX.Element;
 }) {
   let panel!: HTMLDivElement;
+  onCleanup(reportOverlay({ element: () => panel, modal: false }));
   const rect = props.anchor.getBoundingClientRect();
   createEffect(() => {
     const away = (event: PointerEvent) => {

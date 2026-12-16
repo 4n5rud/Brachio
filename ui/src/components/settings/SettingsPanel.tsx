@@ -1,4 +1,5 @@
-import { For, Match, Show, Switch, createSignal, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createResource, createSignal, type JSX } from "solid-js";
+import { browserSupport, clearBrowsingData } from "../../lib/browser-view";
 import { locale, setLocale, t } from "../../i18n";
 import type { TaskRow } from "../../lib/tasks";
 import type { ColorTheme, ThemeMode } from "../../lib/theme";
@@ -86,6 +87,31 @@ function LogFilesRow() {
       </SettingRow>
       <Show when={error()}><p class="form-error" role="alert">{error()}</p></Show>
     </>
+  );
+}
+
+/** Deletes the cookies and site data the browser tabs keep per project. Shown only in builds with browser tabs. */
+function BrowsingDataRow() {
+  const [support] = createResource(browserSupport);
+  const [state, setState] = createSignal<"idle" | "busy" | "done">("idle");
+  const [failed, setFailed] = createSignal(false);
+  const clear = () => {
+    setState("busy");
+    setFailed(false);
+    clearBrowsingData().then(() => setState("done"), () => {
+      setState("idle");
+      setFailed(true);
+    });
+  };
+  return (
+    <Show when={support()?.available}>
+      <SettingRow label={t("settings.clearBrowsing")}
+        hint={state() === "done" ? t("settings.clearBrowsingDone")
+          : support()?.persistent ? t("settings.clearBrowsingHint") : t("settings.clearBrowsingSession")}>
+        <Button size="sm" busy={state() === "busy"} onClick={clear}>{t("settings.clearBrowsingDo")}</Button>
+      </SettingRow>
+      <Show when={failed()}><p class="form-error" role="alert">{t("settings.clearBrowsingFailed")}</p></Show>
+    </Show>
   );
 }
 
@@ -195,6 +221,7 @@ export function SettingsPanel(props: {
                 <Button size="sm" onClick={openSystemCheck}>{t("settings.systemCheckOpen")}</Button>
               </SettingRow>
               <LogFilesRow />
+              <BrowsingDataRow />
             </Show>
             </SettingsGroup>
           </Match>

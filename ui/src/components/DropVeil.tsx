@@ -1,4 +1,6 @@
+import { onCleanup } from "solid-js";
 import { t } from "../i18n";
+import { reportOverlay } from "../lib/native-overlay";
 import { Icon } from "./Icon";
 import "./DropVeil.css";
 
@@ -8,8 +10,10 @@ import "./DropVeil.css";
  */
 export function DropVeil(props: { target?: "window" | "terminal" }) {
   const terminal = () => props.target === "terminal";
+  let veil: HTMLDivElement | undefined;
+  onCleanup(reportOverlay({ element: () => veil, modal: false }));
   return (
-    <div class="drop-veil" classList={{ "drop-veil-terminal": terminal() }} role="status">
+    <div ref={veil} class="drop-veil" classList={{ "drop-veil-terminal": terminal() }} role="status">
       <div>
         <Icon name={terminal() ? "download" : "plus"} class="icon drop-veil-icon" />
         <strong>{terminal() ? t("terminal.dropTitle") : t("sidebar.dropTitle")}</strong>

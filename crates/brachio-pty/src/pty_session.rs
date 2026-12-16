@@ -21,6 +21,8 @@ pub struct SpawnSpec {
     pub cwd: PathBuf,
     /// Extra environment variables on top of the app's own.
     pub env: Vec<(String, String)>,
+    /// Variables of the app's own that the child does not get. A variable in `env` is still set.
+    pub unset: Vec<String>,
     /// Initial height in rows.
     pub rows: u16,
     /// Initial width in columns.
@@ -142,6 +144,9 @@ impl PtySession {
         command.args(&spec.args);
         command.cwd(without_verbatim_prefix(&spec.cwd));
         without_agent_session(&mut command);
+        for name in &spec.unset {
+            command.env_remove(name);
+        }
         for (name, value) in &spec.env {
             command.env(name, value);
         }
@@ -321,6 +326,7 @@ mod tests {
             ],
             cwd: std::env::temp_dir(),
             env: vec![("BRACHIO_KEPT".to_owned(), "yes".to_owned())],
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         };
@@ -342,12 +348,46 @@ mod tests {
     }
 
     #[test]
+    fn a_spawned_program_does_not_get_a_removed_variable_of_the_app() {
+        // HOME is in this process's own environment, so the child would inherit it.
+        assert!(std::env::var_os("HOME").is_some());
+        let spec = SpawnSpec {
+            program: "/bin/sh".to_owned(),
+            args: vec![
+                "-c".to_owned(),
+                "echo \"home=[${HOME+present}] set=[${BRACHIO_SET}] done\"".to_owned(),
+            ],
+            cwd: std::env::temp_dir(),
+            env: vec![("BRACHIO_SET".to_owned(), "yes".to_owned())],
+            unset: vec!["HOME".to_owned(), "BRACHIO_SET".to_owned()],
+            rows: 24,
+            cols: 80,
+        };
+        let session = PtySession::spawn(&spec).expect("spawn sh");
+        let mut reader = session.take_reader().expect("take reader");
+        let mut output = Vec::new();
+        let mut chunk = [0u8; 256];
+        while let Ok(read) = reader.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            output.extend_from_slice(&chunk[..read]);
+            if String::from_utf8_lossy(&output).contains(" done") {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains("home=[] set=[yes] done"), "{text}");
+    }
+
+    #[test]
     fn runs_a_program_and_reads_its_output() {
         let spec = SpawnSpec {
             program: "/bin/echo".to_owned(),
             args: vec!["hello-brachio".to_owned()],
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         };
@@ -437,6 +477,7 @@ mod tree_tests {
             args: vec!["/c".into(), "ping -n 120 127.0.0.1".into()],
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             rows: 24,
             cols: 80,
         })

@@ -171,6 +171,17 @@ pub(crate) fn parse_env(entries: Vec<String>) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
+/// Check the names of variables a launch removes.
+pub(crate) fn parse_unset(names: Vec<String>) -> Result<Vec<String>> {
+    if let Some(name) = names
+        .iter()
+        .find(|name| name.is_empty() || name.contains(['=', '\0']))
+    {
+        bail!("a variable to remove must be a plain name: {name:?}");
+    }
+    Ok(names)
+}
+
 #[cfg(windows)]
 pub(crate) fn shell_command() -> (String, Vec<String>) {
     let program = env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_owned());

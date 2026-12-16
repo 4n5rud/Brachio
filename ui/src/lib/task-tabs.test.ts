@@ -16,6 +16,13 @@ describe("tab labels", () => {
     expect([...labels.values()]).toEqual(["Browser", "README.md", "README.md 2", "File"]);
   });
 
+  it("names a browser tab after its page title once there is one", () => {
+    const titles = new Map([["a", "  Dashboard "], ["b", ""]]);
+    const labels = tabLabels("claude", [tab("a", "browser"), tab("b", "browser"), tab("c", "browser")], shellName,
+      (id) => titles.get(id));
+    expect([...labels.values()]).toEqual(["Dashboard", "Browser", "Browser 2"]);
+  });
+
   it("numbers each shell on its own", () => {
     const labels = tabLabels("claude", [tab("a", "shell", "cmd"), tab("b", "shell", "cmd"), tab("c", "shell", null)], shellName);
     expect([...labels.values()]).toEqual(["Command Prompt", "Command Prompt 2", "PowerShell 7"]);

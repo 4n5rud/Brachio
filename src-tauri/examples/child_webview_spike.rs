@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -15,6 +16,8 @@ use tauri::webview::WebviewBuilder;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 
 type Query = HashMap<String, String>;
+/// Values pages send back with `/report?key=...&value=...`; WKWebView has no DevTools protocol.
+type Reports = Arc<Mutex<HashMap<String, String>>>;
 type Reply = Result<String, Box<dyn std::error::Error>>;
 
 // The red box stands for an app overlay drawn over the tab's content rect.
@@ -36,8 +39,16 @@ addEventListener('keydown', e => keys.push((e.ctrlKey ? 'Ctrl+' : '') + e.key));
 const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
 
+/// Labels of the web views whose `spike_ping` reached the app, so a check can see IPC without
+/// reading the page.
+static PINGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 #[tauri::command]
-fn spike_ping() -> &'static str {
+fn spike_ping(webview: tauri::Webview) -> &'static str {
+    PINGED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(webview.label().to_string());
     "pong"
 }
 
@@ -84,6 +95,11 @@ fn run(app: &AppHandle, data: &Path, command: &str, query: &Query) -> Reply {
             .focused(false)
             .data_directory(data.join(text(query, "dir")?))
             .additional_browser_args(&browser_args(query.get("cdp")));
+            // macOS ignores the data directory; WKWebView separates storage by store identifier.
+            #[cfg(target_os = "macos")]
+            if let Some(store) = query.get("store") {
+                builder = builder.data_store_identifier(store_id(store));
+            }
             if query.contains_key("guard") {
                 // The rule a browser tab needs: web schemes only, never the app's own origin.
                 builder = builder.on_navigation(|url| {
@@ -111,7 +127,19 @@ fn run(app: &AppHandle, data: &Path, command: &str, query: &Query) -> Reply {
             return Ok(format!("{},{},{},{}", at.x, at.y, size.width, size.height));
         }
         "scale" => return Ok(window.scale_factor()?.to_string()),
+        "getwinsize" => {
+            let size = window
+                .inner_size()?
+                .to_logical::<u32>(window.scale_factor()?);
+            return Ok(format!("{}x{}", size.width, size.height));
+        }
+        "pinged" => {
+            let mut pinged = PINGED.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(std::mem::take(&mut *pinged).join(","));
+        }
         "winsize" => window.set_size(LogicalSize::new(number(query, "w")?, number(query, "h")?))?,
+        "eval" => child(app, query)?.eval(text(query, "js")?)?,
+        "navigate" => child(app, query)?.navigate(text(query, "url")?.parse()?)?,
         "hide" => child(app, query)?.hide()?,
         "show" => child(app, query)?.show()?,
         "close" => child(app, query)?.close()?,
@@ -124,6 +152,15 @@ fn run(app: &AppHandle, data: &Path, command: &str, query: &Query) -> Reply {
         _ => return Err(format!("unknown command {command}").into()),
     }
     Ok(String::new())
+}
+
+#[cfg(target_os = "macos")]
+fn store_id(name: &str) -> [u8; 16] {
+    let mut id = [0u8; 16];
+    for (slot, byte) in id.iter_mut().zip(name.bytes()) {
+        *slot = byte;
+    }
+    id
 }
 
 fn decode(value: &str) -> String {
@@ -142,9 +179,11 @@ fn decode(value: &str) -> String {
 
 /// Serves the two test pages and the `/cmd/<name>?key=value` control requests.
 fn serve(listener: TcpListener, app: AppHandle, data: PathBuf) {
+    let reports = Reports::default();
     for mut stream in listener.incoming().flatten() {
         let app = app.clone();
         let data = data.clone();
+        let reports = reports.clone();
         thread::spawn(move || {
             let mut head = String::new();
             let mut reader = BufReader::new(&stream);
@@ -156,6 +195,9 @@ fn serve(listener: TcpListener, app: AppHandle, data: PathBuf) {
                 line.clear();
             }
             let target = head.split_whitespace().nth(1).unwrap_or("/");
+            if std::env::var_os("SPIKE_TRACE").is_some() {
+                eprintln!("request {target}");
+            }
             let (path, rest) = target.split_once('?').unwrap_or((target, ""));
             let query: Query = rest
                 .split('&')
@@ -163,10 +205,24 @@ fn serve(listener: TcpListener, app: AppHandle, data: PathBuf) {
                 .map(|(k, v)| (k.to_string(), decode(v)))
                 .collect();
             let (status, body) = match path.strip_prefix("/cmd/") {
+                Some("report") => {
+                    let mut reports = reports.lock().unwrap_or_else(|e| e.into_inner());
+                    let value = query.get("key").and_then(|key| reports.remove(key));
+                    ("200 OK", value.unwrap_or_default())
+                }
                 Some(command) => match run(&app, &data, command, &query) {
                     Ok(body) => ("200 OK", body),
                     Err(error) => ("500 Error", error.to_string()),
                 },
+                None if path == "/report" => {
+                    if let (Some(key), Some(value)) = (query.get("key"), query.get("value")) {
+                        reports
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(key.clone(), value.clone());
+                    }
+                    ("200 OK", String::new())
+                }
                 None if path == "/host" => ("200 OK", HOST_PAGE.to_string()),
                 None => ("200 OK", CHILD_PAGE.to_string()),
             };
