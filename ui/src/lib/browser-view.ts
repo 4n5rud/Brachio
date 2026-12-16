@@ -166,8 +166,12 @@ const cancelRelease = (tabId: string) => {
   releaseTimers.delete(tabId);
 };
 
+/** The task of each tab whose view was opened and not closed since. */
+const viewTasks = new Map<string, string>();
+
 export async function showView(taskId: string, tabId: string, url: string, bounds: ViewBounds): Promise<void> {
   cancelRelease(tabId);
+  viewTasks.set(tabId, taskId);
   await closeLeftoverViews();
   return invoke("browser_show", { taskId, tabId, url, bounds });
 }
@@ -183,7 +187,13 @@ export const stepView = (tabId: string, step: "back" | "forward" | "reload") => 
 /** Closes the view now. The tab keeps its address and opens it again when shown. */
 export function closeView(tabId: string): void {
   cancelRelease(tabId);
+  viewTasks.delete(tabId);
   if (inApp()) void invoke("browser_close", { tabId }).catch(() => {});
+}
+
+/** Closes every view of a task now, for a task that left the window. */
+export function closeTaskViews(taskId: string): void {
+  for (const [tabId, owner] of [...viewTasks]) if (owner === taskId) closeView(tabId);
 }
 
 /** Hides the view and closes it if it stays hidden for `RELEASE_AFTER_MS`. */
