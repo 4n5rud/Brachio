@@ -37,6 +37,8 @@ export function TaskGitActions(props: {
   staged: readonly string[];
   untracked: readonly string[];
   conflicts: readonly string[];
+  /** A rebase or merge Git stopped in, which may be committed with nothing staged. */
+  operation?: "rebase" | "merge" | null;
   onDraft: (text: string) => Promise<boolean>;
   /** What the sections show before the person acts, for the component catalog. */
   initial?: {
@@ -65,7 +67,8 @@ export function TaskGitActions(props: {
   const [working, setWorking] = createSignal<string | undefined>();
   const busy = () => props.runner.busy();
   const blocked = () => props.conflicts.length > 0;
-  const commitReason = () => (blocked() ? t("git.conflictsBlock") : !message().trim() ? t("git.reasonMessage") : undefined);
+  const nothingToCommit = () => props.staged.length === 0 && !props.operation;
+  const commitReason = () => (blocked() ? t("git.conflictsBlock") : nothingToCommit() ? t("git.reasonStage") : !message().trim() ? t("git.reasonMessage") : undefined);
   const prReason = () => (failureOf(prOutcome())?.kind === "exists" ? t("git.prExists") : !prTitle().trim() ? t("git.reasonPrTitle") : undefined);
   const fail = (error: unknown) => pushToast({ tone: "error", title: t("error.title"), message: String(error) });
   const statOf = (path: string) => props.files.find((file) => file.path === path);
@@ -109,11 +112,12 @@ export function TaskGitActions(props: {
   };
 
   const commit = async () => {
-    if (!message().trim() || blocked()) return;
+    if (commitReason()) return;
     setAsked(undefined);
     setCommitOutcome(undefined);
     const sent = message();
-    const result = await props.runner.run({ action: "commit", message: sent });
+    setWorking("commit");
+    const result = await props.runner.run({ action: "commit", message: sent }).finally(() => setWorking(undefined));
     if (!result) return;
     if (result.ok) {
       // Text typed since, after switching away and back, is not the committed one.
@@ -137,7 +141,8 @@ export function TaskGitActions(props: {
     setAsked(undefined);
     setPrOutcome(undefined);
     const sent = { title: prTitle(), body: prBody() };
-    const result = await props.runner.run({ action: "createPr", ...sent });
+    setWorking("createPr");
+    const result = await props.runner.run({ action: "createPr", ...sent }).finally(() => setWorking(undefined));
     if (!result) return;
     if (result.ok) {
       if (prTitle() === sent.title) setPrTitle("");
@@ -195,7 +200,7 @@ export function TaskGitActions(props: {
         ))}
         <ActionRow>
           <Reason text={commitReason()}>
-            <Button variant="primary" size="sm" disabled={!message().trim() || blocked()} loading={busy()}
+            <Button variant="primary" size="sm" disabled={busy() || commitReason() !== undefined} loading={working() === "commit"}
               onClick={() => void commit()}>{t("git.commit")}</Button>
           </Reason>
           <Button size="sm" icon="bot" disabled={busy() || requesting() || blocked()}
@@ -227,7 +232,7 @@ export function TaskGitActions(props: {
           </>
         ))}
         <ActionRow>
-          <Button size="sm" icon="download" busy={working() === "push"} disabled={busy()} onClick={() => void push()}>{t("git.push")}</Button>
+          <Button size="sm" icon="upload" busy={working() === "push"} disabled={busy()} onClick={() => void push()}>{t("git.push")}</Button>
           <Show when={failureOf(pushOutcome())?.kind === "rejected"}>
             <Button size="sm" icon="terminal" onClick={() => requestShell(props.taskId)}>{t("git.openShell")}</Button>
           </Show>
@@ -250,8 +255,8 @@ export function TaskGitActions(props: {
             ))}
             <ActionRow>
               <Reason text={prReason()}>
-                <Button variant="primary" size="sm" icon="pr" type="submit" loading={busy()}
-                  disabled={!prTitle().trim() || failureOf(prOutcome())?.kind === "exists"}>
+                <Button variant="primary" size="sm" icon="pr" type="submit" loading={working() === "createPr"}
+                  disabled={busy() || !prTitle().trim() || failureOf(prOutcome())?.kind === "exists"}>
                   {t("git.createPr")}
                 </Button>
               </Reason>

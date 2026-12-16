@@ -268,8 +268,12 @@ fn a_fork_starts_at_the_latest_restore_point_and_leaves_the_original_alone() {
 
     let point = latest_fork_point(&git, "task-1").expect("fork point");
     assert_eq!(point.number, 2);
-    assert_eq!(point.commit, latest.commit);
-    assert!(latest.commit.starts_with(&point.short));
+    let commit = point.commit.clone();
+    assert!(commit.starts_with(&point.short));
+    assert_eq!(
+        run(&git, &["rev-parse", &format!("{commit}^{{tree}}")]),
+        run(&git, &["rev-parse", &format!("{}^{{tree}}", latest.commit)])
+    );
     assert_eq!(point.taken_at.len(), "2026-01-01 00:00".len());
 
     let fork_dir = tempfile::tempdir().expect("temp dir");
@@ -284,9 +288,12 @@ fn a_fork_starts_at_the_latest_restore_point_and_leaves_the_original_alone() {
     )
     .expect("fork worktree");
 
+    let fork = Git::new(&fork_path);
+    assert_eq!(run(&fork, &["rev-parse", "HEAD"]), commit);
     assert_eq!(
-        run(&Git::new(&fork_path), &["rev-parse", "HEAD"]),
-        latest.commit
+        run(&fork, &["merge-base", "HEAD", "main"]),
+        head_before,
+        "the fork must share history with the branch it will be merged into"
     );
     assert_eq!(read(&fork_path, "a.txt"), "second\n");
     assert_eq!(read(dir.path(), "a.txt"), "after the point\n");
@@ -295,6 +302,17 @@ fn a_fork_starts_at_the_latest_restore_point_and_leaves_the_original_alone() {
         list_checkpoints(&git, "task-1").expect("list"),
         points_before
     );
+}
+
+#[test]
+fn a_fork_of_committed_work_starts_at_that_commit() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let git = init_repo(dir.path());
+    capture(&git, CaptureKind::TurnEnd).expect("point");
+
+    let point = latest_fork_point(&git, "task-1").expect("fork point");
+
+    assert_eq!(point.commit, run(&git, &["rev-parse", "HEAD"]));
 }
 
 #[test]
