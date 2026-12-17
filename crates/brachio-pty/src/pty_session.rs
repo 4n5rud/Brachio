@@ -295,6 +295,8 @@ mod path_tests {
     }
 }
 
+// The programs wait for input (`read _`) after printing: macOS can drop the output of a program
+// that ends before the test reads it. Closing the PTY at the end of the test ends them.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -322,7 +324,8 @@ mod tests {
             program: "/bin/sh".to_owned(),
             args: vec![
                 "-c".to_owned(),
-                "echo \"marker=[${CLAUDE_CODE_CHILD_SESSION}] kept=[${BRACHIO_KEPT}]\"".to_owned(),
+                "echo \"marker=[${CLAUDE_CODE_CHILD_SESSION}] kept=[${BRACHIO_KEPT}]\"; read _"
+                    .to_owned(),
             ],
             cwd: std::env::temp_dir(),
             env: vec![("BRACHIO_KEPT".to_owned(), "yes".to_owned())],
@@ -355,7 +358,7 @@ mod tests {
             program: "/bin/sh".to_owned(),
             args: vec![
                 "-c".to_owned(),
-                "echo \"home=[${HOME+present}] set=[${BRACHIO_SET}] done\"".to_owned(),
+                "echo \"home=[${HOME+present}] set=[${BRACHIO_SET}] done\"; read _".to_owned(),
             ],
             cwd: std::env::temp_dir(),
             env: vec![("BRACHIO_SET".to_owned(), "yes".to_owned())],
@@ -383,8 +386,8 @@ mod tests {
     #[test]
     fn runs_a_program_and_reads_its_output() {
         let spec = SpawnSpec {
-            program: "/bin/echo".to_owned(),
-            args: vec!["hello-brachio".to_owned()],
+            program: "/bin/sh".to_owned(),
+            args: vec!["-c".to_owned(), "echo hello-brachio; read _".to_owned()],
             cwd: std::env::temp_dir(),
             env: Vec::new(),
             unset: Vec::new(),
