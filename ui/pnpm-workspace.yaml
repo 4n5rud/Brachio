@@ -1,2 +1,7 @@
 allowBuilds:
   esbuild: true
+
+# The JSX compiler still requests parse5 7; GHSA-wp8c-jm64-5g84 is fixed in 8.1.1.
+# Remove this override once babel-plugin-jsx-dom-expressions updates its range.
+overrides:
+  "babel-plugin-jsx-dom-expressions>parse5": 8.1.1
