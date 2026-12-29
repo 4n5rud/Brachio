@@ -383,6 +383,65 @@ mod tests {
         assert!(text.contains("home=[] set=[yes] done"), "{text}");
     }
 
+    // Unlike the environment tests, this producer deliberately exits without waiting for
+    // input. The reported macOS PTY race (#935) still needs a native reproduction; keep the
+    // diagnostic opt-in there rather than reinstating a known flaky CI gate.
+    #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "diagnostic for the unresolved macOS PTY race #935"
+    )]
+    fn short_lived_program_delivers_output_and_exits() {
+        use std::time::{Duration, Instant};
+
+        let spec = SpawnSpec {
+            program: "/bin/sh".to_owned(),
+            args: vec![
+                "-c".to_owned(),
+                "printf short-pty-output; exit 3".to_owned(),
+            ],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            unset: Vec::new(),
+            rows: 24,
+            cols: 80,
+        };
+        let mut session = PtySession::spawn(&spec).expect("spawn short-lived program");
+        let mut reader = session.take_reader().expect("take reader");
+        let (finished, result) = mpsc::channel();
+        let reader_thread = thread::spawn(move || {
+            let mut output = Vec::new();
+            let end = reader.read_to_end(&mut output);
+            let _ = finished.send((output, end));
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let read = result.recv_timeout(Duration::from_secs(5));
+        let mut code = None;
+        while Instant::now() < deadline {
+            code = session.try_exit_code().expect("poll child");
+            if code.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if code.is_none() {
+            let _ = session.kill();
+        }
+        drop(session);
+        let (output, end) = read.expect("PTY reader reached EOF within the deadline");
+        reader_thread.join().expect("reader exits");
+        assert!(
+            end.is_ok(),
+            "PTY read ended with {end:?}, output: {output:?}"
+        );
+        assert_eq!(
+            output, b"short-pty-output",
+            "missing output; read result: {end:?}"
+        );
+        assert_eq!(code, Some(3), "short-lived child was not reaped");
+    }
+
     #[test]
     fn runs_a_program_and_reads_its_output() {
         let spec = SpawnSpec {

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -246,8 +246,16 @@ fn read_until_closed(
     let mut buffer = vec![0u8; 16 * 1024];
     loop {
         let read = match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => return,
+            Ok(0) => {
+                tracing::debug!("pty output reached EOF");
+                return;
+            }
             Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => {
+                tracing::debug!(%error, kind = ?error.kind(), "pty output read ended with an error");
+                return;
+            }
         };
         status.inspect(&buffer[..read]);
         if chunks.send(buffer[..read].to_vec()).is_err() {
@@ -292,14 +300,17 @@ fn flush_until_done(
     drain_remaining(chunks, &mut batcher, &now_ms, sink);
 }
 
-/// Sends everything still queued, including the frames `push` completes on the way.
+/// Sends the output already queued when the flusher stops, including frames
+/// completed by `push`. The channel holds at most OUTPUT_QUEUE_CHUNKS chunks.
+/// A surviving descendant can keep refilling it after the exit grace period,
+/// so draining until empty would defeat the deadline and prevent the exit event.
 fn drain_remaining(
     chunks: &Receiver<Vec<u8>>,
     batcher: &mut OutputBatcher,
     now_ms: &dyn Fn() -> u64,
     sink: &EventSink,
 ) {
-    while let Ok(chunk) = chunks.try_recv() {
+    for chunk in chunks.try_iter().take(OUTPUT_QUEUE_CHUNKS) {
         if let Some(frame) = batcher.push(&chunk, now_ms()) {
             sink(PtyEvent::Output(frame));
         }
@@ -353,10 +364,10 @@ mod drain_tests {
 
     #[test]
     fn every_queued_byte_is_sent_in_order_even_when_frames_complete_while_draining() {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(super::OUTPUT_QUEUE_CHUNKS);
         let mut expected = Vec::new();
-        for index in 0..300u32 {
-            let chunk: Vec<u8> = (0..1_000)
+        for index in 0..super::OUTPUT_QUEUE_CHUNKS {
+            let chunk: Vec<u8> = (0..16_384)
                 .map(|offset| ((index + offset) % 251) as u8)
                 .collect();
             expected.extend_from_slice(&chunk);
@@ -372,6 +383,35 @@ mod drain_tests {
         let mut batcher = OutputBatcher::new(BatchConfig::default());
         drain_remaining(&receiver, &mut batcher, &|| 0, &sink);
         assert_eq!(*received.lock().expect("lock"), expected);
+    }
+
+    #[test]
+    fn draining_does_not_wait_for_a_producer_that_keeps_refilling_the_queue() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let capacity = super::OUTPUT_QUEUE_CHUNKS;
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        for _ in 0..capacity {
+            sender.send(vec![b'x']).expect("fill queue");
+        }
+        let sent = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&sent);
+        let sink: crate::EventSink = Arc::new(move |event| {
+            if let PtyEvent::Output(_) = event {
+                let seen = count.fetch_add(1, Ordering::Relaxed);
+                // Refill synchronously to make the race deterministic, but stop eventually
+                // so the old implementation fails the assertion instead of hanging the test.
+                if seen < capacity * 2 {
+                    sender.try_send(vec![b'y']).expect("refill queue");
+                }
+            }
+        });
+        let mut batcher = OutputBatcher::new(BatchConfig {
+            max_bytes: 1,
+            max_delay_ms: 1,
+        });
+        drain_remaining(&receiver, &mut batcher, &|| 0, &sink);
+        assert_eq!(sent.load(Ordering::Relaxed), capacity);
     }
 
     #[test]
@@ -425,6 +465,34 @@ mod bounded_queue_tests {
             buffer[..CHUNK_BYTES].fill((index % 251) as u8);
             Ok(CHUNK_BYTES)
         }
+    }
+
+    #[test]
+    fn an_interrupted_read_does_not_discard_later_output() {
+        struct InterruptedOnce(bool);
+        impl Read for InterruptedOnce {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if !self.0 {
+                    self.0 = true;
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                buffer[..4].copy_from_slice(b"tail");
+                Ok(4)
+            }
+        }
+
+        let status = StatusWatch {
+            session: Weak::new(),
+            sink: Arc::new(|_| {}),
+            scanner: OscScanner::new(),
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let reader = InterruptedOnce(false);
+        let handle = thread::spawn(move || read_until_closed(Box::new(reader), &sender, status));
+        let first = receiver.recv_timeout(Duration::from_secs(2));
+        drop(receiver);
+        handle.join().expect("reader exits");
+        assert_eq!(first.expect("output after interruption"), b"tail");
     }
 
     #[test]
